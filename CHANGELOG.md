@@ -5,7 +5,16 @@
 ### Engine
 
 - A timed search with the time to search to the end of the game returns the exact result. It searches its last depth a second time with every move at full depth, and keeps the move it already had when the time runs out first. Before, it stopped with time left and could play a move that loses points: in 720 late positions at 100 ms a move it did so 22 times. Now it does 5 times, and never when the second search finishes. At 100 ms a move it beat the previous build 371-331 over 702 games on `holdout-v2` (52.8%, 95% interval 49.5% to 56.4%).
-- A search to a fixed depth or node count that follows a timed search in the same game no longer uses the scores the timed search stored with late moves reduced. Before, it could return the timed search's inexact score. On their own these searches are unchanged, so labels are the same.
+- Searches with a node limit reduce late moves as timed searches do, and look deeper for the same nodes: over 168 positions, 2 plies deeper at 100,000 nodes and nearly 3 at 5M. The same node count takes about 15% longer. The last depth is searched once, in full, so a search that reports it has the exact result. A depth limit turns reductions off, so a search to a fixed depth is unchanged.
+- A search to a fixed depth that follows a timed or node-limited search in the same game no longer uses the scores that search stored with late moves reduced. Before, it could return a timed search's inexact score.
+
+### Training
+
+- Generated positions and labels differ from those of 0.4.0, because both come from node-limited searches. A label that reaches the end of the game is still exact, and more do: with 5M nodes, 699 of 702 late positions against 648. `run1`'s data was made without reductions, so a net taught by this version belongs to a new run.
+
+### Evaluation
+
+- `development-v2` and `holdout-v2` stay the gate books. They regenerate byte for byte only with the 0.4.0 engine ([docs/evaluation.md](docs/evaluation.md)).
 
 ## 0.4.0 - 2026-11-18 · net run1/g002
 

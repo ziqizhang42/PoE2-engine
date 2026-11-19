@@ -386,6 +386,44 @@ TEST_CASE("teacher labels select terminal parity and retain the two deepest iter
   REQUIRE(record.previous_best_move_index == record.best_move_index);
 }
 
+TEST_CASE("a teacher label that reaches the terminal depth holds the exact value",
+          "[minimax][labeling][teacher][reductions]") {
+  // With these squares empty, the exact value is 17, and a search that reduced late moves at the
+  // terminal depth would return 25.
+  poe2::Bitboard empty_squares = 0;
+  for (const int index : {5, 11, 14, 18, 22, 25, 29, 30, 33, 34, 36}) {
+    empty_squares |= poe2::Bitboard{1} << index;
+  }
+  const std::vector<poe2::minimax::labeling::LabelInput> inputs{{
+      .position = position_with_empty_squares(empty_squares),
+      .source_id = 23,
+      .source_line = 3,
+  }};
+  const auto teacher_labels = [&inputs](std::uint64_t node_limit) {
+    return poe2::minimax::labeling::generate_labels(
+        inputs,
+        poe2::minimax::labeling::LabelingOptions{
+            .mode = poe2::minimax::labeling::LabelMode::kTeacher,
+            .node_limit = node_limit,
+            .require_all = true,
+        },
+        label_source("reduction fixture"));
+  };
+
+  const poe2::minimax::labeling::LabelDataset finished = teacher_labels(10'000'000);
+  REQUIRE(finished.records.size() == 1);
+  const auto& record = finished.records.front();
+  REQUIRE(record.terminal_depth == 9);
+  REQUIRE(record.completed_depth == 9);
+  REQUIRE(record.value == 17);
+  REQUIRE(record.completed_nodes == record.nodes);
+
+  const poe2::minimax::labeling::LabelDataset cut_short = teacher_labels(record.nodes - 1);
+  REQUIRE(cut_short.records.size() == 1);
+  REQUIRE(cut_short.records.front().deepest_completed_depth == 8);
+  REQUIRE(cut_short.records.front().completed_depth == 7);
+}
+
 TEST_CASE("SHA-256 uses the standard byte representation", "[minimax][labeling][digest]") {
   REQUIRE(poe2::minimax::labeling::sha256_text(poe2::minimax::labeling::sha256("")) ==
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");

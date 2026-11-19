@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -46,6 +47,28 @@ namespace {
   }
 
   return position;
+}
+
+[[nodiscard]] poe2::Position position_after(std::initializer_list<std::string_view> moves) {
+  poe2::Position position;
+  for (const std::string_view text : moves) {
+    const std::optional<poe2::Move> move = poe2::parse_move(text);
+    REQUIRE(move.has_value());
+    if (move.has_value()) {
+      REQUIRE(position.play(move->square));
+    }
+  }
+  return position;
+}
+
+// With these squares empty and the static evaluator, the last depth is 9 and the result is 15.
+// Searching late moves less deeply at that depth dismisses the best move and returns 11.
+[[nodiscard]] poe2::Position position_where_reductions_miss_the_best_move() {
+  poe2::Bitboard empty_squares = 0;
+  for (const int index : {8, 10, 16, 25, 28, 30, 33, 36, 37}) {
+    empty_squares |= poe2::Bitboard{1} << index;
+  }
+  return position_with_empty_squares(empty_squares);
 }
 
 struct SearchDiagnostics {
@@ -1031,13 +1054,7 @@ TEST_CASE("an interrupted root is not stored at its unfinished depth", "[minimax
 
 TEST_CASE("a timed search that finishes its last depth returns the exact result",
           "[minimax][reductions]") {
-  // With these squares empty, searching late moves less deeply at the last depth dismisses the
-  // best move and returns 11.
-  poe2::Bitboard empty_squares = 0;
-  for (const int index : {8, 10, 16, 25, 28, 30, 33, 36, 37}) {
-    empty_squares |= poe2::Bitboard{1} << index;
-  }
-  const poe2::Position position = position_with_empty_squares(empty_squares);
+  const poe2::Position position = position_where_reductions_miss_the_best_move();
   const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
 
   poe2::minimax::Search timed_search{options};
@@ -1061,15 +1078,7 @@ TEST_CASE("a timed search that finishes its last depth returns the exact result"
 
 TEST_CASE("a depth-limited search takes no scores from an earlier timed search",
           "[minimax][reductions][tt]") {
-  poe2::Position position;
-  for (const std::string_view text : {"d4", "c3", "e5", "b2", "f6", "a1"}) {
-    const std::optional<poe2::Move> move = poe2::parse_move(text);
-    if (!move.has_value()) {
-      FAIL("expected a legal move");
-      return;
-    }
-    REQUIRE(position.play(move->square));
-  }
+  const poe2::Position position = position_after({"d4", "c3", "e5", "b2", "f6", "a1"});
   const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
 
   poe2::minimax::Search search{options};
@@ -1085,6 +1094,66 @@ TEST_CASE("a depth-limited search takes no scores from an earlier timed search",
 
   REQUIRE(after_timed.depth == expected.depth);
   REQUIRE(after_timed.score == expected.score);
+}
+
+TEST_CASE("a node-limited search looks deeper than a plain search of the same size",
+          "[minimax][reductions][nodes]") {
+  const poe2::Position position = position_after({"d4", "c3", "e5", "b2", "f6", "a1"});
+  const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
+
+  poe2::minimax::Search plain_search{options};
+  const poe2::engine::EngineResult plain =
+      plain_search.run(position, poe2::engine::EngineLimits{.depth = 4}, {});
+  REQUIRE(plain.depth == 4);
+
+  poe2::minimax::Search limited_search{options};
+  const poe2::engine::EngineResult limited =
+      limited_search.run(position, node_limits(plain.nodes), {});
+  REQUIRE(limited.depth > plain.depth);
+}
+
+TEST_CASE("a node-limited search reports its last depth only from a full search",
+          "[minimax][reductions][nodes]") {
+  const poe2::Position position = position_where_reductions_miss_the_best_move();
+  const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
+
+  poe2::minimax::Search finished_search{options};
+  const poe2::engine::EngineResult finished =
+      finished_search.run(position, node_limits(10'000'000), {});
+  REQUIRE(finished.depth == 9);
+  REQUIRE(finished.score == 15);
+  REQUIRE(finished.completed_nodes == finished.nodes);
+  if (!finished.previous_iteration.has_value()) {
+    FAIL("expected a previous iteration");
+    return;
+  }
+  REQUIRE(finished.previous_iteration->depth == 8);
+
+  // One node short of the full search of the last depth, a reduced search of that depth would
+  // have fitted, and its result is not exact.
+  poe2::minimax::Search cut_short_search{options};
+  const poe2::engine::EngineResult cut_short =
+      cut_short_search.run(position, node_limits(finished.nodes - 1), {});
+  REQUIRE(cut_short.depth == 8);
+}
+
+TEST_CASE("a depth limit keeps every move at full depth under a node limit",
+          "[minimax][reductions][depth]") {
+  const poe2::Position position = position_after({"d4", "c3", "e5", "b2", "f6", "a1"});
+  const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
+
+  poe2::minimax::Search depth_search{options};
+  const poe2::engine::EngineResult expected =
+      depth_search.run(position, poe2::engine::EngineLimits{.depth = 5}, {});
+
+  poe2::minimax::Search capped_search{options};
+  const poe2::engine::EngineResult capped =
+      capped_search.run(position, node_limits(10'000'000, 5), {});
+
+  REQUIRE(capped.depth == 5);
+  REQUIRE(capped.score == expected.score);
+  REQUIRE(capped.best_move == expected.best_move);
+  REQUIRE(capped.nodes == expected.nodes);
 }
 
 TEST_CASE("newgame clears cached entries while per-search counters reset", "[minimax][tt]") {

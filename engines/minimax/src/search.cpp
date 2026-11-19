@@ -51,6 +51,7 @@ struct SearchBudget {
   Clock::time_point deadline = Clock::time_point::max();
   std::uint64_t node_limit = std::numeric_limits<std::uint64_t>::max();
   bool reduce_late_moves = false;
+  bool reduce_last_depth = false;
 };
 
 [[nodiscard]] SearchBudget make_search_budget(const engine::EngineLimits& limits) noexcept {
@@ -61,10 +62,13 @@ struct SearchBudget {
   if (limits.nodes.has_value() && *limits.nodes > 0) {
     budget.node_limit = *limits.nodes;
   }
-  // A search with a node or depth limit stays exact for its depth: labels are made from node
-  // budgets, and a requested depth means that depth for every move.
-  budget.reduce_late_moves = budget.deadline != Clock::time_point::max() &&
-                             !limits.nodes.has_value() && !limits.depth.has_value();
+  const bool has_deadline = budget.deadline != Clock::time_point::max();
+  const bool has_node_budget = budget.node_limit != std::numeric_limits<std::uint64_t>::max();
+  // A requested depth means that depth for every move.
+  budget.reduce_late_moves = (has_deadline || has_node_budget) && !limits.depth.has_value();
+  // Labels are made from node budgets and count as exact when their search reports the last
+  // depth, so a search with a node limit may report that depth only from a full search.
+  budget.reduce_last_depth = budget.reduce_late_moves && !has_node_budget;
   return budget;
 }
 
@@ -87,6 +91,7 @@ class SearchState final {
       : deadline_(budget.deadline),
         node_limit_(budget.node_limit),
         reduce_late_moves_(budget.reduce_late_moves),
+        reduce_last_depth_(budget.reduce_last_depth),
         table_(table),
         history_scores_(history_scores),
         evaluator_(evaluator.kind),
@@ -127,6 +132,7 @@ class SearchState final {
   void prefetch(PositionHash hash) const noexcept { table_.prefetch(hash); }
 
   [[nodiscard]] bool reduces_late_moves() const noexcept { return reduce_late_moves_; }
+  [[nodiscard]] bool reduces_last_depth() const noexcept { return reduce_last_depth_; }
   void stop_reducing_late_moves() noexcept { reduce_late_moves_ = false; }
 
   void record_tt_cutoff() noexcept { ++tt_cutoffs_; }
@@ -280,6 +286,7 @@ class SearchState final {
   Clock::time_point deadline_;
   std::uint64_t node_limit_;
   bool reduce_late_moves_;
+  bool reduce_last_depth_;
   TranspositionTable& table_;
   HistoryScores& history_scores_;
   Evaluator evaluator_;
@@ -611,18 +618,23 @@ void store_result(SearchState& state, const CanonicalPositionView& view, int dep
 }
 
 // Runs `search_depth` for each depth in turn until one is cut short. A search that reduces late
-// moves has no depth limit, so its last depth reaches the end of the game; that depth is then
-// searched again with every move at full depth, which gives the exact result. When the second
-// search is cut short, the reduced result stands. The table marks the scores the reduced depths
-// stored, and the full search does not use them.
+// moves has no depth limit, so its last depth reaches the end of the game, and that depth is
+// searched with every move at full depth, which gives the exact result. A timed search searches
+// the last depth with reductions first, so that result stands when the full search is cut short.
+// A search with a node limit goes straight to the full search, so it never reports the last depth
+// from a reduced one. The table marks the scores the reduced depths stored, and the full search
+// does not use them.
 template <typename SearchDepth>
 void deepen(SearchState& state, int maximum_depth, const SearchDepth& search_depth) {
-  for (int depth = 1; depth <= maximum_depth; ++depth) {
+  const bool ends_with_full_search = state.reduces_late_moves() && maximum_depth > 0;
+  const int last_depth_before_full_search =
+      ends_with_full_search && !state.reduces_last_depth() ? maximum_depth - 1 : maximum_depth;
+  for (int depth = 1; depth <= last_depth_before_full_search; ++depth) {
     if (!search_depth(depth)) {
       return;
     }
   }
-  if (state.reduces_late_moves() && maximum_depth > 0) {
+  if (ends_with_full_search) {
     state.stop_reducing_late_moves();
     search_depth(maximum_depth);
   }

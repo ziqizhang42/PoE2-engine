@@ -4,6 +4,39 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-11-19: are labels from searches that reduce late moves worse?
+
+Not on late positions, where exact results exist to check against, and more of them come out
+exact. Searches with a node limit now reduce late moves as timed searches do, except at the
+last depth, which they search once in full. 702 positions with 8 to 18 empty squares were
+labeled in teacher mode with g002 at five node budgets, by the build before and by the new
+one, and compared with exact labels of the same positions. The error is the mean distance
+from the exact value in points, over the positions where neither build reached the end.
+
+| Nodes | Reached the end, before | Reached the end, new | Error, before | Error, new | Depth, before | Depth, new |
+|---:|---:|---:|---:|---:|---:|---:|
+| 5,000 | 78 | 111 | 0.76 | 0.76 | 4.4 | 5.9 |
+| 20,000 | 156 | 173 | 0.75 | 0.72 | 5.9 | 7.9 |
+| 100,000 | 275 | 341 | 0.71 | 0.71 | 7.6 | 10.3 |
+| 500,000 | 423 | 489 | 0.70 | 0.73 | 9.7 | 12.7 |
+| 5,000,000 | 648 | 699 | | | | |
+
+No label that reached the end differed from the exact one, in either build at any budget.
+Where neither reached the end, the new labels come from searches 1.5 to 3 plies deeper and
+are no closer to the exact value; they name the winner slightly more often at the larger
+budgets (91.5% against 89.2% at 500,000 nodes, 88.1% against 87.3% at 100,000). Over 168
+positions from all stages of the game, the same node count reached 2.0 plies deeper at 100,000
+nodes and 2.8 at 5M, and took 13% to 15% longer. Searches with a depth limit, alone or with a
+time or node limit, returned the same moves, scores and node counts as before on all 168, and
+468 timed searches that finished were identical.
+
+Conclusion: nothing here argues against labeling with reductions, and the gain that shows is
+more exact labels, not better inexact ones. That says nothing about the first half of the
+game, where no exact result is available and where most labels are; the first gate of the
+next run is the test of that. Its first generation changes the labels and adds a generation
+at once, so a loss there would not say which was at fault. The control would be a net taught
+by the same parent with labels from the v0.4.0 engine.
+
 ## 2026-11-19: does a timed search play the end of the game exactly?
 
 It did not. Searching the last depth a second time with every move at full depth fixes it and

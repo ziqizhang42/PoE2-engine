@@ -187,7 +187,7 @@ The correction comes from match results. `poe2_runner openings fit-balance` read
 
 Each book's header records the seed, the engine version and net the correction was fitted with, the node budget, the table size, the correction file with its digest and constants, the threshold, the quota, the previous books with their digests, and for each length the number of openings kept, of candidates searched, and of openings inherited from a previous book. Each opening line ends with its search score and predicted lead as a comment.
 
-Regenerate both books byte for byte from the repository root (about 3 minutes with 8 workers; the paths are recorded as given, so use these):
+Regenerate both books byte for byte from the root of a checkout of the `v0.4.0` tag (about 3 minutes with 8 workers; the paths are recorded as given, so use these):
 
 ```bash
 cmake --preset release && cmake --build --preset release
@@ -206,7 +206,7 @@ build/release/runner/poe2_runner openings generate-balanced \
   --workers 8
 ```
 
-The engine must be one whose fixed-node search matches v0.3.2 with `run1/g002`; v0.4.0 is one, since its reductions apply only to timed searches. Refit the correction from finished matches on the development book, for example when the champion's net changes, and give the new correction and books new names so earlier results stay comparable:
+The engine must be one whose fixed-node search matches v0.3.2 with `run1/g002`; v0.4.0 is the last release whose search does. Later builds reduce late moves in fixed-node searches too, so they score the candidates differently and write different books, and the command checks only the net. The books stay in use as they are: a gate reads the file and never regenerates it. Refit the correction from finished matches on the development book, for example when the champion's net changes, and give the new correction and books new names so earlier results stay comparable:
 
 ```bash
 build/release/runner/poe2_runner openings fit-balance \
