@@ -4,6 +4,58 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-11-19: does a timed search play the end of the game exactly?
+
+It did not. Searching the last depth a second time with every move at full depth fixes it and
+is worth two to three games in a hundred on the balanced books. A timed search reduces late
+moves at every depth, including the last, which reaches the end of the game; it then stopped
+with time left and returned a result that was not exact. Two fixes were tried. A searches the
+last depth in full instead of reduced. B finishes the reduced last depth, then searches it
+again in full, and keeps the reduced result when time runs out. Each searched 720 positions
+with 8 to 18 empty squares, 80 for each count, at 100 ms, and its move was checked against a
+full search to the end:
+
+| | Before | A | B |
+|---|---:|---:|---:|
+| Moves that lose points | 22 | 4 | 5 |
+| The same, among searches whose full last depth finished | | 0 of 592 | 0 of 572 |
+| Full last depth finished, 15 empty squares or fewer | | all | all |
+| Full last depth finished, 16 empty squares | | 75 of 80 | 73 of 80 |
+| Full last depth finished, 17 empty squares | | 37 of 80 | 19 of 80 |
+| Any search of the last depth finished, 18 empty squares | 29 of 80 | 0 of 80 | 29 of 80 |
+| Mean time, 16 empty squares | 34 ms | 57 ms | 64 ms |
+
+A finishes its full search more often, because it does not spend time on the reduced last depth
+first. Each then played the build before on `development-v2`, 4,000 games at 100 ms a move, on
+the same openings:
+
+| | Score | 95% interval | Pairs won outright | Pairs lost outright |
+|---|---:|---:|---:|---:|
+| A | 51.3% | 49.7% to 52.9% | 196 | 145 |
+| B | 52.4% | 51.0% to 53.9% | 198 | 101 |
+
+Opening by opening B scored 1.15 points more than A (standard error 0.62). The two play the
+same move whenever the full search finishes. When it does not, A falls back to the depth before
+the last, one depth less than the engine played before, and B falls back to the move the engine
+played before. B passed its gate on `holdout-v2`, 371-331 over 702 games (52.8%, 95% interval
+49.5% to 56.4%).
+
+The table could not tell a score from a reduced search from one of a full search of the same
+depth. Of 180 timed searches that finished their last depth, at 14 to 16 empty squares, 18
+returned a score that was not exact, and a full-depth search on the same table straight
+afterwards returned the same wrong score in all 18. Entries now mark scores from reduced
+searches, and a search that reduces nothing takes only their move: 0 of 560 such searches were
+inexact afterwards.
+
+Conclusion: timed searches use B. Two things follow for later work. The full search throws away
+every score the reduced depths stored, including those no reduction touched; marking only the
+scores that depend on a reduced move would let it keep the rest and skip the second search when
+nothing was reduced. That matters at 17 and 18 empty squares, where the second search mostly
+does not finish. And if reductions move into fixed-node searches, the last depth must be
+searched in full there too: a label is marked exact when its search reached the last depth,
+which would no longer mean the score is exact. An unreduced 5M-node search reached the end of
+the game in 4 of 6 positions with 18 empty squares and in none with 20 or more.
+
 ## 2026-11-18: do openings chosen for balance make a match say more?
 
 Yes: the same difference between two engines shows as about twice the normalized Elo, which

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Engine
+
+- A timed search with the time to search to the end of the game returns the exact result. It searches its last depth a second time with every move at full depth, and keeps the move it already had when the time runs out first. Before, it stopped with time left and could play a move that loses points: in 720 late positions at 100 ms a move it did so 22 times. Now it does 5 times, and never when the second search finishes. At 100 ms a move it beat the previous build 371-331 over 702 games on `holdout-v2` (52.8%, 95% interval 49.5% to 56.4%).
+- A search to a fixed depth or node count that follows a timed search in the same game no longer uses the scores the timed search stored with late moves reduced. Before, it could return the timed search's inexact score. On their own these searches are unchanged, so labels are the same.
+
 ## 0.4.0 - 2026-11-18 · net run1/g002
 
 The built-in net is unchanged: `run1/g002` (`232a3cc37caf`). With that net, 0.4.0 beat 0.3.2 1,066-934 over 2,000 games at 100 ms a move on the old holdout book (53.3%, 95% interval 51.9% to 54.9%).
