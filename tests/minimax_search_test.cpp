@@ -681,7 +681,7 @@ TEST_CASE("negamax searches a small game to completion with the exact handicap",
   REQUIRE(result.best_move == expected_move);
   REQUIRE(result.score == expected_value);
   REQUIRE(result.depth == 2);
-  REQUIRE(result.nodes == 8);
+  REQUIRE(result.nodes == 13);
   REQUIRE(result.principal_variation.size() == 2);
   REQUIRE(diagnostics.tt_hits > 0);
   REQUIRE(diagnostics.tt_cutoffs == 0);
@@ -719,7 +719,7 @@ TEST_CASE("fail-soft alpha-beta remains exact with score-gain move ordering",
   REQUIRE(result.score == -41);
   REQUIRE(result.best_move == poe2::Move{.square = {0, 0}});
   REQUIRE(result.principal_variation == expected_principal_variation);
-  REQUIRE(result.nodes == 85);
+  REQUIRE(result.nodes == 126);
   REQUIRE(diagnostics.alpha_beta_cutoffs > 0);
   REQUIRE(diagnostics.move_order_evaluations > 0);
   REQUIRE(diagnostics.tt_probes == 0);
@@ -937,13 +937,13 @@ TEST_CASE("symmetry pruning works without a transposition table", "[minimax][sym
       run_with_diagnostics(raw_search, position, std::chrono::milliseconds{100}, raw_diagnostics);
 
   REQUIRE(symmetric_result.depth == 2);
-  REQUIRE(symmetric_result.nodes == 5);
-  REQUIRE(symmetric_diagnostics.symmetry_prunes == 2);
+  REQUIRE(symmetric_result.nodes == 8);
+  REQUIRE(symmetric_diagnostics.symmetry_prunes == 3);
   REQUIRE(symmetric_diagnostics.tt_probes == 0);
   REQUIRE(symmetric_diagnostics.hash_capacity == 0);
   REQUIRE(symmetric_diagnostics.hash_bytes == 0);
   REQUIRE(raw_result.depth == 2);
-  REQUIRE(raw_result.nodes == 8);
+  REQUIRE(raw_result.nodes == 13);
   REQUIRE(raw_diagnostics.symmetry_prunes == 0);
   REQUIRE(raw_result.score == symmetric_result.score);
 }
@@ -973,10 +973,10 @@ TEST_CASE("all board orientations reuse canonical entries and remap cached moves
         run_with_diagnostics(search, equivalent, std::chrono::milliseconds{100}, diagnostics);
 
     REQUIRE(result.depth == 3);
-    REQUIRE(result.nodes == 3);
-    REQUIRE(diagnostics.tt_probes == 3);
-    REQUIRE(diagnostics.tt_hits == 3);
-    REQUIRE(diagnostics.tt_cutoffs == 3);
+    REQUIRE(result.nodes == 4);
+    REQUIRE(diagnostics.tt_probes == 4);
+    REQUIRE(diagnostics.tt_hits == 4);
+    REQUIRE(diagnostics.tt_cutoffs == 4);
     REQUIRE(diagnostics.tt_stores == 0);
     require_legal_principal_variation(equivalent, result);
   }
@@ -1002,9 +1002,9 @@ TEST_CASE("raw-key transposition entries are reused when symmetry is disabled", 
   REQUIRE(first.depth == 3);
   REQUIRE(second.depth == 3);
   REQUIRE(second.score == first.score);
-  REQUIRE(second.nodes == 3);
-  REQUIRE(second_diagnostics.tt_hits == 3);
-  REQUIRE(second_diagnostics.tt_cutoffs == 3);
+  REQUIRE(second.nodes == 4);
+  REQUIRE(second_diagnostics.tt_hits == 4);
+  REQUIRE(second_diagnostics.tt_cutoffs == 4);
   REQUIRE(second_diagnostics.symmetry_prunes == 0);
   require_legal_principal_variation(position, second);
 }
@@ -1027,6 +1027,64 @@ TEST_CASE("an interrupted root is not stored at its unfinished depth", "[minimax
   }
   REQUIRE(root_entry->value.depth == result.depth);
   REQUIRE(root_entry->value.bound == poe2::TranspositionBound::kExact);
+}
+
+TEST_CASE("a timed search that finishes its last depth returns the exact result",
+          "[minimax][reductions]") {
+  // With these squares empty, searching late moves less deeply at the last depth dismisses the
+  // best move and returns 11.
+  poe2::Bitboard empty_squares = 0;
+  for (const int index : {8, 10, 16, 25, 28, 30, 33, 36, 37}) {
+    empty_squares |= poe2::Bitboard{1} << index;
+  }
+  const poe2::Position position = position_with_empty_squares(empty_squares);
+  const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
+
+  poe2::minimax::Search timed_search{options};
+  const poe2::engine::EngineResult timed =
+      timed_search.run(position, timed_limits(std::chrono::seconds{30}), {});
+  REQUIRE(timed.depth == 9);
+  REQUIRE(timed.score == 15);
+  if (!timed.best_move.has_value()) {
+    FAIL("expected a best move");
+    return;
+  }
+
+  poe2::Position after_best_move = position;
+  REQUIRE(after_best_move.play(timed.best_move->square));
+  poe2::minimax::Search reply_search{options};
+  const poe2::engine::EngineResult reply =
+      reply_search.run(after_best_move, poe2::engine::EngineLimits{.depth = 8}, {});
+  REQUIRE(reply.depth == 8);
+  REQUIRE(reply.score == -15);
+}
+
+TEST_CASE("a depth-limited search takes no scores from an earlier timed search",
+          "[minimax][reductions][tt]") {
+  poe2::Position position;
+  for (const std::string_view text : {"d4", "c3", "e5", "b2", "f6", "a1"}) {
+    const std::optional<poe2::Move> move = poe2::parse_move(text);
+    if (!move.has_value()) {
+      FAIL("expected a legal move");
+      return;
+    }
+    REQUIRE(position.play(move->square));
+  }
+  const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
+
+  poe2::minimax::Search search{options};
+  const poe2::engine::EngineResult timed =
+      search.run(position, timed_limits(std::chrono::milliseconds{30}), {});
+  REQUIRE(timed.depth > 0);
+  // The timed search left reduced scores at least this deep at the root.
+  const poe2::engine::EngineLimits limits{.depth = std::min(timed.depth, 7)};
+  const poe2::engine::EngineResult after_timed = search.run(position, limits, {});
+
+  poe2::minimax::Search fresh{options};
+  const poe2::engine::EngineResult expected = fresh.run(position, limits, {});
+
+  REQUIRE(after_timed.depth == expected.depth);
+  REQUIRE(after_timed.score == expected.score);
 }
 
 TEST_CASE("newgame clears cached entries while per-search counters reset", "[minimax][tt]") {

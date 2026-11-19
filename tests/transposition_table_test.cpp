@@ -176,6 +176,25 @@ TEST_CASE("transposition-table equal-depth replacement prefers exact entries", "
   REQUIRE(require_entry(table, first).value.score == 40);
 }
 
+TEST_CASE("a full-search score outranks a reduced one of the same depth", "[tt]") {
+  poe2::TranspositionTable table(1);
+  const poe2::PositionKey key = key_for(0, poe2::kCellCount - 1);
+
+  REQUIRE(table.store(key, {.score = 10, .depth = 4, .reduced = true}));
+  REQUIRE(require_entry(table, key).value.reduced);
+
+  REQUIRE(table.store(key, {.score = 20, .depth = 4, .bound = poe2::TranspositionBound::kLower}));
+  REQUIRE(require_entry(table, key).value.score == 20);
+  REQUIRE_FALSE(require_entry(table, key).value.reduced);
+
+  REQUIRE_FALSE(table.store(key, {.score = 30, .depth = 4, .reduced = true}));
+  REQUIRE(require_entry(table, key).value.score == 20);
+
+  REQUIRE(table.store(key, {.score = 40, .depth = 5, .reduced = true}));
+  REQUIRE(require_entry(table, key).value.score == 40);
+  REQUIRE(require_entry(table, key).value.reduced);
+}
+
 TEST_CASE("transposition-table probes verify the full key and clear removes entries", "[tt]") {
   poe2::TranspositionTable table(1);
   const poe2::PositionKey stored = key_for(0, poe2::kCellCount - 1);

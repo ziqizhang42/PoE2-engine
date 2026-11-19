@@ -103,10 +103,19 @@ bool TranspositionTable::store(PositionKey key, PositionHash hash, Transposition
     }
 
     const TranspositionValue current = TranspositionTable::value(entry);
-    if (current.depth > value.depth ||
-        (current.depth == value.depth && current.bound == TranspositionBound::kExact &&
-         value.bound != TranspositionBound::kExact)) {
+    if (current.depth > value.depth) {
       return false;
+    }
+    if (current.depth == value.depth) {
+      // At equal depth a score from a full search outranks one from a reduced search, whatever
+      // their bounds, because a full search may not use a reduced score at all.
+      const bool keeps_current = current.reduced != value.reduced
+                                     ? value.reduced
+                                     : current.bound == TranspositionBound::kExact &&
+                                           value.bound != TranspositionBound::kExact;
+      if (keeps_current) {
+        return false;
+      }
     }
 
     write(entry, key, value);
@@ -218,6 +227,7 @@ TranspositionValue TranspositionTable::value(const PackedEntry& entry) noexcept 
       .depth = entry.depth,
       .bound = bound(entry),
       .best_move = best_move,
+      .reduced = (entry.flags & kReducedMask) != 0,
   };
 }
 
@@ -229,7 +239,8 @@ void TranspositionTable::write(PackedEntry& entry, PositionKey key,
   entry.best_move_index = value.best_move.has_value() && is_valid(*value.best_move)
                               ? static_cast<std::uint8_t>(square_index(*value.best_move))
                               : kNoBestMove;
-  entry.flags = kOccupiedMask | static_cast<std::uint8_t>(value.bound);
+  entry.flags = static_cast<std::uint8_t>(kOccupiedMask | static_cast<std::uint8_t>(value.bound) |
+                                          (value.reduced ? kReducedMask : std::uint8_t{0}));
 }
 
 std::size_t TranspositionTable::active_ways() const noexcept { return capacity_ == 1 ? 1 : kWays; }

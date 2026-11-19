@@ -23,6 +23,8 @@ struct TranspositionValue {
   int depth = 0;
   TranspositionBound bound = TranspositionBound::kExact;
   std::optional<Square> best_move;
+  // The search that produced the score looked at some moves less deeply than `depth`.
+  bool reduced = false;
 };
 
 struct TranspositionEntry {
@@ -59,6 +61,7 @@ class TranspositionTable final {
   static constexpr std::uint8_t kNoBestMove = std::numeric_limits<std::uint8_t>::max();
   static constexpr std::uint8_t kOccupiedMask = std::uint8_t{1} << 7;
   static constexpr std::uint8_t kBoundMask = 0x03;
+  static constexpr std::uint8_t kReducedMask = std::uint8_t{1} << 2;
 
   struct PackedEntry {
     PositionKey key;

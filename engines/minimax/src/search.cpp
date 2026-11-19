@@ -127,6 +127,7 @@ class SearchState final {
   void prefetch(PositionHash hash) const noexcept { table_.prefetch(hash); }
 
   [[nodiscard]] bool reduces_late_moves() const noexcept { return reduce_late_moves_; }
+  void stop_reducing_late_moves() noexcept { reduce_late_moves_ = false; }
 
   void record_tt_cutoff() noexcept { ++tt_cutoffs_; }
   void record_alpha_beta_cutoff(Player player, int move_index, int depth,
@@ -605,7 +606,26 @@ void store_result(SearchState& state, const CanonicalPositionView& view, int dep
                   .depth = depth,
                   .bound = bound,
                   .best_move = canonical_best_move,
+                  .reduced = state.reduces_late_moves(),
               });
+}
+
+// Runs `search_depth` for each depth in turn until one is cut short. A search that reduces late
+// moves has no depth limit, so its last depth reaches the end of the game; that depth is then
+// searched again with every move at full depth, which gives the exact result. When the second
+// search is cut short, the reduced result stands. The table marks the scores the reduced depths
+// stored, and the full search does not use them.
+template <typename SearchDepth>
+void deepen(SearchState& state, int maximum_depth, const SearchDepth& search_depth) {
+  for (int depth = 1; depth <= maximum_depth; ++depth) {
+    if (!search_depth(depth)) {
+      return;
+    }
+  }
+  if (state.reduces_late_moves() && maximum_depth > 0) {
+    state.stop_reducing_late_moves();
+    search_depth(maximum_depth);
+  }
 }
 
 template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime, bool CheckNodes>
@@ -629,7 +649,9 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     if (cached.has_value()) {
       cached_move = remap_cached_move(*cached, view, legal_moves);
       const bool has_required_move = depth == 0 || legal_moves == 0 || cached_move.has_value();
-      if (cached->value.depth >= depth) {
+      // A search that reduces nothing takes only the move from a reduced search's entry.
+      const bool has_usable_score = state.reduces_late_moves() || !cached->value.reduced;
+      if (has_usable_score && cached->value.depth >= depth) {
         if (cached->value.bound == TranspositionBound::kExact && has_required_move) {
           state.record_tt_cutoff();
           return NodeResult{.value = cached->value.score, .best_move = cached_move};
@@ -874,7 +896,8 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 }
 
 [[nodiscard]] FixedPrincipalVariation reconstruct_identity_principal_variation(
-    const Position& root, int depth, Move best_move, const TranspositionTable& table) {
+    const Position& root, int depth, Move best_move, const TranspositionTable& table,
+    bool follows_reduced_entries) {
   FixedPrincipalVariation principal_variation;
   if (depth <= 0) {
     return principal_variation;
@@ -890,7 +913,8 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     const CanonicalPositionView view = IdentityPolicy::current_view(position);
     const std::optional<TranspositionEntry> cached = table.probe(view.key, view.hash);
     if (!cached.has_value() || cached->value.bound != TranspositionBound::kExact ||
-        cached->value.depth < remaining_depth) {
+        cached->value.depth < remaining_depth ||
+        (cached->value.reduced && !follows_reduced_entries)) {
       break;
     }
 
@@ -905,7 +929,8 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 }
 
 [[nodiscard]] FixedPrincipalVariation reconstruct_d4_principal_variation(
-    const Position& root, int depth, Move best_move, const TranspositionTable& table) {
+    const Position& root, int depth, Move best_move, const TranspositionTable& table,
+    bool follows_reduced_entries) {
   FixedPrincipalVariation principal_variation;
   if (depth <= 0) {
     return principal_variation;
@@ -922,7 +947,8 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     const CanonicalPositionView view = tracker.canonical_view();
     const std::optional<TranspositionEntry> cached = table.probe(view.key, view.hash);
     if (!cached.has_value() || cached->value.bound != TranspositionBound::kExact ||
-        cached->value.depth < remaining_depth) {
+        cached->value.depth < remaining_depth ||
+        (cached->value.reduced && !follows_reduced_entries)) {
       break;
     }
 
@@ -938,11 +964,14 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 
 template <typename Policy>
 [[nodiscard]] FixedPrincipalVariation reconstruct_principal_variation(
-    const Position& root, int depth, Move best_move, const TranspositionTable& table) {
+    const Position& root, int depth, Move best_move, const TranspositionTable& table,
+    bool follows_reduced_entries) {
   if constexpr (Policy::kUsesSymmetry) {
-    return reconstruct_d4_principal_variation(root, depth, best_move, table);
+    return reconstruct_d4_principal_variation(root, depth, best_move, table,
+                                              follows_reduced_entries);
   } else {
-    return reconstruct_identity_principal_variation(root, depth, best_move, table);
+    return reconstruct_identity_principal_variation(root, depth, best_move, table,
+                                                    follows_reduced_entries);
   }
 }
 
@@ -993,7 +1022,8 @@ template <typename Policy, bool UseTable>
     principal_variation.moves = state.principal_variation(0);
     principal_variation.size = state.principal_variation_length(0);
   } else {
-    principal_variation = reconstruct_principal_variation<Policy>(root, depth, best_move, table);
+    principal_variation = reconstruct_principal_variation<Policy>(root, depth, best_move, table,
+                                                                  state.reduces_late_moves());
   }
 
   if (principal_variation.size == 0) {
@@ -1041,8 +1071,8 @@ void commit_iteration(engine::EngineResult& result, const NodeResult& iteration,
     principal_variation.moves = state.principal_variation(0);
     principal_variation.size = state.principal_variation_length(0);
   } else {
-    principal_variation =
-        reconstruct_principal_variation<Policy>(root, depth, *iteration.best_move, table);
+    principal_variation = reconstruct_principal_variation<Policy>(
+        root, depth, *iteration.best_move, table, state.reduces_late_moves());
   }
 
   if (principal_variation.size == 0) {
@@ -1093,17 +1123,18 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     root_view = policy.current_view(search_position);
   }
 
-  for (int depth = 1; depth <= maximum_depth; ++depth) {
+  deepen(state, maximum_depth, [&](int depth) {
     std::optional<NodeResult> iteration =
         negamax<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
             search_position, depth, 0, -kSearchInfinity, kSearchInfinity, state, policy, root_view,
             -1, 0);
     if (!iteration.has_value()) {
-      break;
+      return false;
     }
 
     commit_iteration<Policy, UseTable>(result, *iteration, state, position, depth, table);
-  }
+    return true;
+  });
 
   result.nodes = state.nodes();
   emit_diagnostics(info, state, table);
@@ -1172,19 +1203,20 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     root_view = policy.current_view(search_position);
   }
 
-  for (int depth = 1; depth <= maximum_depth; ++depth) {
+  deepen(state, maximum_depth, [&](int depth) {
     std::optional<NodeResult> iteration =
         negamax<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
             search_position, depth, 0, -kSearchInfinity, kSearchInfinity, state, policy, root_view,
             -1, 0);
     if (!iteration.has_value()) {
-      break;
+      return false;
     }
 
     commit_iteration<Policy, UseTable>(result, *iteration, state, position, depth, table);
     result.nodes = state.nodes();
     progress(single_analysis_result(result, groups));
-  }
+    return true;
+  });
 
   result.nodes = state.nodes();
   return single_analysis_result(result, groups);
@@ -1262,7 +1294,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
   }
 
   AnalysisResult result;
-  for (int depth = 1; depth <= maximum_depth; ++depth) {
+  deepen(state, maximum_depth, [&](int depth) {
     std::vector<AnalysisLine> iteration_lines;
     iteration_lines.reserve(line_count);
     Bitboard remaining_representatives = all_representatives;
@@ -1290,7 +1322,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     }
 
     if (!iteration_complete) {
-      break;
+      return false;
     }
 
     result.lines = std::move(iteration_lines);
@@ -1299,7 +1331,8 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     if (progress) {
       progress(result);
     }
-  }
+    return true;
+  });
 
   result.nodes = state.nodes();
   return result;
