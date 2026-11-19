@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2026-11-19 · net run1/g002
+
+The built-in net is unchanged: `run1/g002` (`232a3cc37caf`). Timed play differs from 0.4.0 only at the end of the game. The other changes are to searches with a node limit, which make training data and opening books.
 
 ### Engine
 
@@ -10,7 +12,7 @@
 
 ### Training
 
-- Generated positions and labels differ from those of 0.4.0, because both come from node-limited searches. A label that reaches the end of the game is still exact, and more do: with 5M nodes, 699 of 702 late positions against 648. `run1`'s data was made without reductions, so a net taught by this version belongs to a new run.
+- Generated positions and labels differ from those of 0.4.0, because both come from searches with a node limit. A label that reaches the end of the game is still exact, and more do: with 5M nodes, 699 of 702 late positions against 648. `run1`'s data was made without reductions, so a net taught by this version belongs to a new run.
 
 ### Evaluation
 
