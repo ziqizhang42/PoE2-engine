@@ -138,6 +138,39 @@ TEST_CASE("a correction record round-trips through its text", "[opening_balance]
                     std::invalid_argument);
   REQUIRE_THROWS_AS(poe2::match_runner::parse_correction_record("net_sha256=x\nnodes=1\n"),
                     std::invalid_argument);
+
+  // An engine that reports no way of searching a node budget searches it the first way, and a
+  // correction fitted with one keeps the text it always had.
+  REQUIRE(parsed.engine.node_search == 1);
+  REQUIRE(text.find("node_search") == std::string::npos);
+  record.engine.node_search = 2;
+  const std::string later_text = poe2::match_runner::format_correction_record(record, {});
+  REQUIRE(later_text.find("\nnode_search=2\n") != std::string::npos);
+  REQUIRE(poe2::match_runner::parse_correction_record(later_text).engine.node_search == 2);
+  REQUIRE_THROWS_AS(poe2::match_runner::parse_correction_record(text + "node_search=0\n"),
+                    std::invalid_argument);
+}
+
+TEST_CASE("a correction is applied only to scores from the net and search it was fitted on",
+          "[opening_balance]") {
+  poe2::match_runner::CorrectionRecord correction;
+  correction.engine = {.version = "0.3.2", .net_sha256 = "net"};
+
+  REQUIRE_NOTHROW(poe2::match_runner::require_correction_engine(
+      {.version = "0.4.0", .net_sha256 = "net"}, correction));
+  REQUIRE_THROWS_AS(poe2::match_runner::require_correction_engine(
+                        {.version = "0.3.2", .net_sha256 = "another net"}, correction),
+                    std::invalid_argument);
+  REQUIRE_THROWS_AS(poe2::match_runner::require_correction_engine(
+                        {.version = "0.4.0", .net_sha256 = "net", .node_search = 2}, correction),
+                    std::invalid_argument);
+
+  correction.engine.node_search = 2;
+  REQUIRE_NOTHROW(poe2::match_runner::require_correction_engine(
+      {.version = "0.5.0", .net_sha256 = "net", .node_search = 2}, correction));
+  REQUIRE_THROWS_AS(poe2::match_runner::require_correction_engine(
+                        {.version = "0.4.0", .net_sha256 = "net"}, correction),
+                    std::invalid_argument);
 }
 
 TEST_CASE("game records merge symmetric openings and count outright pairs", "[opening_balance]") {
@@ -295,6 +328,11 @@ TEST_CASE("a balanced book records its inputs and loads as an opening book", "[o
     REQUIRE(text.find(expected) != std::string::npos);
   }
   REQUIRE(text.find("previous_development") == std::string::npos);
+  REQUIRE(text.find("node_search") == std::string::npos);
+  settings.correction.engine.node_search = 2;
+  REQUIRE(poe2::match_runner::format_balanced_book(settings, BookPartition::kDevelopment, lengths)
+              .find("# net=run1/g002 id sha\n# node_search=2\n# nodes=200000\n") !=
+          std::string::npos);
 
   const poe2::match_runner::OpeningBook book =
       poe2::match_runner::parse_opening_book_text("balanced", text);

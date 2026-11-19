@@ -37,8 +37,8 @@ if(NOT correction_differs EQUAL 0)
   message(FATAL_ERROR "the fitted correction depends on the number of workers")
 endif()
 file(READ "${TEST_ROOT}/correction-1.txt" correction_text)
-foreach(expected "fitted on 48 games of 24 openings from 1 runs" "nodes=2000" "hash_mb=1"
-                 "correction_2=" "correction_4=" "correction_6=")
+foreach(expected "fitted on 48 games of 24 openings from 1 runs" "node_search=" "nodes=2000"
+                 "hash_mb=1" "correction_2=" "correction_4=" "correction_6=")
   string(FIND "${correction_text}" "${expected}" found)
   if(found EQUAL -1)
     message(FATAL_ERROR "the correction does not record ${expected}:\n${correction_text}")
@@ -114,4 +114,27 @@ execute_process(
 string(FIND "${wrong_net_error}" "but the correction was fitted for net" refused)
 if(wrong_net_result EQUAL 0 OR refused EQUAL -1 OR EXISTS "${TEST_ROOT}/wrong-net")
   message(FATAL_ERROR "a correction was applied to another net's scores\n${wrong_net_error}")
+endif()
+
+# A correction without the line was fitted with an engine that searched a node budget the first
+# way, as the committed one was.
+string(REGEX REPLACE "node_search=[^\n]*\n" "" first_way_correction "${correction_text}")
+file(WRITE "${TEST_ROOT}/correction-first-way.txt" "${first_way_correction}")
+execute_process(
+  COMMAND "${RUNNER}" openings generate-balanced
+          --development-out "${TEST_ROOT}/wrong-search/development.txt"
+          --holdout-out "${TEST_ROOT}/wrong-search/holdout.txt"
+          --correction "${TEST_ROOT}/correction-first-way.txt"
+          --engine "${ENGINE}"
+          --plies 2
+          --per-length 1
+          --seed 7
+  RESULT_VARIABLE wrong_search_result
+  OUTPUT_QUIET
+  ERROR_VARIABLE wrong_search_error
+)
+string(FIND "${wrong_search_error}" "but the correction was fitted with way 1" refused)
+if(wrong_search_result EQUAL 0 OR refused EQUAL -1 OR EXISTS "${TEST_ROOT}/wrong-search")
+  message(FATAL_ERROR
+          "a correction was applied to scores from another search\n${wrong_search_error}")
 endif()

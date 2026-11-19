@@ -154,6 +154,8 @@ struct EngineIdentity {
   std::string net_name;
   std::string net_id;
   std::string net_sha256;
+  // How the engine searches a node budget. Engines that report none search it the first way.
+  int node_search = 1;
 };
 
 struct GsprtAnalysis {

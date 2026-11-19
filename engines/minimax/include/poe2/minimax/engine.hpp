@@ -13,7 +13,8 @@ namespace poe2::minimax {
 
 [[nodiscard]] std::string_view engine_version() noexcept;
 
-// "version <v>", "designs <d>...", and "net <name> <id> <sha256>" for the given net.
+// "version <v>", "designs <d>...", "net <name> <id> <sha256>" for the given net, and
+// "node-search <kNodeSearchVersion>".
 [[nodiscard]] std::vector<std::string> engine_identity(const Net& net);
 
 class MinimaxEngine final : public engine::Engine {

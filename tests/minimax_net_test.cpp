@@ -241,17 +241,18 @@ TEST_CASE("the engine reports its version, designs, and net", "[minimax][net][id
   const std::shared_ptr<const poe2::minimax::Net> file =
       poe2::minimax::load_net_file(reference_net_path());
   const std::vector<std::string> identity = poe2::minimax::engine_identity(*file);
-  REQUIRE(identity.size() == 3);
+  REQUIRE(identity.size() == 4);
   REQUIRE(identity[0] == "version " + std::string{POE2_PROJECT_VERSION});
   REQUIRE(identity[1] == "designs pattern-gain-v1");
   REQUIRE(identity[2] == "net run1/g000 633309adb322 " + std::string{file->sha256()});
+  REQUIRE(identity[3] == "node-search " + std::to_string(poe2::minimax::kNodeSearchVersion));
 
   poe2::minimax::MinimaxEngine engine{poe2::minimax::SearchOptions{.hash_bytes = 0, .net = file}};
   std::istringstream input{"poe2\nquit\n"};
   std::ostringstream output;
   REQUIRE(poe2::engine_stdio::run_engine_stdio("minimax", engine, input, output) == 0);
   REQUIRE(output.str() == "id name minimax\nid " + identity[0] + "\nid " + identity[1] + "\nid " +
-                              identity[2] + "\npoe2ok\n");
+                              identity[2] + "\nid " + identity[3] + "\npoe2ok\n");
 }
 
 TEST_CASE("the --net option loads a file or explains why it cannot", "[minimax][net][cli]") {

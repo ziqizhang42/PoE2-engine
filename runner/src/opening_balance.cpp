@@ -264,14 +264,31 @@ std::string format_correction_record(const CorrectionRecord& record,
   output << "engine_version=" << record.engine.version << '\n'
          << "net_name=" << record.engine.net_name << '\n'
          << "net_id=" << record.engine.net_id << '\n'
-         << "net_sha256=" << record.engine.net_sha256 << '\n'
-         << "nodes=" << record.search.nodes << '\n'
-         << "hash_mb=" << record.search.hash_mb << '\n';
+         << "net_sha256=" << record.engine.net_sha256 << '\n';
+  if (record.engine.node_search != 1) {
+    output << "node_search=" << record.engine.node_search << '\n';
+  }
+  output << "nodes=" << record.search.nodes << '\n' << "hash_mb=" << record.search.hash_mb << '\n';
   for (const auto& [plies, length] : record.correction.by_plies) {
     output << kCorrectionPrefix << plies << '=' << fixed_text(length.intercept, 6) << ' '
            << fixed_text(length.slope, 6) << ' ' << length.openings << '\n';
   }
   return output.str();
+}
+
+void require_correction_engine(const EngineIdentity& engine, const CorrectionRecord& correction) {
+  if (engine.net_sha256 != correction.engine.net_sha256) {
+    throw std::invalid_argument{"the engine plays net " + engine.net_sha256 +
+                                " but the correction was fitted for net " +
+                                correction.engine.net_sha256};
+  }
+  if (engine.node_search != correction.engine.node_search) {
+    throw std::invalid_argument{
+        "the engine searches a node budget in way " + std::to_string(engine.node_search) +
+        " but the correction was fitted with way " + std::to_string(correction.engine.node_search) +
+        "; use an engine that searches that way, or fit a new correction and give it and its "
+        "books new names"};
+  }
 }
 
 CorrectionRecord parse_correction_record(std::string_view text) {
@@ -298,6 +315,11 @@ CorrectionRecord parse_correction_record(std::string_view text) {
       record.engine.net_id = value;
     } else if (key == "net_sha256") {
       record.engine.net_sha256 = value;
+    } else if (key == "node_search") {
+      record.engine.node_search = parse_number<int>(value, "node_search");
+      if (record.engine.node_search < 1) {
+        throw std::invalid_argument{"malformed correction line: " + line};
+      }
     } else if (key == "nodes") {
       record.search.nodes = parse_number<std::uint64_t>(value, "nodes");
       has_nodes = true;
@@ -584,8 +606,11 @@ std::string format_balanced_book(const BalancedBookSettings& settings, BookParti
          << "# engine_version=" << settings.correction.engine.version << '\n'
          << "# net=" << settings.correction.engine.net_name << ' '
          << settings.correction.engine.net_id << ' ' << settings.correction.engine.net_sha256
-         << '\n'
-         << "# nodes=" << settings.correction.search.nodes << '\n'
+         << '\n';
+  if (settings.correction.engine.node_search != 1) {
+    output << "# node_search=" << settings.correction.engine.node_search << '\n';
+  }
+  output << "# nodes=" << settings.correction.search.nodes << '\n'
          << "# hash_mb=" << settings.correction.search.hash_mb << '\n'
          << "# correction=" << settings.correction_file.path << ' '
          << settings.correction_file.digest << '\n';

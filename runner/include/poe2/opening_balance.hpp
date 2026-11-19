@@ -56,15 +56,20 @@ struct BalanceSearch {
 };
 
 // What a correction was fitted for: the corrected scores are only meaningful from the same net,
-// node budget, and table size.
+// node budget, and table size, searched the same way.
 struct CorrectionRecord {
   EngineIdentity engine;
   BalanceSearch search;
   LeadCorrection correction;
 };
 
+// Throws unless `engine` gives the scores `correction` was fitted on: it plays the same net and
+// searches a node budget the same way. Its version may differ.
+void require_correction_engine(const EngineIdentity& engine, const CorrectionRecord& correction);
+
 // Constants are written with six decimals, and books are always selected with the parsed
-// values, so a book depends only on the file's text.
+// values, so a book depends only on the file's text. `node_search` is written only when it is
+// not 1, so a correction fitted with an engine that reports none keeps its text.
 [[nodiscard]] std::string format_correction_record(const CorrectionRecord& record,
                                                    const std::vector<std::string>& notes);
 [[nodiscard]] CorrectionRecord parse_correction_record(std::string_view text);

@@ -4,7 +4,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstdint>
-#include <initializer_list>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -49,9 +48,11 @@ namespace {
   return position;
 }
 
-[[nodiscard]] poe2::Position position_after(std::initializer_list<std::string_view> moves) {
+[[nodiscard]] poe2::Position position_after(const std::string& moves) {
   poe2::Position position;
-  for (const std::string_view text : moves) {
+  std::istringstream words{moves};
+  std::string text;
+  while (words >> text) {
     const std::optional<poe2::Move> move = poe2::parse_move(text);
     REQUIRE(move.has_value());
     if (move.has_value()) {
@@ -1078,7 +1079,7 @@ TEST_CASE("a timed search that finishes its last depth returns the exact result"
 
 TEST_CASE("a depth-limited search takes no scores from an earlier timed search",
           "[minimax][reductions][tt]") {
-  const poe2::Position position = position_after({"d4", "c3", "e5", "b2", "f6", "a1"});
+  const poe2::Position position = position_after("d4 c3 e5 b2 f6 a1");
   const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
 
   poe2::minimax::Search search{options};
@@ -1098,7 +1099,7 @@ TEST_CASE("a depth-limited search takes no scores from an earlier timed search",
 
 TEST_CASE("a node-limited search looks deeper than a plain search of the same size",
           "[minimax][reductions][nodes]") {
-  const poe2::Position position = position_after({"d4", "c3", "e5", "b2", "f6", "a1"});
+  const poe2::Position position = position_after("d4 c3 e5 b2 f6 a1");
   const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
 
   poe2::minimax::Search plain_search{options};
@@ -1137,9 +1138,43 @@ TEST_CASE("a node-limited search reports its last depth only from a full search"
   REQUIRE(cut_short.depth == 8);
 }
 
+TEST_CASE("node-limited search results are pinned to the node search version",
+          "[minimax][nodes][version]") {
+  // Opening books and their corrections are tied to kNodeSearchVersion. When a change makes a
+  // search with a node limit return another result, this fails: raise the version in that
+  // change and pin the new results. The evaluator needs no net, so a new built-in net does not
+  // move them.
+  REQUIRE(poe2::minimax::kNodeSearchVersion == 2);
+
+  const auto require_result = [](const std::string& moves, std::string_view best_move,
+                                 poe2::Score score, int depth) {
+    INFO("after: " << moves);
+    poe2::minimax::Search search{poe2::minimax::SearchOptions{
+        .hash_bytes = 16 * poe2::minimax::kMebibyte,
+        .evaluator = poe2::minimax::Evaluator::kTwoPlyClosure,
+    }};
+    const poe2::engine::EngineResult result =
+        search.run(position_after(moves), node_limits(20'000), {});
+    if (!result.best_move.has_value()) {
+      FAIL("expected a best move");
+      return;
+    }
+    CHECK(poe2::format_move(*result.best_move) == best_move);
+    CHECK(result.score == score);
+    CHECK(result.depth == depth);
+  };
+  require_result("", "b2", -9, 6);
+  require_result("d4 c3 e5 b2 f6 a1", "e4", -9, 6);
+  require_result("b2 c4 c7 f5 a1 b5 e3 g2 e6 f4 d4 d3 e2 e4 c2 c5", "c3", -15, 6);
+  require_result(
+      "e2 f3 e4 f7 c7 g1 b2 g6 g2 c1 e6 f1 d3 a4 d4 e5 d2 d5 c2 f2 c4 f5 f4 c5 b5 b4 "
+      "d6 c6 e3 g5",
+      "g4", 39, 8);
+}
+
 TEST_CASE("a depth limit keeps every move at full depth under a node limit",
           "[minimax][reductions][depth]") {
-  const poe2::Position position = position_after({"d4", "c3", "e5", "b2", "f6", "a1"});
+  const poe2::Position position = position_after("d4 c3 e5 b2 f6 a1");
   const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
 
   poe2::minimax::Search depth_search{options};

@@ -662,11 +662,7 @@ void write_balanced_corpus(const BalancedCorpusOptions& options) {
       options.engine_path.string(), settings.correction.search, options.net_path.string());
   const match_runner::EngineIdentity engine =
       match_runner::query_engine_identity(command, kHandshakeTimeout);
-  if (engine.net_sha256 != settings.correction.engine.net_sha256) {
-    throw std::invalid_argument{"the engine plays net " + engine.net_sha256 +
-                                " but the correction was fitted for net " +
-                                settings.correction.engine.net_sha256};
-  }
+  match_runner::require_correction_engine(engine, settings.correction);
   // The header keeps the engine the correction was fitted with. A later version that plays the
   // same net and searches a node budget the same way then writes the same file.
 

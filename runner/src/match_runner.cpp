@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -16,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -112,8 +114,19 @@ struct BestMoveResult {
 void read_identity_line(std::string_view line, EngineIdentity& identity) {
   constexpr std::string_view kVersion = "id version ";
   constexpr std::string_view kNet = "id net ";
+  constexpr std::string_view kNodeSearch = "id node-search ";
   if (line.starts_with(kVersion)) {
     identity.version = std::string{line.substr(kVersion.size())};
+    return;
+  }
+  if (line.starts_with(kNodeSearch)) {
+    const std::string_view text = line.substr(kNodeSearch.size());
+    const auto [end, error] =
+        std::from_chars(text.data(), text.data() + text.size(), identity.node_search);
+    if (error != std::errc{} || end != text.data() + text.size() || identity.node_search < 1) {
+      throw std::runtime_error{"engine reported a malformed node-search line: " +
+                               std::string{line}};
+    }
     return;
   }
   if (!line.starts_with(kNet)) {

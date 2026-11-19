@@ -22,6 +22,7 @@ std::vector<std::string> engine_identity(const Net& net) {
       std::move(designs),
       "net " + std::string{net.name()} + ' ' + std::string{net.id()} + ' ' +
           std::string{net.sha256()},
+      "node-search " + std::to_string(kNodeSearchVersion),
   };
 }
 

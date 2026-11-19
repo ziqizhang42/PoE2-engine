@@ -18,6 +18,11 @@ namespace poe2::minimax {
 
 inline constexpr std::size_t kMebibyte = std::size_t{1024} * 1024;
 inline constexpr std::size_t kDefaultHashBytes = std::size_t{64} * kMebibyte;
+// Names how a search with a node limit behaves. Raise it whenever such a search can return a
+// different move, score, or depth for the same position and net: opening books and corrections
+// made from node-limited searches are tied to this number. 1 searched every move at full depth
+// (every engine through 0.4.0, which report no number); 2 reduces late moves.
+inline constexpr int kNodeSearchVersion = 2;
 
 enum class Evaluator : std::uint8_t {
   kStatic,

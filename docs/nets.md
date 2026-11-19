@@ -26,8 +26,15 @@ designs pattern-gain-v1
 net run1/g000 633309adb322 a52d5a8118ba116bf07469dba37c08022e7416b19544e823a26265abd7e3e94a
 ```
 
-The engine sends the same three facts during the protocol handshake, as `id version ...`,
-`id designs ...`, and `id net ...` lines between `id name minimax` and `poe2ok`.
+Engines after 0.4.0 print a fourth line, `node-search 2`. The number names how the engine
+searches a node budget, and it is raised whenever such a search can return a different result
+for the same position and net. 1 searched every move at full depth: that is every engine
+through 0.4.0, none of which prints the line. 2 reduces late moves. Opening books made from
+node-limited searches are tied to the number ([evaluation.md](evaluation.md#balanced-books)).
+
+The engine sends the same facts during the protocol handshake, as `id version ...`,
+`id designs ...`, `id net ...`, and `id node-search ...` lines between `id name minimax` and
+`poe2ok`.
 
 ## The built-in net
 
