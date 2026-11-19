@@ -214,6 +214,6 @@ Engines using the stdio helper can also accept optional `go` limits:
 go depth 5 movetime 1000 nodes 500000
 ```
 
-All limits are optional. Engine implementations may ignore limits that do not apply to their algorithm.
+All limits are optional. Engine implementations may ignore limits that do not apply to their algorithm. An engine given several limits stops at the first one it reaches. `match` and `series` send only the limits they are given; `eval` sends `movetime 100` when it is given none.
 
 The runner's `--timeout-ms` remains a hard supervision timeout. `--go-movetime-ms` is only a requested engine search limit and should usually be set lower than `--timeout-ms`.

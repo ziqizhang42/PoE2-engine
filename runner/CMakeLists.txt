@@ -204,6 +204,16 @@ add_test(
 )
 
 add_test(
+  NAME runner_eval_adds_no_time_limit_to_a_requested_limit
+  COMMAND ${CMAKE_COMMAND}
+          -DRUNNER=$<TARGET_FILE:poe2_runner>
+          -DBUILD_DIR=${CMAKE_BINARY_DIR}
+          -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+          -DTEST_ROOT=${CMAKE_BINARY_DIR}/eval-limits-test
+          -P ${PROJECT_SOURCE_DIR}/tests/eval_limits_test.cmake
+)
+
+add_test(
   NAME runner_eval_migrates_legacy_ledger
   COMMAND ${CMAKE_COMMAND}
           -DRUNNER=$<TARGET_FILE:poe2_runner>

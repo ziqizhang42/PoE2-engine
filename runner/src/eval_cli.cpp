@@ -33,6 +33,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
+constexpr std::chrono::milliseconds kDefaultMoveTime{100};
+
 struct EvalOptions {
   match_runner::SeriesOptions series;
   std::string new_build;
@@ -168,6 +170,10 @@ bool parse_go_limit_option(std::string_view argument, int& index, int argc, char
   }
 
   return false;
+}
+
+[[nodiscard]] bool has_search_limit(const engine::EngineLimits& limits) {
+  return limits.depth.has_value() || limits.move_time.has_value() || limits.nodes.has_value();
 }
 
 void print_go_limits(const engine::EngineLimits& limits, std::ostream& output) {
@@ -1147,7 +1153,6 @@ void append_ledger_row(const fs::path& path, const EvalOptions& options,
   EvalOptions options;
   options.series.games = 2000;
   options.series.move_timeout = std::chrono::milliseconds{1000};
-  options.series.go_limits.move_time = std::chrono::milliseconds{100};
   options.series.print_game_results = false;
   options.series.require_normal_games = true;
 
@@ -1357,6 +1362,12 @@ void append_ledger_row(const fs::path& path, const EvalOptions& options,
     }
 
     throw std::invalid_argument{"unknown eval argument: " + std::string{argument}};
+  }
+
+  // An engine stops at the first limit it reaches, so a default time limit beside a requested
+  // depth or node count would cut that search short.
+  if (!has_search_limit(options.series.go_limits)) {
+    options.series.go_limits.move_time = kDefaultMoveTime;
   }
 
   if (options.new_build.empty()) {

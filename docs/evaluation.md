@@ -285,3 +285,5 @@ NEW_BUILD=build/by-commit/NEW_BUILD_ID/release
 ```
 
 Use `--no-ledger` for throwaway local tests that should not append to `eval/results.csv`.
+
+`eval` asks for 100 ms a move only when it is given no search limit. Any of `--go-depth`, `--go-movetime-ms` and `--go-nodes` replaces that default, so `--go-nodes 500000` alone plays every move to that node count with no time limit. Several limits may be given together, and an engine stops at the first one it reaches. `--timeout-ms` (1000 by default) is separate: a move that takes longer ends the game as a timeout and makes the run invalid, so raise it for a match by depth or nodes whose searches can run long.

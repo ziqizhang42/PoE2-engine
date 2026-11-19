@@ -2,7 +2,7 @@
 
 ## 0.5.0 - 2026-11-19 · net run1/g002
 
-The built-in net is unchanged: `run1/g002` (`232a3cc37caf`). Timed play differs from 0.4.0 only at the end of the game. The other changes are to searches with a node limit, which make training data and opening books.
+The built-in net is unchanged: `run1/g002` (`232a3cc37caf`). Timed play differs from 0.4.0 only at the end of the game. The other changes are to searches with a node limit, which make training data and opening books, and to the limit a runner match gets by default.
 
 ### Engine
 
@@ -18,6 +18,7 @@ The built-in net is unchanged: `run1/g002` (`232a3cc37caf`). Timed play differs 
 
 - `development-v2` and `holdout-v2` stay the gate books. They regenerate byte for byte only with the 0.4.0 engine ([docs/evaluation.md](docs/evaluation.md)).
 - The engine reports how it searches a node budget, as `node-search 2` in `--version` and its handshake. A correction and the books made with it record that number, and `openings generate-balanced` refuses an engine that searches another way, as it refuses another net. A test pins node-limited results to the number, so a change to them has to raise it.
+- `poe2_runner eval` asks for 100 ms a move only when it is given no search limit. Before, `--go-nodes` or `--go-depth` alone still carried the 100 ms, so a match meant to be played at equal nodes cut the slower engine's searches short. No recorded result used a depth or node limit.
 
 ## 0.4.0 - 2026-11-18 · net run1/g002
 
