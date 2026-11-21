@@ -14,7 +14,7 @@ import numpy as np
 from .dataset import MappedFeatureDataset, subset_batch
 from .pattern_evaluation import _selected_model
 from .pattern_experiment import open_pattern_report
-from .quantization import QuantizedPatternModel, predict_quantized_fixed
+from .quantization import QuantizedPatternModel, predict_quantized_fixed, quantized_layer
 
 
 def _require(condition: bool, message: str) -> None:
@@ -58,6 +58,7 @@ def _quantized_model(model: dict[str, Any]) -> QuantizedPatternModel:
         intercept=np.ascontiguousarray(intercept, dtype=np.int32),
         line_weights=np.ascontiguousarray(line_weights, dtype=np.int16),
         gain_weights=np.ascontiguousarray(gain_weights, dtype=np.int16),
+        layer=quantized_layer(quantization, len(gain_knots)),
     )
 
 

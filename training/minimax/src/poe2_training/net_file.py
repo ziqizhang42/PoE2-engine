@@ -17,6 +17,9 @@ class NetFileError(ValueError):
 MAGIC = b"POE2NET\0"
 CONTAINER_VERSION = 1
 PATTERN_GAIN_DESIGN = "pattern-gain-v1"
+# pattern-gain-v1 plus a layer of units over the gain summaries and the ranking features.
+PATTERN_GAIN_LAYER_DESIGN = "pattern-gain-v2"
+SUPPORTED_DESIGNS = (PATTERN_GAIN_DESIGN, PATTERN_GAIN_LAYER_DESIGN)
 FRACTIONAL_BITS = 5
 PLY_COUNT = 50
 ORBIT_COUNT = 1716
@@ -25,17 +28,35 @@ LINE_KNOTS = (0, 28, 49)
 GAIN_KNOTS = (0, 12, 24, 36, 49)
 LINE_KNOT_COUNT = len(LINE_KNOTS)
 GAIN_KNOT_COUNT = len(GAIN_KNOTS)
+LAYER_UNIT_COUNT = 16
+RANKING_FEATURE_COUNT = 12
+# The layer reads the gain summaries, then the ranking features.
+LAYER_INPUT_COUNT = GAIN_FEATURE_COUNT + RANKING_FEATURE_COUNT
+# A layer weight or bias counts 2^-10, and an output weight 2^-12.
+LAYER_WEIGHT_BITS = 10
+LAYER_OUTPUT_BITS = 12
+# The largest magnitude each layer input can take, as the engine bounds them.
+LAYER_INPUT_BOUNDS = (*(255,) * 8, *(49,) * 8, 1, 1, 255, *(510,) * 6, 510, 510, 765, 510, 1020, 510)
+MAXIMUM_LAYER_BIAS = 1 << 30
+MAXIMUM_LAYER_REACH = 1 << 46
 # pattern-gain-v1 tables in file order: line knots (u8), gain knots (u8), intercepts (i32),
 # line weights (i16, knot-major), gain weights (i16, knot-major).
 TABLE_SIZES = (LINE_KNOT_COUNT, GAIN_KNOT_COUNT, PLY_COUNT,
                LINE_KNOT_COUNT * ORBIT_COUNT, GAIN_KNOT_COUNT * GAIN_FEATURE_COUNT)
+# pattern-gain-v2 adds the layer's biases (i32, knot-major, then unit), its weights (i16,
+# knot-major, then unit, then input), and its output weights (i16).
+LAYER_TABLE_SIZES = (GAIN_KNOT_COUNT * LAYER_UNIT_COUNT,
+                     GAIN_KNOT_COUNT * LAYER_UNIT_COUNT * LAYER_INPUT_COUNT, LAYER_UNIT_COUNT)
+_TABLE_CODES = "BBihh"
+_LAYER_TABLE_CODES = "ihh"
 DESIGN_BYTES = 32
 FIXED_HEADER_BYTES = 56
 TRAILER_BYTES = 32
 MAXIMUM_METADATA_BYTES = 16384
 MAXIMUM_INTERCEPT = 1 << 24
 FILE_SUFFIX = ".poe2net"
-# Learned values per net: intercepts, line weights, and gain weights. The knots are fixed by the design.
+# Learned values per pattern-gain-v1 net: intercepts, line weights, and gain weights. The knots
+# are fixed by the design.
 PARAMETER_COUNT = PLY_COUNT + LINE_KNOT_COUNT * ORBIT_COUNT + GAIN_KNOT_COUNT * GAIN_FEATURE_COUNT
 TWO_PLY_CLOSURE_TEACHER = "two-ply-closure"
 
@@ -44,18 +65,40 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
+class GainLayerParameters:
+    """Integer parameters of the layer of one pattern-gain-v2 net, in file order."""
+
+    bias: tuple[int, ...]
+    weights: tuple[int, ...]
+    output: tuple[int, ...]
+
+    def tables(self) -> tuple[tuple[int, ...], ...]:
+        return (self.bias, self.weights, self.output)
+
+
+@dataclass(frozen=True)
 class PatternGainParameters:
-    """Integer parameters of one pattern-gain-v1 net, in file order."""
+    """Integer parameters of one net, in file order; the layer is present in pattern-gain-v2."""
 
     line_knots: tuple[int, ...]
     gain_knots: tuple[int, ...]
     intercept: tuple[int, ...]
     line_weights: tuple[int, ...]
     gain_weights: tuple[int, ...]
+    layer: GainLayerParameters | None = None
+
+    @property
+    def design(self) -> str:
+        return PATTERN_GAIN_DESIGN if self.layer is None else PATTERN_GAIN_LAYER_DESIGN
+
+    @property
+    def parameter_count(self) -> int:
+        """Learned values in the net: every table but the knots."""
+        return sum(len(table) for table in self.tables()[2:])
 
     def tables(self) -> tuple[tuple[int, ...], ...]:
-        return (self.line_knots, self.gain_knots, self.intercept,
-                self.line_weights, self.gain_weights)
+        return (self.line_knots, self.gain_knots, self.intercept, self.line_weights,
+                self.gain_weights, *(() if self.layer is None else self.layer.tables()))
 
 
 @dataclass(frozen=True)
@@ -86,9 +129,31 @@ def _require(condition: bool, message: str) -> None:
         raise NetFileError(message)
 
 
+def _table_sizes(design: str) -> tuple[int, ...]:
+    return TABLE_SIZES + (LAYER_TABLE_SIZES if design == PATTERN_GAIN_LAYER_DESIGN else ())
+
+
+def _validate_layer(layer: GainLayerParameters) -> None:
+    _require(all(-(1 << 15) <= value < (1 << 15) for value in layer.weights + layer.output),
+             "net layer weights must fit int16")
+    _require(all(-MAXIMUM_LAYER_BIAS <= value <= MAXIMUM_LAYER_BIAS for value in layer.bias),
+             "net layer biases must lie within +/-2^30")
+    reach = 0
+    for unit in range(LAYER_UNIT_COUNT):
+        rows = [knot * LAYER_UNIT_COUNT + unit for knot in range(GAIN_KNOT_COUNT)]
+        # The unit's largest sum at any ply: an interpolated value lies between its knots' values.
+        unit_reach = max(abs(layer.bias[row]) for row in rows)
+        for index, bound in enumerate(LAYER_INPUT_BOUNDS):
+            unit_reach += bound * max(abs(layer.weights[row * LAYER_INPUT_COUNT + index])
+                                      for row in rows)
+        reach += unit_reach * abs(layer.output[unit])
+    _require(reach <= MAXIMUM_LAYER_REACH, "net layer weights allow a residual beyond 2^29")
+
+
 def _validate_parameters(parameters: PatternGainParameters) -> None:
-    for values, size, label in zip(parameters.tables(), TABLE_SIZES, (
-            "line knots", "gain knots", "intercepts", "line weights", "gain weights")):
+    labels = ("line knots", "gain knots", "intercepts", "line weights", "gain weights",
+              "layer biases", "layer weights", "layer output weights")
+    for values, size, label in zip(parameters.tables(), _table_sizes(parameters.design), labels):
         _require(len(values) == size, f"net {label} must contain {size} values")
         _require(all(isinstance(value, int) and not isinstance(value, bool) for value in values),
                  f"net {label} must be integers")
@@ -96,13 +161,15 @@ def _validate_parameters(parameters: PatternGainParameters) -> None:
                                    (parameters.gain_knots, GAIN_KNOTS, "gain")):
         _require(tuple(knots) == expected,
                  f"net {label} knots must be {', '.join(map(str, expected))} in design "
-                 f"{PATTERN_GAIN_DESIGN}")
+                 f"{parameters.design}")
     _require(all(-MAXIMUM_INTERCEPT <= value <= MAXIMUM_INTERCEPT
                  for value in parameters.intercept),
              "net intercepts must lie within +/-2^24")
     _require(all(-(1 << 15) <= value < (1 << 15)
                  for value in parameters.line_weights + parameters.gain_weights),
              "net weights must fit int16")
+    if parameters.layer is not None:
+        _validate_layer(parameters.layer)
 
 
 def encode_metadata(metadata: Mapping[str, str]) -> bytes:
@@ -125,24 +192,25 @@ def encode_metadata(metadata: Mapping[str, str]) -> bytes:
     return encoded
 
 
+def _table_codes(design: str) -> str:
+    return _TABLE_CODES + (_LAYER_TABLE_CODES if design == PATTERN_GAIN_LAYER_DESIGN else "")
+
+
 def encode_net(parameters: PatternGainParameters, metadata: Mapping[str, str]) -> bytes:
-    """Return the canonical bytes of a pattern-gain-v1 net file."""
+    """Return the canonical bytes of a net file of the parameters' design."""
     _validate_parameters(parameters)
     metadata_bytes = encode_metadata(metadata)
-    design = PATTERN_GAIN_DESIGN.encode()
+    design = parameters.design.encode()
+    sizes = _table_sizes(parameters.design)
     header = (MAGIC + struct.pack("<II", CONTAINER_VERSION,
-                                  FIXED_HEADER_BYTES + 4 * len(TABLE_SIZES) + 4) +
+                                  FIXED_HEADER_BYTES + 4 * len(sizes) + 4) +
               design + bytes(DESIGN_BYTES - len(design)) +
-              struct.pack("<II", FRACTIONAL_BITS, len(TABLE_SIZES)) +
-              struct.pack(f"<{len(TABLE_SIZES)}I", *TABLE_SIZES) +
+              struct.pack("<II", FRACTIONAL_BITS, len(sizes)) +
+              struct.pack(f"<{len(sizes)}I", *sizes) +
               struct.pack("<I", len(metadata_bytes)))
-    body = (header +
-            struct.pack(f"<{LINE_KNOT_COUNT}B", *parameters.line_knots) +
-            struct.pack(f"<{GAIN_KNOT_COUNT}B", *parameters.gain_knots) +
-            struct.pack(f"<{PLY_COUNT}i", *parameters.intercept) +
-            struct.pack(f"<{len(parameters.line_weights)}h", *parameters.line_weights) +
-            struct.pack(f"<{len(parameters.gain_weights)}h", *parameters.gain_weights) +
-            metadata_bytes)
+    tables = b"".join(struct.pack(f"<{len(table)}{code}", *table) for table, code in
+                      zip(parameters.tables(), _table_codes(parameters.design), strict=True))
+    body = header + tables + metadata_bytes
     return body + hashlib.sha256(body).digest()
 
 
@@ -179,8 +247,8 @@ def decode_net(data: bytes) -> NetFile:
              "net file is damaged: its integrity check does not match its contents")
     design_field = data[16:16 + DESIGN_BYTES]
     design = design_field.rstrip(b"\0").decode("ascii", errors="replace")
-    _require(design == PATTERN_GAIN_DESIGN,
-             f"net design {design!r} is not supported (supported: {PATTERN_GAIN_DESIGN})")
+    _require(design in SUPPORTED_DESIGNS,
+             f"net design {design!r} is not supported (supported: {', '.join(SUPPORTED_DESIGNS)})")
     fractional_bits, table_count = struct.unpack_from("<II", data, 48)
     _require(header_bytes == FIXED_HEADER_BYTES + 4 * table_count + 4,
              "net file header is malformed")
@@ -188,16 +256,18 @@ def decode_net(data: bytes) -> NetFile:
     (metadata_size,) = struct.unpack_from("<I", data, 56 + 4 * table_count)
     _require(fractional_bits == FRACTIONAL_BITS,
              f"net design {design} requires {FRACTIONAL_BITS} fractional bits")
-    _require(tuple(sizes) == TABLE_SIZES, f"net table sizes do not match design {design}")
+    _require(tuple(sizes) == _table_sizes(design), f"net table sizes do not match design {design}")
     offset = header_bytes
     tables = []
-    for size, code, width in zip(TABLE_SIZES, "BBihh", (1, 1, 4, 2, 2)):
+    for size, code in zip(sizes, _table_codes(design), strict=True):
+        width = struct.calcsize(code)
         _require(offset + size * width <= len(body), "net file is truncated")
         tables.append(tuple(struct.unpack_from(f"<{size}{code}", body, offset)))
         offset += size * width
     _require(offset + metadata_size == len(body),
              "net file size does not match its header")
-    parameters = PatternGainParameters(*tables)
+    layer = GainLayerParameters(*tables[len(TABLE_SIZES):]) if len(tables) > len(TABLE_SIZES) else None
+    parameters = PatternGainParameters(*tables[:len(TABLE_SIZES)], layer=layer)
     _validate_parameters(parameters)
     metadata = decode_metadata(body[offset:])
     return NetFile(design=design, parameters=parameters, metadata=metadata,

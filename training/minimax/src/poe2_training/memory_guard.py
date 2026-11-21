@@ -57,6 +57,12 @@ TRAINING_PROFILES = {
         host_base=int(1.79 * GIB), host_train=3_320, host_validation=1_000,
         device_base=int(0.10 * GIB), device_train=1_170, device_validation=250),
 }
+# Added when a model has a layer. Measured with lookup on run1's g002 data (223,412 train and
+# 39,941 validation records): 0.05 GiB more host and 0.10 GiB more GPU memory. The GPU
+# allowance is larger than that slope: it covers the inputs, the units' sums, and their
+# gradients, about 1.6 kB a train record, which at that size stay below the earlier peak.
+LAYER_PROFILE = MemoryProfile(host_base=0, host_train=500, host_validation=500,
+                              device_train=1_600, device_validation=400)
 # Sealed evaluation builds float32 counts for the test split and converts them to float64.
 EVALUATION_PROFILE = MemoryProfile(host_base=int(1.1 * GIB), host_train=21_133,
                                    host_validation=0)
@@ -79,11 +85,18 @@ def estimate(profile: MemoryProfile, records: int, validation_records: int = 0,
 
 
 def training_estimate(method: str, records: int, validation_records: int,
-                      piece_records: int | None = None) -> MemoryEstimate:
+                      piece_records: int | None = None, *,
+                      with_layer: bool = False) -> MemoryEstimate:
     """Return the estimated peak host and device bytes of one pattern training."""
     if method == "dense" and piece_records is not None:
-        return estimate(TRAINING_PROFILES["pieces"], records, validation_records, piece_records)
-    return estimate(TRAINING_PROFILES[method], records, validation_records)
+        needed = estimate(TRAINING_PROFILES["pieces"], records, validation_records,
+                          piece_records)
+    else:
+        needed = estimate(TRAINING_PROFILES[method], records, validation_records)
+    if not with_layer:
+        return needed
+    layer = estimate(LAYER_PROFILE, records, validation_records)
+    return MemoryEstimate(host=needed.host + layer.host, device=needed.device + layer.device)
 
 
 def _meminfo() -> dict[str, int]:

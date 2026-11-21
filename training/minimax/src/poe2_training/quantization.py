@@ -8,8 +8,34 @@ from typing import Any
 import numpy as np
 
 from .dataset import NumpyFeatureBatch
+from .net_file import (
+    LAYER_INPUT_COUNT,
+    LAYER_OUTPUT_BITS,
+    LAYER_UNIT_COUNT,
+    LAYER_WEIGHT_BITS,
+)
 from .patterns import REVERSAL_ORBITS, phase_basis
-from .summaries import gain_summaries
+from .summaries import gain_summaries, ranking_features
+
+LAYER_QUANTIZATION = "int16-weights-2^-10-int32-bias-int16-output-2^-12-v1"
+
+
+@dataclass(frozen=True)
+class FoldedLayer:
+    """The layer in raw input units: biases and weights per gain knot, and output weights."""
+
+    bias: np.ndarray
+    weights: np.ndarray
+    output: np.ndarray
+
+
+@dataclass(frozen=True)
+class QuantizedLayer:
+    """The layer as a pattern-gain-v2 net stores it."""
+
+    bias: np.ndarray
+    weights: np.ndarray
+    output: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -22,6 +48,7 @@ class FoldedPatternModel:
     intercept: np.ndarray
     line_weights: np.ndarray
     gain_weights: np.ndarray | None
+    layer: FoldedLayer | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +62,7 @@ class QuantizedPatternModel:
     intercept: np.ndarray
     line_weights: np.ndarray
     gain_weights: np.ndarray | None
+    layer: QuantizedLayer | None = None
 
     @property
     def scale(self) -> int:
@@ -88,6 +116,23 @@ def fold_pattern_model(experiment: dict[str, Any], model: dict[str, Any]) -> Fol
     elif model.get("gain_weights") is not None:
         raise ValueError("gain-free pattern model contains gain weights")
 
+    layer: FoldedLayer | None = None
+    if model.get("layer_weights") is not None:
+        if gain_knots is None:
+            raise ValueError("a layer needs the gain knots")
+        shape = (len(gain_knots), LAYER_UNIT_COUNT, LAYER_INPUT_COUNT)
+        center = _array(features.get("layer_center"), (LAYER_INPUT_COUNT,), "layer center")
+        scale = _array(features.get("layer_scale"), (LAYER_INPUT_COUNT,), "layer scale")
+        if not bool((scale > 0.0).all()):
+            raise ValueError("layer scale must be positive")
+        weights = _array(model.get("layer_weights"), shape, "layer weights") / scale
+        bias = _array(model.get("layer_bias"), (LAYER_UNIT_COUNT,), "layer bias")
+        layer = FoldedLayer(
+            bias=np.ascontiguousarray(bias - weights @ center, dtype=np.float64),
+            weights=np.ascontiguousarray(weights, dtype=np.float64),
+            output=_array(model.get("layer_output"), (LAYER_UNIT_COUNT,), "layer output"),
+        )
+
     return FoldedPatternModel(
         name=str(model.get("name")),
         line_knots=line_knots,
@@ -96,7 +141,14 @@ def fold_pattern_model(experiment: dict[str, Any], model: dict[str, Any]) -> Fol
         line_weights=np.ascontiguousarray(line_weights, dtype=np.float64),
         gain_weights=(np.ascontiguousarray(gain_weights, dtype=np.float64)
                       if gain_weights is not None else None),
+        layer=layer,
     )
+
+
+def layer_inputs(batch: NumpyFeatureBatch) -> np.ndarray:
+    """Return the layer's inputs: the gain summaries, then the ranking features."""
+    return np.concatenate((gain_summaries(batch.own_gains, batch.opponent_gains),
+                           ranking_features(batch.own_gains, batch.opponent_gains)), axis=1)
 
 
 def predict_folded(batch: NumpyFeatureBatch, model: FoldedPatternModel) -> np.ndarray:
@@ -117,6 +169,15 @@ def predict_folded(batch: NumpyFeatureBatch, model: FoldedPatternModel) -> np.nd
         result = result + (
             gain_sums * phase_basis(batch.plys, model.gain_knots)
         ).sum(axis=1)
+    if model.layer is not None:
+        if model.gain_knots is None:
+            raise ValueError("a folded layer has no phase knots")
+        inputs = layer_inputs(batch)
+        phase = phase_basis(batch.plys, model.gain_knots)
+        units = sum(phase[:, knot, None] * (inputs @ model.layer.weights[knot].T +
+                                            model.layer.bias[knot])
+                    for knot in range(len(model.gain_knots)))
+        result = result + np.maximum(units, 0.0) @ model.layer.output
     return np.ascontiguousarray(result, dtype=np.float64)
 
 
@@ -125,15 +186,22 @@ def quantize_pattern_model(model: FoldedPatternModel,
     """Quantize tables to int16 and the per-ply intercept to int32."""
     if fractional_bits < 0 or fractional_bits > 20:
         raise ValueError("fractional bits must be between zero and twenty")
-    scale = 1 << fractional_bits
 
-    def quantize(values: np.ndarray, dtype: Any, name: str) -> np.ndarray:
-        rounded = np.rint(values * scale)
+    def quantize(values: np.ndarray, dtype: Any, name: str,
+                 bits: int = fractional_bits) -> np.ndarray:
+        rounded = np.rint(values * (1 << bits))
         limits = np.iinfo(dtype)
         if bool((rounded < limits.min).any()) or bool((rounded > limits.max).any()):
             raise OverflowError(f"{name} does not fit {np.dtype(dtype).name}")
         return np.ascontiguousarray(rounded, dtype=dtype)
 
+    # The layer's scales belong to the design, not to the tables' common scale.
+    layer = None if model.layer is None else QuantizedLayer(
+        bias=quantize(model.layer.bias, np.int32, "layer biases", LAYER_WEIGHT_BITS),
+        weights=quantize(model.layer.weights, np.int16, "layer weights", LAYER_WEIGHT_BITS),
+        output=quantize(model.layer.output, np.int16, "layer output weights",
+                        LAYER_OUTPUT_BITS),
+    )
     return QuantizedPatternModel(
         name=model.name,
         fractional_bits=fractional_bits,
@@ -143,7 +211,31 @@ def quantize_pattern_model(model: FoldedPatternModel,
         line_weights=quantize(model.line_weights, np.int16, "line weights"),
         gain_weights=(quantize(model.gain_weights, np.int16, "gain weights")
                       if model.gain_weights is not None else None),
+        layer=layer,
     )
+
+
+def quantized_layer(quantization: dict[str, Any], knots: int) -> QuantizedLayer | None:
+    """Return the layer of a training report's quantized model, or None if it has none."""
+    layer = quantization.get("layer")
+    if layer is None:
+        return None
+    if not isinstance(layer, dict) or layer.get("definition") != LAYER_QUANTIZATION:
+        raise ValueError("quantized layer is not in the supported form")
+    bias = np.asarray(layer.get("bias"), dtype=np.int64)
+    weights = np.asarray(layer.get("weights"), dtype=np.int64)
+    output = np.asarray(layer.get("output"), dtype=np.int64)
+    if (bias.shape != (knots, LAYER_UNIT_COUNT) or
+            weights.shape != (knots, LAYER_UNIT_COUNT, LAYER_INPUT_COUNT) or
+            output.shape != (LAYER_UNIT_COUNT,)):
+        raise ValueError("quantized layer table dimensions are invalid")
+    for values, dtype in ((bias, np.int32), (weights, np.int16), (output, np.int16)):
+        limits = np.iinfo(dtype)
+        if bool((values < limits.min).any()) or bool((values > limits.max).any()):
+            raise ValueError("quantized layer value is outside its declared storage type")
+    return QuantizedLayer(bias=np.ascontiguousarray(bias, dtype=np.int32),
+                          weights=np.ascontiguousarray(weights, dtype=np.int16),
+                          output=np.ascontiguousarray(output, dtype=np.int16))
 
 
 def _rounded_divide(numerator: np.ndarray, denominator: int) -> np.ndarray:
@@ -176,6 +268,34 @@ def _interpolate_integer(values: np.ndarray, plys: np.ndarray,
     return result
 
 
+def _interpolate_knots(values: np.ndarray, ply: int, knots: tuple[int, ...]) -> np.ndarray:
+    """Return knot-major integer values at one ply, each rounded as the engine rounds them."""
+    upper = 1
+    while ply > knots[upper]:
+        upper += 1
+    left, right = knots[upper - 1], knots[upper]
+    return _rounded_divide((right - ply) * values[upper - 1].astype(np.int64) +
+                           (ply - left) * values[upper].astype(np.int64), right - left)
+
+
+def predict_layer_fixed(batch: NumpyFeatureBatch, layer: QuantizedLayer,
+                        knots: tuple[int, ...], fractional_bits: int) -> np.ndarray:
+    """Evaluate the integer layer exactly as the engine does, in the tables' fixed-point unit."""
+    shift = LAYER_WEIGHT_BITS + LAYER_OUTPUT_BITS - fractional_bits
+    if shift < 0:
+        raise ValueError("the layer is coarser than the tables' fixed-point unit")
+    plys = np.asarray(batch.plys, dtype=np.int64)
+    inputs = layer_inputs(batch).astype(np.int64)
+    output = layer.output.astype(np.int64)
+    weighted = np.zeros(plys.size, dtype=np.int64)
+    for ply in np.unique(plys):
+        selected = plys == ply
+        units = (inputs[selected] @ _interpolate_knots(layer.weights, int(ply), knots).T +
+                 _interpolate_knots(layer.bias, int(ply), knots))
+        weighted[selected] = np.maximum(units, 0) @ output
+    return _rounded_divide(weighted, 1 << shift)
+
+
 def predict_quantized_fixed(batch: NumpyFeatureBatch,
                             model: QuantizedPatternModel) -> np.ndarray:
     """Evaluate the integer tables and retain the fixed-point residual accumulator."""
@@ -193,6 +313,10 @@ def predict_quantized_fixed(batch: NumpyFeatureBatch,
         gains = gain_summaries(batch.own_gains, batch.opponent_gains).astype(np.int64)
         gain_sums = gains @ model.gain_weights.astype(np.int64).T
         total += _interpolate_integer(gain_sums, plys, model.gain_knots)
+    if model.layer is not None:
+        if model.gain_knots is None:
+            raise ValueError("a quantized layer has no phase knots")
+        total += predict_layer_fixed(batch, model.layer, model.gain_knots, model.fractional_bits)
     return np.ascontiguousarray(total, dtype=np.int64)
 
 

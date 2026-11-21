@@ -20,7 +20,12 @@ from .memory_guard import EVALUATION_PROFILE, check_memory, estimate
 from .model_metrics import model_metrics
 from .pattern_experiment import GAIN_KNOTS, open_pattern_report
 from .patterns import line_pattern_counts, phase_basis
-from .quantization import QuantizedPatternModel, predict_quantized
+from .quantization import (
+    QuantizedPatternModel,
+    layer_inputs,
+    predict_quantized,
+    quantized_layer,
+)
 from .summaries import (
     gain_summaries,
     phase_features,
@@ -115,7 +120,27 @@ def _predict_model(batch: NumpyFeatureBatch, experiment: dict[str, Any],
         gains /= gain_scale
         gain_phase = phase_basis(batch.plys, gain_knots).astype(np.float64, copy=False)
         prediction = prediction + ((gains @ gain_weights.T) * gain_phase).sum(axis=1)
+        if model.get("layer_weights") is not None:
+            prediction = prediction + _predict_layer(batch, features, model, gain_phase)
     return np.ascontiguousarray(prediction, dtype=np.float64)
+
+
+def _predict_layer(batch: NumpyFeatureBatch, features: dict[str, Any], model: dict[str, Any],
+                   gain_phase: np.ndarray) -> np.ndarray:
+    center = np.asarray(features.get("layer_center"), dtype=np.float64)
+    scale = np.asarray(features.get("layer_scale"), dtype=np.float64)
+    weights = np.asarray(model.get("layer_weights"), dtype=np.float64)
+    bias = np.asarray(model.get("layer_bias"), dtype=np.float64)
+    output = np.asarray(model.get("layer_output"), dtype=np.float64)
+    _require(weights.ndim == 3 and weights.shape[0] == gain_phase.shape[1] and
+             center.shape == scale.shape == (weights.shape[2],) and
+             bias.shape == output.shape == (weights.shape[1],) and
+             bool((scale > 0.0).all()),
+             "pattern experiment layer dimensions are invalid")
+    inputs = (layer_inputs(batch) - center) / scale
+    units = sum(gain_phase[:, knot, None] * (inputs @ weights[knot].T)
+                for knot in range(weights.shape[0]))
+    return np.maximum(units + bias, 0.0) @ output
 
 
 def _predict_gain_control(batch: NumpyFeatureBatch,
@@ -180,6 +205,8 @@ def _predict_quantized_model(batch: NumpyFeatureBatch,
         line_weights=np.ascontiguousarray(line_weights, dtype=np.int16),
         gain_weights=(np.ascontiguousarray(gain_weights, dtype=np.int16)
                       if gain_weights is not None else None),
+        layer=(quantized_layer(quantization, len(gain_knots))
+               if gain_knots is not None else None),
     )
     _require(quantization.get("scale") == quantized.scale,
              "pattern quantization scale is inconsistent")

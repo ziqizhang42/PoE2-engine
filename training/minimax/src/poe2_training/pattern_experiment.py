@@ -31,6 +31,7 @@ from .patterns import (
     phase_basis,
 )
 from .quantization import (
+    LAYER_QUANTIZATION,
     fold_pattern_model,
     predict_folded,
     predict_quantized,
@@ -39,11 +40,14 @@ from .quantization import (
 from .summaries import (
     GAIN_SUMMARY_NAMES,
     PHASE_FEATURE_NAMES,
+    RANKING_FEATURE_NAMES,
+    Standardization,
     fit_standardization,
     gain_summaries,
     phase_features,
     phase_interactions,
     phase_interpolation,
+    ranking_features,
 )
 from .training_visualization import write_training_metrics
 from .shared import (
@@ -62,6 +66,10 @@ COMPLETE_HEADER = SCHEMA
 GAIN_KNOTS = (0, 12, 24, 36, 49)
 FROZEN_PATTERN_GAIN_MODEL_ID = "frozen_c_line_0_28_49_gain_phase_5_huber8"
 FROZEN_PATTERN_GAIN_FRACTIONAL_BITS = 5
+# The model of design pattern-gain-v2: the frozen model plus a layer of 16 units.
+PATTERN_GAIN_LAYER_MODEL_ID = "pattern_gain_v2_layer_16_huber8"
+# Models whose quantization is fixed by the engine design they are trained for.
+ENGINE_MODEL_IDS = (FROZEN_PATTERN_GAIN_MODEL_ID, PATTERN_GAIN_LAYER_MODEL_ID)
 # How the line term is computed: from dense per-record line counts, or by summing the weights
 # of each record's 36 patterns. Both optimise the same model; only rounding differs.
 TRAINING_METHODS = ("dense", "lookup")
@@ -88,10 +96,37 @@ class ModelConfig:
 
 
 @dataclass(frozen=True)
+class LayerModelConfig(ModelConfig):
+    """A model with a layer of units over the gain summaries and the ranking features.
+
+    Each unit sums its phase-interpolated weights times the standardized inputs, adds a bias,
+    and is floored at zero; the units' weighted sum is added to the prediction. The layer has
+    its own learning rate, lower than the tables'.
+    """
+
+    layer_units: int = 16
+    layer_learning_rate: float = 0.005
+
+
+def _layer_units(config: ModelConfig) -> int:
+    # Not isinstance: run as a script, this module's classes are not the ones the suite
+    # registry imports by name.
+    return int(getattr(config, "layer_units", 0))
+
+
+@dataclass(frozen=True)
+class LayerFit:
+    weights: np.ndarray
+    bias: np.ndarray
+    output: np.ndarray
+
+
+@dataclass(frozen=True)
 class PatternFit:
     phase_weights: np.ndarray
     line_weights: np.ndarray
     gain_weights: np.ndarray | None
+    layer: LayerFit | None
     train_prediction: np.ndarray
     validation_prediction: np.ndarray
     best_step: int
@@ -152,6 +187,19 @@ def frozen_pattern_gain_suite() -> tuple[ModelConfig, ...]:
         loss="huber",
         huber_delta=8.0,
         l2=1.0e-4,
+    ),)
+
+
+def pattern_gain_layer_suite() -> tuple[ModelConfig, ...]:
+    """Return the fixed model and quantization contract of engine design pattern-gain-v2."""
+    return (LayerModelConfig(
+        name=PATTERN_GAIN_LAYER_MODEL_ID,
+        line_knots=(0, 28, 49),
+        gain_knots=GAIN_KNOTS,
+        loss="huber",
+        huber_delta=8.0,
+        l2=1.0e-4,
+        max_steps=4000,
     ),)
 
 
@@ -333,6 +381,8 @@ class _FitData:
     ply_index: Any
     target: Any
     gains: Any
+    # The layer's standardized inputs, when a model of the suite has a layer.
+    layer_inputs: Any | None = None
     lines: Any | None = None
     orbits: Any | None = None
     line_center: Any | None = None
@@ -477,6 +527,27 @@ def _train_model(
         )
         parameters = [line_weights, phase_weights, gain_weights]
 
+    layer: tuple[Any, Any, Any] | None = None
+    units = _layer_units(config)
+    if units:
+        _require(gain_weights is not None and train.layer_inputs is not None and
+                 validation.layer_inputs is not None,
+                 "a layer needs the gain basis and its inputs")
+        inputs = int(train.layer_inputs.shape[1])
+        # Drawn on the host, so the start does not depend on the device.
+        layer_weights = (torch.randn((len(GAIN_KNOTS), units, inputs)) /
+                         math.sqrt(inputs)).to(device).requires_grad_()
+        layer = (layer_weights,
+                 torch.zeros(units, device=device, requires_grad=True),
+                 torch.zeros(units, device=device, requires_grad=True))
+
+    def layer_term(data: _FitData, gain_phase: Any, piece: slice) -> Any:
+        weights, bias, output = layer
+        knots, units, inputs = weights.shape
+        sums = data.layer_inputs[piece] @ weights.reshape(knots * units, inputs).T
+        sums = (sums.view(-1, knots, units) * gain_phase[piece][:, :, None]).sum(dim=1)
+        return torch.relu(sums + bias) @ output
+
     def line_term(data: _FitData, line_phase: Any, piece: slice) -> Any:
         if data.lookup is None:
             return ((data.dense_lines(piece) @ line_weights.T) * line_phase[piece]).sum(dim=1)
@@ -490,6 +561,8 @@ def _train_model(
         result = phase_weights[data.ply_index[piece]] + line_term(data, line_phase, piece)
         if gain_weights is not None:
             result = result + ((data.gains[piece] @ gain_weights.T) * gain_phase[piece]).sum(dim=1)
+        if layer is not None:
+            result = result + layer_term(data, gain_phase, piece)
         return result
 
     def predict_all(data: _FitData, line_phase: Any, gain_phase: Any | None) -> Any:
@@ -519,12 +592,19 @@ def _train_model(
         total = line_weights.square().sum()
         if gain_weights is not None:
             total = total + gain_weights.square().sum()
+        if layer is not None:
+            total = total + sum(values.square().sum() for values in layer)
         return total
 
-    optimizer = torch.optim.Adam(parameters, lr=config.learning_rate)
+    if layer is None:
+        optimizer = torch.optim.Adam(parameters, lr=config.learning_rate)
+    else:
+        optimizer = torch.optim.Adam([
+            {"params": parameters, "lr": config.learning_rate},
+            {"params": list(layer), "lr": config.layer_learning_rate}])
     best_key = (math.inf, math.inf, math.inf)
     best_step = 0
-    best_state: tuple[Any, Any, Any | None] | None = None
+    best_state: tuple[Any, Any, Any | None, tuple[Any, ...] | None] | None = None
     trace: list[dict[str, float | int]] = []
     for step in range(config.max_steps + 1):
         if step > 0:
@@ -566,6 +646,8 @@ def _train_model(
                     phase_weights.detach().clone(),
                     line_weights.detach().clone(),
                     gain_weights.detach().clone() if gain_weights is not None else None,
+                    (tuple(values.detach().clone() for values in layer)
+                     if layer is not None else None),
                 )
             if step - best_step >= config.patience_steps:
                 break
@@ -577,6 +659,9 @@ def _train_model(
         line_weights.copy_(best_state[1])
         if gain_weights is not None:
             gain_weights.copy_(best_state[2])
+        if layer is not None:
+            for values, best in zip(layer, best_state[3]):
+                values.copy_(best)
         train_prediction = predict_all(train, train_line_phase, train_gain_phase).cpu().numpy()
         validation_prediction = predict_all(
             validation, validation_line_phase, validation_gain_phase).cpu().numpy()
@@ -585,6 +670,8 @@ def _train_model(
         line_weights=np.ascontiguousarray(best_state[1].cpu().numpy()),
         gain_weights=(np.ascontiguousarray(best_state[2].cpu().numpy())
                       if best_state[2] is not None else None),
+        layer=(LayerFit(*(np.ascontiguousarray(values.cpu().numpy()) for values in best_state[3]))
+               if best_state[3] is not None else None),
         train_prediction=np.ascontiguousarray(train_prediction),
         validation_prediction=np.ascontiguousarray(validation_prediction),
         best_step=best_step,
@@ -630,7 +717,7 @@ def _quantization_report(
             metrics,
         ))
     _require(bool(candidates), "no fixed-point scale fits the pattern tables")
-    if model.get("name") == FROZEN_PATTERN_GAIN_MODEL_ID:
+    if model.get("name") in ENGINE_MODEL_IDS:
         deployment = [
             candidate for candidate in candidates
             if candidate[1].fractional_bits == FROZEN_PATTERN_GAIN_FRACTIONAL_BITS
@@ -654,6 +741,12 @@ def _quantization_report(
         "line_weights": selected.line_weights.tolist(),
         "gain_weights": (selected.gain_weights.tolist()
                          if selected.gain_weights is not None else None),
+        **({} if selected.layer is None else {"layer": {
+            "definition": LAYER_QUANTIZATION,
+            "bias": selected.layer.bias.tolist(),
+            "weights": selected.layer.weights.tolist(),
+            "output": selected.layer.output.tolist(),
+        }}),
         "validation": selected_metrics,
     }
 
@@ -669,7 +762,13 @@ class _Prepared:
 
 
 def _feature_metadata(line_center: np.ndarray, line_scale: np.ndarray,
-                      gain_standardization: Any) -> dict[str, Any]:
+                      gain_standardization: Any,
+                      layer_standardization: Standardization | None) -> dict[str, Any]:
+    layer = {} if layer_standardization is None else {
+        "layer_names": [*GAIN_SUMMARY_NAMES, *RANKING_FEATURE_NAMES],
+        "layer_center": layer_standardization.center.tolist(),
+        "layer_scale": layer_standardization.scale.tolist(),
+    }
     return {
         "pattern_definition": "length-shared-reversal-tied-ternary-line-counts-v1",
         "raw_pattern_count": int(REVERSAL_ORBITS.raw_to_orbit.size),
@@ -681,7 +780,46 @@ def _feature_metadata(line_center: np.ndarray, line_scale: np.ndarray,
         "gain_names": list(GAIN_SUMMARY_NAMES),
         "gain_center": gain_standardization.center.tolist(),
         "gain_scale": gain_standardization.scale.tolist(),
+        **layer,
     }
+
+
+@dataclass(frozen=True)
+class _LayerInputs:
+    """The layer's inputs, standardized on the train records: gain summaries, then rankings."""
+
+    standardization: Standardization
+    train: np.ndarray
+    validation: np.ndarray
+
+
+def _layer_inputs(raw_train_gain: np.ndarray, train_ranking: np.ndarray,
+                  raw_validation_gain: np.ndarray, validation: NumpyFeatureBatch,
+                  weights: np.ndarray | None) -> _LayerInputs:
+    train = np.concatenate((raw_train_gain, train_ranking), axis=1)
+    standardization = fit_standardization(train, weights)
+    return _LayerInputs(
+        standardization, standardization.transform(train).astype(np.float32),
+        standardization.transform(np.concatenate((
+            raw_validation_gain,
+            ranking_features(validation.own_gains, validation.opponent_gains)), axis=1),
+        ).astype(np.float32))
+
+
+def _batch_layer_inputs(train: NumpyFeatureBatch, raw_train_gain: np.ndarray,
+                        raw_validation_gain: np.ndarray, validation: NumpyFeatureBatch,
+                        weights: np.ndarray | None, with_layer: bool) -> _LayerInputs | None:
+    if not with_layer:
+        return None
+    return _layer_inputs(raw_train_gain,
+                         ranking_features(train.own_gains, train.opponent_gains),
+                         raw_validation_gain, validation, weights)
+
+
+def _on_device(values: np.ndarray | None, device: Any) -> Any:
+    import torch
+
+    return None if values is None else torch.as_tensor(values, device=device)
 
 
 def _normalized(weights: np.ndarray | None) -> np.ndarray | None:
@@ -689,7 +827,8 @@ def _normalized(weights: np.ndarray | None) -> np.ndarray | None:
 
 
 def _prepare_in_memory(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
-                       weights: np.ndarray | None, device: Any) -> _Prepared:
+                       weights: np.ndarray | None, device: Any, *,
+                       with_layer: bool = False) -> _Prepared:
     """Expand every record's line counts at once, the original training path."""
     import torch
 
@@ -713,16 +852,19 @@ def _prepare_in_memory(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
         train, validation, train_gain_values, validation_gain_values, device,
         DEFAULT_RIDGE_LAMBDAS, weights=weights,
     )
+    layer = _batch_layer_inputs(train, raw_train_gain, raw_validation_gain, validation,
+                                weights, with_layer)
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
     def data(batch: NumpyFeatureBatch, lines: np.ndarray, gains: np.ndarray,
-             weights: np.ndarray | None) -> _FitData:
+             weights: np.ndarray | None, layer_inputs: np.ndarray | None) -> _FitData:
         return _FitData(
             plys=batch.plys, residuals=batch.residuals,
             ply_index=torch.as_tensor(batch.plys.astype(np.int64), device=device),
             target=torch.as_tensor(batch.residuals, dtype=torch.float32, device=device),
             gains=torch.as_tensor(gains.astype(np.float32), device=device),
+            layer_inputs=_on_device(layer_inputs, device),
             lines=torch.as_tensor(lines, device=device),
             weights=(None if weights is None else
                      torch.as_tensor(weights, dtype=torch.float32, device=device)),
@@ -730,10 +872,13 @@ def _prepare_in_memory(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
         )
 
     return _Prepared(
-        feature_metadata=_feature_metadata(line_center, line_scale, gain_standardization),
+        feature_metadata=_feature_metadata(line_center, line_scale, gain_standardization,
+                                           layer.standardization if layer else None),
         gain_control=gain_control, gain_initial=gain_initial,
-        train=data(train, train_line_values, train_gain_values, weights),
-        validation=data(validation, validation_line_values, validation_gain_values, None),
+        train=data(train, train_line_values, train_gain_values, weights,
+                   layer.train if layer else None),
+        validation=data(validation, validation_line_values, validation_gain_values, None,
+                        layer.validation if layer else None),
         train_columns=train,
     )
 
@@ -743,7 +888,8 @@ def _orbit_ids(patterns: np.ndarray) -> np.ndarray:
 
 
 def _prepare_lookup(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
-                    weights: np.ndarray | None, device: Any) -> _Prepared:
+                    weights: np.ndarray | None, device: Any, *,
+                    with_layer: bool = False) -> _Prepared:
     """Keep 36 pattern IDs per record and look up their weights; never expand line counts."""
     import torch
 
@@ -764,18 +910,22 @@ def _prepare_lookup(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
         train, validation, train_gain_values, validation_gain_values, device,
         DEFAULT_RIDGE_LAMBDAS, weights=weights,
     )
+    layer = _batch_layer_inputs(train, raw_train_gain, raw_validation_gain, validation,
+                                weights, with_layer)
     if device.type == "cuda":
         torch.cuda.empty_cache()
     center = torch.as_tensor(line_center, device=device)
     scale = torch.as_tensor(line_scale, device=device)
 
     def data(batch: NumpyFeatureBatch, orbits: np.ndarray, gains: np.ndarray,
-             weights: np.ndarray | None, *, plan: bool) -> _FitData:
+             weights: np.ndarray | None, layer_inputs: np.ndarray | None, *,
+             plan: bool) -> _FitData:
         return _FitData(
             plys=batch.plys, residuals=batch.residuals,
             ply_index=torch.as_tensor(batch.plys.astype(np.int64), device=device),
             target=torch.as_tensor(batch.residuals, dtype=torch.float32, device=device),
             gains=torch.as_tensor(gains.astype(np.float32), device=device),
+            layer_inputs=_on_device(layer_inputs, device),
             line_center=center, line_scale=scale,
             lookup=_pattern_lookup(orbits, device, plan=plan),
             weights=(None if weights is None else
@@ -784,28 +934,33 @@ def _prepare_lookup(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
         )
 
     return _Prepared(
-        feature_metadata=_feature_metadata(line_center, line_scale, gain_standardization),
+        feature_metadata=_feature_metadata(line_center, line_scale, gain_standardization,
+                                           layer.standardization if layer else None),
         gain_control=gain_control, gain_initial=gain_initial,
-        train=data(train, train_orbits, train_gain_values, weights, plan=True),
+        train=data(train, train_orbits, train_gain_values, weights,
+                   layer.train if layer else None, plan=True),
         validation=data(validation, _orbit_ids(validation.line_patterns),
-                        validation_gain_values, None, plan=False),
+                        validation_gain_values, None, layer.validation if layer else None,
+                        plan=False),
         train_columns=train,
     )
 
 
 def _prepare_pieces(selection: TrainingSelection, validation: NumpyFeatureBatch,
-                    piece_records: int, device: Any) -> _Prepared:
+                    piece_records: int, device: Any, *, with_layer: bool = False) -> _Prepared:
     """Keep 36 pattern IDs per record and expand dense line counts one piece at a time."""
     import torch
 
     weighted = not selection.uniform
     moments = _LineMoments()
-    orbits, gains, columns, weights = [], [], [], []
+    orbits, gains, rankings, columns, weights = [], [], [], [], []
     for piece, piece_weights in selection.pieces(piece_records):
         piece_orbits = REVERSAL_ORBITS.raw_to_orbit[piece.line_patterns].astype(np.int16)
         moments.add(piece_orbits, piece_weights if weighted else np.ones(piece.records))
         orbits.append(piece_orbits)
         gains.append(gain_summaries(piece.own_gains, piece.opponent_gains))
+        if with_layer:
+            rankings.append(ranking_features(piece.own_gains, piece.opponent_gains))
         columns.append({name: getattr(piece, name) for name in _TrainColumns.__dataclass_fields__})
         weights.append(piece_weights)
     line_center, line_scale = moments.standardization()
@@ -823,16 +978,20 @@ def _prepare_pieces(selection: TrainingSelection, validation: NumpyFeatureBatch,
         train, validation, train_gain_values, validation_gain_values, device,
         DEFAULT_RIDGE_LAMBDAS, weights=host_weights, piece_records=piece_records,
     )
+    layer = (_layer_inputs(raw_train_gain, np.concatenate(rankings), raw_validation_gain,
+                           validation, host_weights) if with_layer else None)
+    del rankings
     center = torch.as_tensor(line_center, device=device)
     scale = torch.as_tensor(line_scale, device=device)
 
     def data(columns: Any, orbit_ids: np.ndarray, gains: np.ndarray,
-             weights: np.ndarray | None) -> _FitData:
+             weights: np.ndarray | None, layer_inputs: np.ndarray | None) -> _FitData:
         return _FitData(
             plys=columns.plys, residuals=columns.residuals,
             ply_index=torch.as_tensor(columns.plys.astype(np.int64), device=device),
             target=torch.as_tensor(columns.residuals, dtype=torch.float32, device=device),
             gains=torch.as_tensor(gains.astype(np.float32), device=device),
+            layer_inputs=_on_device(layer_inputs, device),
             orbits=torch.as_tensor(orbit_ids, device=device),
             line_center=center, line_scale=scale, piece_records=piece_records,
             weights=(None if weights is None else
@@ -841,20 +1000,24 @@ def _prepare_pieces(selection: TrainingSelection, validation: NumpyFeatureBatch,
         )
 
     return _Prepared(
-        feature_metadata=_feature_metadata(line_center, line_scale, gain_standardization),
+        feature_metadata=_feature_metadata(line_center, line_scale, gain_standardization,
+                                           layer.standardization if layer else None),
         gain_control=gain_control, gain_initial=gain_initial,
-        train=data(train, np.concatenate(orbits), train_gain_values, host_weights),
+        train=data(train, np.concatenate(orbits), train_gain_values, host_weights,
+                   layer.train if layer else None),
         validation=data(validation,
                         REVERSAL_ORBITS.raw_to_orbit[validation.line_patterns].astype(np.int16),
-                        validation_gain_values, None),
+                        validation_gain_values, None, layer.validation if layer else None),
         train_columns=train,
     )
 
 
 def _check_training_memory(method: str, piece_records: int | None, records: int,
-                           validation_records: int, device: Any) -> None:
+                           validation_records: int, device: Any, *,
+                           with_layer: bool = False) -> None:
     def described(method: str, pieces: int | None = None) -> str:
-        needed = training_estimate(method, records, validation_records, pieces)
+        needed = training_estimate(method, records, validation_records, pieces,
+                                   with_layer=with_layer)
         gpu = f", {needed.device / GIB:.1f} GiB GPU" if device.type == "cuda" else ""
         return f"about {needed.host / GIB:.1f} GiB host{gpu}"
 
@@ -866,7 +1029,8 @@ def _check_training_memory(method: str, piece_records: int | None, records: int,
         f"pattern training ({method}"
         f"{f' in pieces of {piece_records:,}' if piece_records else ''}, {records:,} train and "
         f"{validation_records:,} validation records)",
-        training_estimate(method, records, validation_records, piece_records), device=device,
+        training_estimate(method, records, validation_records, piece_records,
+                          with_layer=with_layer), device=device,
         remedies=f"Ways out: {', '.join(remedies[:-1])}, or {remedies[-1]}.")
 
 
@@ -898,6 +1062,7 @@ def run_pattern_experiment(
     torch.use_deterministic_algorithms(True)
     selected_configs = tuple(configs or default_suite())
     _require(bool(selected_configs), "pattern experiment requires at least one model")
+    with_layer = any(_layer_units(config) for config in selected_configs)
     _require(max_records is None or max_records > 0, "max_records must be positive")
     _require(piece_records is None or piece_records > 0, "piece_records must be positive")
     _require(method in TRAINING_METHODS,
@@ -916,13 +1081,14 @@ def run_pattern_experiment(
         _check_training_memory(
             method, piece_records,
             selection.records if selection is not None else int(dataset.indices("train").size),
-            int(dataset.indices("validation").size), device)
+            int(dataset.indices("validation").size), device, with_layer=with_layer)
         reserve_report_directory(output, SCHEMA, error_type=PatternExperimentError)
         validation = dataset.materialize("validation")
         if piece_records is not None:
             assert selection is not None
             _require(validation.records > 0, "train and validation splits must be nonempty")
-            prepared = _prepare_pieces(selection, validation, piece_records, device)
+            prepared = _prepare_pieces(selection, validation, piece_records, device,
+                                       with_layer=with_layer)
         else:
             if selection is None:
                 train, weights = dataset.materialize("train"), None
@@ -932,7 +1098,7 @@ def run_pattern_experiment(
             _require(train.records > 0 and validation.records > 0,
                      "train and validation splits must be nonempty")
             prepare = _prepare_lookup if method == "lookup" else _prepare_in_memory
-            prepared = prepare(train, validation, weights, device)
+            prepared = prepare(train, validation, weights, device, with_layer=with_layer)
 
         models: list[dict[str, Any]] = []
         for config in selected_configs:
@@ -944,12 +1110,19 @@ def run_pattern_experiment(
                 "config": asdict(config),
                 "parameters": int(
                     fit.phase_weights.size + fit.line_weights.size +
-                    (fit.gain_weights.size if fit.gain_weights is not None else 0)
+                    (fit.gain_weights.size if fit.gain_weights is not None else 0) +
+                    (fit.layer.weights.size + fit.layer.bias.size + fit.layer.output.size
+                     if fit.layer is not None else 0)
                 ),
                 "best_step": fit.best_step,
                 "phase_weights": fit.phase_weights.tolist(),
                 "line_weights": fit.line_weights.tolist(),
                 "gain_weights": fit.gain_weights.tolist() if fit.gain_weights is not None else None,
+                **({} if fit.layer is None else {
+                    "layer_weights": fit.layer.weights.tolist(),
+                    "layer_bias": fit.layer.bias.tolist(),
+                    "layer_output": fit.layer.output.tolist(),
+                }),
                 "trace": list(fit.trace),
                 "train": model_metrics(prepared.train_columns, fit.train_prediction, 8,
                                        error_type=PatternExperimentError),

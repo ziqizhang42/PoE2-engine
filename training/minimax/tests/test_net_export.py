@@ -65,7 +65,7 @@ class NetExportTest(unittest.TestCase):
 
     def test_export_refuses_a_model_of_another_design(self) -> None:
         experiment = self._experiment("other-knots", line_knots=(0, 24, 49))
-        with self.assertRaisesRegex(NetFileError, "differ from design pattern-gain-v1"):
+        with self.assertRaisesRegex(NetFileError, "differ from the pattern-gain designs"):
             export_net(experiment, name="run9/g002", teacher="two-ply-closure",
                        created="2026-11-17")
 

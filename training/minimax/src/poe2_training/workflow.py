@@ -42,7 +42,6 @@ from .shared import (
 )
 from .net_file import (
     FILE_SUFFIX,
-    PARAMETER_COUNT,
     TWO_PLY_CLOSURE_TEACHER,
     NetFileError,
     decode_net,
@@ -2343,7 +2342,8 @@ def _archive_entry(config: WorkflowConfig, iteration: IterationConfig,
         **({} if header_metadata is None else
            {"model_header_sha256": header_metadata["sha256"]}),
         "net": {"name": net.name, "id": net.net_id, "sha256": net.sha256, "design": net.design,
-                "parameters": PARAMETER_COUNT, "file": f"{model_id}{FILE_SUFFIX}"},
+                "parameters": net.parameters.parameter_count,
+                "file": f"{model_id}{FILE_SUFFIX}"},
         "lineage": {"parent": net.metadata.get("parent"), "teacher": net.metadata["teacher"]},
         "training": _training_record(config, iteration),
         "architecture": model["name"],

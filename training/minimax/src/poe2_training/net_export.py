@@ -11,13 +11,19 @@ from .net_file import (
     FRACTIONAL_BITS,
     GAIN_KNOTS,
     LINE_KNOTS,
+    GainLayerParameters,
     NetFileError,
     PatternGainParameters,
     decode_net,
     encode_net,
     net_metadata,
 )
-from .pattern_experiment import FROZEN_PATTERN_GAIN_MODEL_ID, open_pattern_report
+from .pattern_experiment import (
+    ENGINE_MODEL_IDS,
+    PATTERN_GAIN_LAYER_MODEL_ID,
+    open_pattern_report,
+)
+from .quantization import LAYER_QUANTIZATION
 from .shared import atomic_write_bytes, sha256_file
 
 QUANTIZATION = "int16-tables-int32-intercept-power-of-two-v1"
@@ -34,14 +40,26 @@ def _flatten(rows: Any, label: str) -> tuple[int, ...]:
     return tuple(value for row in rows for value in row)
 
 
+def _layer_parameters(layer: Any) -> GainLayerParameters:
+    _require(isinstance(layer, dict) and layer.get("definition") == LAYER_QUANTIZATION,
+             "the model's layer is missing or not quantized as design pattern-gain-v2 stores it")
+    output = layer.get("output")
+    _require(isinstance(output, list), "quantized layer output weights must be a list")
+    return GainLayerParameters(
+        bias=_flatten(layer.get("bias"), "layer biases"),
+        weights=_flatten(list(_flatten(layer.get("weights"), "layer weights")),
+                         "layer weights"),
+        output=tuple(output))
+
+
 def selected_parameters(report: dict[str, Any]) -> PatternGainParameters:
     """Return the quantized parameters of the report's selected pattern-gain model."""
     selection = report.get("selection")
-    _require(isinstance(selection, dict) and
-             selection.get("best_model") == FROZEN_PATTERN_GAIN_MODEL_ID,
-             "the selected model is not the pattern-gain-v1 architecture")
+    selected = selection.get("best_model") if isinstance(selection, dict) else None
+    _require(selected in ENGINE_MODEL_IDS,
+             "the selected model is not one the engine has a design for")
     matches = [model for model in report.get("models", [])
-               if isinstance(model, dict) and model.get("name") == FROZEN_PATTERN_GAIN_MODEL_ID]
+               if isinstance(model, dict) and model.get("name") == selected]
     _require(len(matches) == 1, "the pattern-gain model is missing or duplicated")
     config = matches[0].get("config")
     quantized = matches[0].get("quantization")
@@ -49,16 +67,20 @@ def selected_parameters(report: dict[str, Any]) -> PatternGainParameters:
              "the pattern-gain model has no configuration or quantization")
     _require(tuple(config.get("line_knots", ())) == LINE_KNOTS and
              tuple(config.get("gain_knots", ())) == GAIN_KNOTS,
-             "the model's phase knots differ from design pattern-gain-v1")
+             "the model's phase knots differ from the pattern-gain designs")
     _require(quantized.get("definition") == QUANTIZATION and
              quantized.get("fractional_bits") == FRACTIONAL_BITS,
-             "the model's quantization differs from design pattern-gain-v1")
+             "the model's quantization differs from the pattern-gain designs")
     intercept = quantized.get("intercept")
     _require(isinstance(intercept, list), "quantized intercepts must be a list")
+    with_layer = selected == PATTERN_GAIN_LAYER_MODEL_ID
+    _require(with_layer or "layer" not in quantized,
+             "a model of design pattern-gain-v1 has a layer")
     return PatternGainParameters(
         line_knots=LINE_KNOTS, gain_knots=GAIN_KNOTS, intercept=tuple(intercept),
         line_weights=_flatten(quantized.get("line_weights"), "line weights"),
-        gain_weights=_flatten(quantized.get("gain_weights"), "gain weights"))
+        gain_weights=_flatten(quantized.get("gain_weights"), "gain weights"),
+        layer=_layer_parameters(quantized.get("layer")) if with_layer else None)
 
 
 def export_net(experiment: Path, *, name: str, teacher: str, created: str,

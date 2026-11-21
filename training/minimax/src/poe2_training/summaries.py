@@ -20,6 +20,13 @@ GAIN_SUMMARY_NAMES = (
     "opponent_unique_best_square",
     "denied_opponent_best_gain",
 )
+RANKED_SQUARES = 8
+RANKING_DEPTHS = (4, 6, 8)
+RANKING_FEATURE_NAMES = (
+    *(f"swing_rank_{rank}" for rank in range(1, 7)),
+    *(name for depth in RANKING_DEPTHS
+      for name in (f"alternating_gain_first_{depth}", f"alternating_swing_first_{depth}")),
+)
 PHASE_FEATURE_NAMES = tuple(f"ply_{ply:02d}" for ply in range(PLY_COUNT))
 
 
@@ -151,6 +158,42 @@ def gain_summaries(own_gains: np.ndarray, opponent_gains: np.ndarray) -> np.ndar
     result = np.ascontiguousarray(np.concatenate(columns, axis=1), dtype=np.float64)
     if result.shape[1] != len(GAIN_SUMMARY_NAMES):
         raise AssertionError("gain summary names differ from the encoded columns")
+    return result
+
+
+def ranking_features(own_gains: np.ndarray, opponent_gains: np.ndarray) -> np.ndarray:
+    """Return the ranking features of design pattern-gain-v2, as the engine computes them.
+
+    Squares are ranked by swing (the sum of both gains), then by own gain, largest first. The
+    features are the six largest swings; then, over the first 4, 6, and 8 ranks, the sum of the
+    gains taken in turn (own on even ranks, minus the opponent's on odd ranks) and the sum of
+    the swings with alternating sign. Squares that tie are equal in both gains.
+    """
+    own = np.asarray(own_gains, dtype=np.int64)
+    opponent = np.asarray(opponent_gains, dtype=np.int64)
+    if own.ndim != 2 or own.shape[1:] != (CELL_COUNT,) or own.shape != opponent.shape:
+        raise ValueError("gain arrays must have matching shape (records, 49)")
+    legal = own != OCCUPIED_GAIN
+    if not np.array_equal(legal, opponent != OCCUPIED_GAIN):
+        raise ValueError("own and opponent gain occupancy masks differ")
+    if bool((own[legal] < 1).any()) or bool((own[legal] > 255).any()) or \
+            bool((opponent[legal] < 1).any()) or bool((opponent[legal] > 255).any()):
+        raise ValueError("legal marginal gains must lie within 1..255")
+    # Occupied squares get key zero, which adds nothing to any feature.
+    keys = np.where(legal, ((own + opponent) << 8) | own, 0)
+    largest = -np.sort(-keys, axis=1)[:, :RANKED_SQUARES]
+    swing = largest >> 8
+    own_gain = largest & 255
+    odd = np.arange(RANKED_SQUARES) % 2 == 1
+    taken = np.where(odd, own_gain - swing, own_gain)
+    signed_swing = np.where(odd, -swing, swing)
+    columns = [swing[:, :6]]
+    for depth in RANKING_DEPTHS:
+        columns.append(taken[:, :depth].sum(axis=1, keepdims=True))
+        columns.append(signed_swing[:, :depth].sum(axis=1, keepdims=True))
+    result = np.ascontiguousarray(np.concatenate(columns, axis=1), dtype=np.float64)
+    if result.shape[1] != len(RANKING_FEATURE_NAMES):
+        raise AssertionError("ranking feature names differ from the encoded columns")
     return result
 
 

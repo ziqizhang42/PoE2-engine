@@ -13,7 +13,7 @@ from typing import Any, Callable, Literal
 
 from .model_metrics import DEFAULT_RIDGE_LAMBDAS
 from .net_file import FILE_SUFFIX, NetFileError, read_net
-from .pattern_suites import SUITE_NAMES
+from .pattern_suites import ENGINE_SUITE_NAMES, SUITE_NAMES
 from .shared import find_repository_root, sha256_file
 
 
@@ -1100,8 +1100,9 @@ def load_workflow_config(path: Path | str) -> WorkflowConfig:
                      f"{field}.sealed_evaluation cannot exclude its own dataset")
         if candidate is not None:
             _require(isinstance(training, PatternTrainingConfig) and
-                     training.suite == "frozen-pattern-gain",
-                     f"{field}.candidate_validation requires frozen-pattern-gain training")
+                     training.suite in ENGINE_SUITE_NAMES,
+                     f"{field}.candidate_validation requires training of a suite the engine "
+                     f"has a design for: {', '.join(ENGINE_SUITE_NAMES)}")
             _require(output != candidate.opening_book and
                      output not in candidate.opening_book.parents,
                      f"{field}.candidate_validation.opening_book must be outside the run root")
