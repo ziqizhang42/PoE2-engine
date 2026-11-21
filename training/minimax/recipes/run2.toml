@@ -1,0 +1,67 @@
+schema_version = 1
+
+[run]
+name = "run2"
+output_dir = "build/training-runs/run2"
+build_preset = "release"
+
+# Nets of other runs. run1/g002, the built-in net of 0.5.0, teaches this run's first
+# generation and is its gate opponent.
+[models]
+run1-g002 = "candidate-sha256-232a3cc37caf08d073f213fe138dfa3d354959fba071d542d30c03231d177e08"
+
+# Settings every generation shares; a generation's own tables override them key by key.
+# A generation is 640,000 positions, twice run1's.
+[defaults.source]
+trajectories = 80000
+samples_per_trajectory = 8
+shards = 320
+workers = 6
+search_nodes = 100000
+search_hash_mb = 16
+noise_percent = 15
+random_weight = 30
+greedy_weight = 20
+opponent_weight = 20
+search_weight = 30
+progress_every = 100
+
+[defaults.labels]
+mode = "teacher"
+nodes = 5000000
+hash_mb = 16
+workers = 6
+progress_every = 100
+require_all = true
+
+[defaults.training]
+type = "pattern"
+device = "cuda"
+suite = "pattern-gain-v2"
+method = "lookup"
+
+[defaults.sealed_evaluation]
+
+[defaults.candidate_validation]
+promotable = true
+samples = 65536
+symmetry_samples = 4096
+benchmark_iterations = 100
+opening_book = "eval/openings/development-v2.txt"
+search_positions = 32
+search_movetime_ms = 100
+
+[defaults.engine_gate]
+opening_book = "eval/openings/holdout-v2.txt"
+games = 2000
+workers = 6
+timeout_ms = 1000
+go_movetime_ms = 100
+
+# Generations of design pattern-gain-v2. g000 is the first net of the design: its positions
+# are sampled and labeled by searches that use run1/g002, and it is gated against run1/g002
+# on the same engine build. Each later generation is taught by and gated against its parent.
+[[generations]]
+name = "g000"
+parent = "run1-g002"
+seed = 20261121
