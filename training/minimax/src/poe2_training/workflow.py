@@ -1642,9 +1642,9 @@ class WorkflowRunner:
         stage = f"dataset:{dataset.name}:features"
 
         def create(attempt: int) -> None:
-            label_commit = authenticate_label_shard(dataset, 0)["git_commit"]
-            self._ensure_data_binary(
-                stage, attempt, dataset, required_commit=str(label_commit))
+            # Unlike a label shard, a feature artifact names its exporter's build beside the
+            # labels' build, so the current commit exports labels an earlier one made.
+            self._ensure_data_binary(stage, attempt, dataset)
             self._command(
                 stage, "create", feature_command(self.config, dataset), attempt=attempt)
 

@@ -596,6 +596,29 @@ class WorkflowConfigTest(unittest.TestCase):
         command.assert_not_called()
         self.assertEqual(workflow._data_commits[binary], original_commit)
 
+    def test_features_are_exported_by_the_current_build_whatever_made_the_labels(self) -> None:
+        config = load_workflow_config(_write(self.root, _managed_config(self.root)))
+        dataset = config.dataset("main")
+        state = RunState(config)
+        state.accept_config()
+        workflow = WorkflowRunner(config, state, "2" * 40)
+        operations: list[str] = []
+
+        def record(_stage: str, operation: str, *_arguments, **_options) -> None:
+            operations.append(operation)
+
+        with mock.patch.object(workflow, "_ensure_data_binary") as binary, \
+                mock.patch.object(workflow, "_command", side_effect=record), \
+                mock.patch("poe2_training.workflow.authenticate_features",
+                           return_value={"records": 1}):
+            statistics = workflow._prepare_features(
+                dataset, {"manifest_sha256": "a" * 64}, {"git_commit": "1" * 40})
+
+        self.assertEqual(statistics, {"records": 1})
+        self.assertEqual(operations, ["create", "audit"])
+        binary.assert_called_once()
+        self.assertNotIn("required_commit", binary.call_args.kwargs)
+
     def test_pattern_suite_report_remains_authenticatable_after_shared_refactor(self) -> None:
         feature = write_feature_fixture(self.root / "suite-features")
         contents = textwrap.dedent(f"""
