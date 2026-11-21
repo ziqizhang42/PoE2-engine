@@ -21,7 +21,13 @@ from poe2_training.workflow import (
     validate_existing,
     workflow_snapshot,
 )
-from poe2_training.workflow_adapters import data_binary, label_command, source_chunk_command
+from poe2_training.workflow_adapters import (
+    candidate_net_name,
+    data_binary,
+    label_command,
+    model_net_name,
+    source_chunk_command,
+)
 from poe2_training.workflow_config import (
     WorkflowConfigError,
     fingerprint,
@@ -38,6 +44,7 @@ REPOSITORY = Path(__file__).resolve().parents[3]
 RECIPES = REPOSITORY / "training/minimax/recipes"
 RECIPE_FIXTURES = REPOSITORY / "training/minimax/tests/recipes"
 V02 = "candidate-sha256-633309adb322e026784089d8b8ea175c80864a5941b0f2b912294e94a7d1ade3"
+RUN1_G002 = "candidate-sha256-232a3cc37caf08d073f213fe138dfa3d354959fba071d542d30c03231d177e08"
 # Stage fingerprints of the long-form run1 recipe. They name paths relative to the repository,
 # so they hold at any checkout path, and runs are tied to them, so neither form may change them.
 RUN1_FINGERPRINTS = {
@@ -175,6 +182,36 @@ class CompactRecipeTest(ChainFixture):
             (None, V02, None), (None, None, "g001"), (None, None, "g002")])
         self.assertTrue(all(item.sealed_evaluation is None for item in config.iterations))
 
+    def test_a_first_generation_can_be_taught_by_an_archived_net_of_another_run(self) -> None:
+        config = self._chain(f"""
+            [models]
+            run1-g002 = "{RUN1_G002}"
+            [[generations]]
+            name = "g000"
+            parent = "run1-g002"
+            seed = 5
+            [generations.training]
+            window = 3
+            [[generations]]
+            name = "g001"
+            parent = "g000"
+            seed = 6
+            [generations.training]
+            window = 3
+        """)
+        self.assertEqual([(item.name, item.model_id, item.iteration) for item in config.models], [
+            ("run1-g002", RUN1_G002, None), ("g000", None, "g000"), ("g001", None, "g001")])
+        self.assertEqual([item.name for item in config.datasets], ["g000", "g001"])
+        self.assertEqual([item.teacher.name for item in config.datasets], ["run1-g002", "g000"])
+        gates = [item.engine_gate for item in config.iterations]
+        self.assertEqual([(gate.base, gate.base_model, gate.base_iteration) for gate in gates], [
+            (None, RUN1_G002, None), (None, None, "g000")])
+        # The outside net has no dataset here, so it ends the window.
+        self.assertEqual([[extra.dataset for extra in item.training.extra_datasets]
+                          for item in config.iterations], [[], ["g000"]])
+        self.assertEqual(candidate_net_name(config, config.iterations[0]), "chain/g000")
+        self.assertEqual(model_net_name(config, config.models[0]), "run1/g002")
+
     def test_generations_reject_invalid_entries(self) -> None:
         trained = '[[generations]]\nname = "g001"\nparent = "g000"\nseed = 1\n'
         pinned = f'[[generations]]\nname = "g000"\nmodel = "{V02}"\n'
@@ -183,10 +220,14 @@ class CompactRecipeTest(ChainFixture):
              "must be imported"),
             (pinned + trained + '[[iterations]]\nname = "x"\n', DEFAULTS, "either long-form"),
             (pinned + '[[generations]]\nname = "g001"\nseed = 1\n', DEFAULTS, "parent is required"),
-            (trained + pinned, DEFAULTS, "earlier generation: g000"),
+            (trained + pinned, DEFAULTS, "earlier generation or a \\[models\\] entry: g000"),
+            (pinned + trained + '[models.other]\niteration = "g001"\n', DEFAULTS,
+             "config.models.other must be an archived model ID"),
+            (f'[models]\ng001 = "{RUN1_G002}"\n' + pinned + trained, DEFAULTS,
+             "already used: g001"),
             (pinned + trained.replace('"g000"', '"g001"'), DEFAULTS, "earlier generation"),
             (pinned + trained.replace("seed = 1\n", ""), DEFAULTS, "seed is required"),
-            (pinned + trained + trained, DEFAULTS, "repeated: g001"),
+            (pinned + trained + trained, DEFAULTS, "already used: g001"),
             (pinned, DEFAULTS, "with a parent"),
             (pinned.replace('model = ', 'seed = 1\nmodel = '), DEFAULTS, "unknown field"),
             (pinned + trained.replace("seed = 1", "seed = 1\nwindow = 2"), DEFAULTS,

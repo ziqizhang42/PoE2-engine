@@ -115,7 +115,7 @@ path = "build/data/features/example/b-primitives"
 
 ### Generations
 
-A run trains one architecture over successive generations named `g000`, `g001`, …. `g000` is the run's starting model. Each later generation is trained on positions sampled and labeled by searches that use its parent's model, and is gated against its parent. A new run starts only when the architecture or a major setting changes. Offline metrics compare models only within one generation, because each generation's labels come from a different teacher; games compare generations.
+A run trains one architecture over successive generations named `g000`, `g001`, …. `g000` is the run's first net: a pinned model the run starts from, as in `run1`, or, in a run that begins a new net design, the first net of that design, which the run trains (see [a first generation with an outside parent](#a-first-generation-with-an-outside-parent)). Each later generation is trained on positions sampled and labeled by searches that use its parent's model, and is gated against its parent. A new run starts only when the architecture or a major setting changes. Offline metrics compare models only within one generation, because each generation's labels come from a different teacher; games compare generations.
 
 A run is most simply written as a compact recipe: shared defaults plus one short entry per generation.
 
@@ -172,11 +172,27 @@ search_weight = 60
 A compact recipe is shorthand only. It expands into the long form described below before parsing, so its stages, fingerprints, and artifacts are exactly those of the equivalent long-form recipe; `run1.toml` was rewritten this way without changing a fingerprint. A recipe uses one form, not both.
 
 - A generation with `model` is pinned: an archived model that this recipe does not train. It takes no other field.
-- Every other generation needs a `parent`, which names an earlier generation, and a `seed`. It becomes a dataset and an iteration, both named after the generation. The parent is the dataset's `teacher` and the gate's `base_model`.
+- Every other generation needs a `parent`, which names an earlier generation or a `[models]` entry, and a `seed`. It becomes a dataset and an iteration, both named after the generation. The parent is the dataset's `teacher` and the gate's `base_model`.
 - `seed` is both the position-source seed and the training seed, and the corpus ID is `poe2-<run>-<generation>-v1`. A generation's own `[generations.source]` or `[generations.training]` can override either.
 - `[defaults.TABLE]` holds settings for any of `source`, `labels`, `features`, `training`, `sealed_evaluation`, `candidate_validation`, and `engine_gate`. A generation's `[generations.TABLE]` overrides them key by key. Defaults cannot set a corpus ID or seed, and no table sets a gate base. A table absent from both is omitted; every trained generation needs candidate validation and an engine gate.
 - A recipe that names its opening books keeps them. `run1` names the rule-generated books in its defaults, and its recorded generations are fingerprinted with them, so a later generation moves to the balanced books ([evaluation.md](evaluation.md#balanced-books)) with `opening_book` in its own `[generations.engine_gate]`. Comparisons start from `[defaults.engine_gate]`, so they stay on the book the earlier ones used.
 - Every trained generation is also a model of the recipe named after itself, so later generations can name it as their parent.
+
+#### A first generation with an outside parent
+
+A run that begins a new net design has no earlier net of that design to pin as `g000`. Its recipe lists the net that teaches the first generation under `[models]`, by its archived ID, and `g000` names that entry as its parent:
+
+```toml
+[models]
+run1-g002 = "candidate-sha256-<run1/g002 digest>"
+
+[[generations]]
+name = "g000"
+parent = "run1-g002"
+seed = 20261121
+```
+
+The outside net makes `g000`'s positions and labels and is its gate base, exactly as an earlier generation would be, and `g000`'s net records it as its teacher and parent under its own name (`run1/g002`). It is not a generation of this run: it has no dataset here, so it ends a training window, and a compact recipe's `[models]` holds only archived IDs, since generations make every trained model. `run2.toml` is written this way.
 
 #### Chains
 
@@ -229,9 +245,9 @@ A model ID names a model archived under `models/`. Loading the recipe requires t
 
 An archived `[models]` entry that shares an iteration's name must be the model that iteration produced. The workflow checks this once the iteration's candidate exists: when a run or `validate` starts, and before the entry is used as a teacher or gate base.
 
-Baseline training uses `type = "baseline"` and accepts `device`, `seed`, `close_margin`, and `ridge_lambdas`. Pattern suites are `default`, `frozen-pattern-gain`, and `line-pattern-audit`.
+Baseline training uses `type = "baseline"` and accepts `device`, `seed`, `close_margin`, and `ridge_lambdas`. Pattern suites are `default`, `frozen-pattern-gain`, `line-pattern-audit`, and `pattern-gain-v2`.
 
-Iteration dependencies enforce ordering and authentication only; they never copy a selected model or settings into a later iteration. The exploratory suites report their own validation winner, while `frozen-pattern-gain` always trains the fixed engine-compatible deployment contract. A recipe containing both roles is therefore a reproducibility and audit pipeline, not an automatic nested model-selection pipeline.
+Iteration dependencies enforce ordering and authentication only; they never copy a selected model or settings into a later iteration. The exploratory suites report their own validation winner, while `frozen-pattern-gain` and `pattern-gain-v2` each always train the one model of an engine design (`pattern-gain-v1` and `pattern-gain-v2`, [nets.md](nets.md#designs)). A recipe containing both roles is therefore a reproducibility and audit pipeline, not an automatic nested model-selection pipeline.
 
 ### Training data
 
@@ -262,7 +278,7 @@ max_records = 2000000
 piece_records = 250000
 ```
 
-- `window = N` (default 1) adds the datasets of the previous N - 1 ancestors along the parent chain that this recipe trained. A pinned ancestor has no dataset and ends the window. A growing window is just larger values on later generations.
+- `window = N` (default 1) adds the datasets of the previous N - 1 ancestors along the parent chain that this recipe trained. A pinned ancestor has no dataset and ends the window, as does an archived net of another run. A growing window is just larger values on later generations.
 - `age_weight` (default 1) multiplies the weight per generation of age: the parent's data counts `age_weight`, the grandparent's `age_weight²`, and so on.
 - `refresh = K` (less than `window`) replaces the datasets of the K newest ancestors in the window with copies of their positions relabeled by this generation's parent, the teacher of its own new data. A copy is a dataset named `GENERATION-refresh-ANCESTOR` with the same positions and splits and this generation's label settings, at the weight of the dataset it replaces.
 - `extra` names more datasets, each with a weight (default 1): any trained generation, such as a sibling that lost its gate, or an imported dataset. A compact recipe may declare imported datasets under `[datasets]`; generations make every managed one.
@@ -339,7 +355,7 @@ An iteration that needs a dataset which can never be produced, because that data
 
 ### Comparisons
 
-A comparison plays two models of the recipe against each other, separately from any gate. Typical uses are the newest generation against the starting model, and a generation that lost to its parent against an older generation. Each side names a `[models]` entry, archived or trained by the recipe; in a compact recipe, each names a generation.
+A comparison plays two models of the recipe against each other, separately from any gate. Typical uses are the newest generation against the starting model, and a generation that lost to its parent against an older generation. Each side names a `[models]` entry, archived or trained by the recipe; in a compact recipe, each names a generation or one of its `[models]` entries.
 
 ```toml
 [[comparisons]]
@@ -371,12 +387,14 @@ A comparison is its own stage. Its fingerprint covers its match settings and bot
 
 Sealed evaluation can exclude positions found in other named datasets:
 
+The `pattern-gain-v2` suite trains the frozen model and a layer of 16 units together ([nets.md](nets.md#the-layer-of-pattern-gain-v2)). The layer reads 31 inputs, the 19 gain summaries and 12 ranking features, standardized on the train records; its weights have the five gain knots, and each unit has one bias. The tables start as in the frozen suite, the layer's input weights start random (drawn on the host from the training seed, so the start does not depend on the device), and its output weights start at zero, so the first step is the frozen model. Adam steps the tables at 0.05 and the layer at 0.005, the L2 term also covers the layer, and training runs for up to 4,000 steps under the same evaluation schedule and early stopping. Export folds the standardization into per-knot biases and weights and rounds them to the design's scales; the report's quantized metrics and the candidate's parity check use those integers. All three methods train it. On `run1`'s g002 data (223,412 train records) with `method = "lookup"`, it took one minute, 2.4 GiB of host and 0.4 GiB of GPU memory, and reached a validation MAE of 3.080 against the frozen model's 3.463; the validation error stopped falling near step 2,000.
+
 ```toml
 [iterations.sealed_evaluation]
 exclude_datasets = ["development"]
 ```
 
-The `frozen-pattern-gain` suite can export and validate a candidate:
+The `frozen-pattern-gain` and `pattern-gain-v2` suites can export and validate a candidate:
 
 ```toml
 [iterations.candidate_validation]
@@ -389,7 +407,7 @@ search_positions = 32
 search_movetime_ms = 100
 ```
 
-Candidate validation exports the selected model as a net file, `candidate/net.poe2net` ([nets.md](nets.md)), named `<run>/<iteration>` and recording its teacher, parent, training date, corpus, and the digests of its training report and features. It builds the inference tool and engine once in the run's shared build, checks Python/C++ and D4 parity with the inference tool loading the net, benchmarks search with the engine loading it, and records digests, logs, resources, and separate float and exported-quantized metrics. The candidate's model ID is `candidate-sha256-<net file SHA-256>`. The deployable frozen suite fixes its quantization at the engine's scale-32 contract before sealed evaluation. A candidate validated before nets were files holds the C++ header and private build it was validated with, and still authenticates.
+Candidate validation exports the selected model as a net file, `candidate/net.poe2net` ([nets.md](nets.md)), named `<run>/<iteration>` and recording its teacher, parent, training date, corpus, and the digests of its training report and features. It builds the inference tool and engine once in the run's shared build, checks Python/C++ and D4 parity with the inference tool loading the net, benchmarks search with the engine loading it, and records digests, logs, resources, and separate float and exported-quantized metrics. The candidate's model ID is `candidate-sha256-<net file SHA-256>`. Both suites fix their quantization at the engine's scale-32 contract before sealed evaluation, and `pattern-gain-v2` stores its layer at the scales its design fixes. A candidate validated before nets were files holds the C++ header and private build it was validated with, and still authenticates.
 
 A promotable candidate can be gated against an existing engine build:
 

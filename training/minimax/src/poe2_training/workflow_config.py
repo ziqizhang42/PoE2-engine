@@ -798,14 +798,25 @@ def _imported_datasets(document: dict[str, Any]) -> dict[str, Any]:
     return dict(datasets)
 
 
+def _archived_models(document: dict[str, Any]) -> dict[str, Any]:
+    """Return a compact recipe's models, which may only be archived nets of other runs."""
+    models = _table(document.get("models", {}), "config.models")
+    for name, model_id in models.items():
+        _require(isinstance(model_id, str),
+                 f"config.models.{name} must be an archived model ID; generations make "
+                 "trained models")
+    return dict(models)
+
+
 def _generation_data(name: str, parent: str, training: dict[str, Any],
                      dataset: dict[str, Any], lineage: dict[str, str | None],
                      available: set[str], field: str) -> tuple[list[Any], dict[str, Any]]:
     """Expand window, age_weight, refresh, and extra into extra datasets, newest first.
 
     The window holds the datasets of up to window - 1 trained ancestors; a pinned ancestor
-    ends it. The refresh newest of those are replaced by copies of their positions labeled by
-    this generation's parent, the teacher of its own dataset.
+    or an archived net of another run ends it. The refresh newest of those are replaced by
+    copies of their positions labeled by this generation's parent, the teacher of its own
+    dataset.
     """
     window = _integer(training, "window", f"{field}.training", 1, minimum=1)
     refresh = _integer(training, "refresh", f"{field}.training", 0, maximum=window - 1)
@@ -841,12 +852,12 @@ def _generation_data(name: str, parent: str, training: dict[str, Any],
 
 def expand_generations(document: dict[str, Any]) -> dict[str, Any]:
     """Return the long-form document that a compact [[generations]] recipe stands for."""
-    mixed = sorted((LONG_FORM_KEYS - {"datasets"}) & set(document))
+    mixed = sorted((LONG_FORM_KEYS - {"datasets", "models"}) & set(document))
     _require(not mixed,
              "a recipe is either long-form ([models], [datasets], [[iterations]]) or compact "
              f"([defaults], [[generations]]); this one also sets {', '.join(mixed)}")
-    _unknown(document, {"schema_version", "run", "comparisons", "datasets", *COMPACT_KEYS},
-             "config")
+    _unknown(document, {"schema_version", "run", "comparisons", "datasets", "models",
+                        *COMPACT_KEYS}, "config")
     run = _table(document.get("run"), "config.run")
     run_name = _string(run, "name", "config.run")
     defaults = _table(document.get("defaults", {}), "config.defaults")
@@ -860,16 +871,17 @@ def expand_generations(document: dict[str, Any]) -> dict[str, Any]:
     _require(isinstance(generations, list) and generations and
              all(isinstance(item, dict) for item in generations),
              "config.generations must be a nonempty array of tables")
-    models: dict[str, Any] = {}
+    models: dict[str, Any] = _archived_models(document)
     datasets: dict[str, Any] = _imported_datasets(document)
     imported = set(datasets)
-    # Each generation's parent, or None for a pinned generation, which has no dataset.
-    lineage: dict[str, str | None] = {}
+    # Each generation's parent, or None for a pinned generation or an archived net of another
+    # run, which have no dataset.
+    lineage: dict[str, str | None] = dict.fromkeys(models)
     iterations: list[dict[str, Any]] = []
     for index, generation in enumerate(generations):
         field = f"config.generations[{index}]"
         name = _string(generation, "name", field)
-        _require(name not in models, f"generation name is repeated: {name}")
+        _require(name not in models, f"generation name is already used: {name}")
         _require(name not in datasets, f"{field}.name is already a dataset name: {name}")
         if "model" in generation:
             _unknown(generation, {"name", "model"}, field)
@@ -878,7 +890,8 @@ def expand_generations(document: dict[str, Any]) -> dict[str, Any]:
             continue
         _unknown(generation, {"name", "parent", "seed", *GENERATION_SECTIONS}, field)
         parent = _string(generation, "parent", field)
-        _require(parent in models, f"{field}.parent must name an earlier generation: {parent}")
+        _require(parent in models,
+                 f"{field}.parent must name an earlier generation or a [models] entry: {parent}")
         seed = _integer(generation, "seed", field)
         sections = _generation_sections(defaults, generation, field)
         dataset: dict[str, Any] = {
