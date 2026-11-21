@@ -32,6 +32,10 @@ class MoveGains final {
     return gains_[static_cast<std::size_t>(player_index(player))]
                  [static_cast<std::size_t>(move_index)];
   }
+  // Every square's gain for the player, zero on occupied squares.
+  [[nodiscard]] const std::array<std::uint8_t, kCellCount>& gains(Player player) const noexcept {
+    return gains_[static_cast<std::size_t>(player_index(player))];
+  }
   [[nodiscard]] Bitboard reaching(Player player, std::size_t threshold) const noexcept {
     return reaching_[static_cast<std::size_t>(player_index(player))][threshold];
   }

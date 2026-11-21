@@ -9,6 +9,7 @@
 #include "evaluation_inputs.hpp"
 #include "pattern_gain_layout.hpp"
 #include "poe2/minimax/evaluation.hpp"
+#include "poe2/minimax/gain_layer.hpp"
 #include "poe2/minimax/net.hpp"
 
 namespace poe2::minimax {
@@ -17,6 +18,7 @@ namespace {
 
 using pattern_gain::bracketing_knots;
 using pattern_gain::KnotPair;
+using pattern_gain::rounded_divide;
 
 static_assert(kGainThresholds[0] == 2);
 
@@ -25,9 +27,14 @@ struct RankedGains {
   Bitboard best_moves = 0;
 };
 
+// The evaluation of a net with a layer and of one without are two functions made of the same
+// parts. Left to choose, the compiler keeps the shared parts out of line, which costs a net
+// without a layer about one percent of its search speed.
+#define POE2_EVALUATION_PART [[nodiscard, gnu::always_inline]] inline
+
 // Every legal move gains at least one point, so only the moves that gain more need ranking.
-[[nodiscard]] RankedGains rank_gains(const MoveGains& gains, Player player, Bitboard legal_moves,
-                                     int empty_count) noexcept {
+POE2_EVALUATION_PART RankedGains rank_gains(const MoveGains& gains, Player player,
+                                            Bitboard legal_moves, int empty_count) noexcept {
   // The largest gains all lie in the highest threshold that enough moves reach.
   Bitboard candidates = gains.reaching(player, 0);
   for (std::size_t threshold = kGainThresholds.size() - 1; threshold > 0; --threshold) {
@@ -70,8 +77,9 @@ struct GainEvaluation {
   std::array<std::int64_t, kPatternGainFeatureCount> features{};
 };
 
-[[nodiscard]] GainEvaluation evaluate_gains(const Position& position, Bitboard legal_moves,
-                                            int empty_count, const MoveGains& gains) noexcept {
+POE2_EVALUATION_PART GainEvaluation evaluate_gains(const Position& position, Bitboard legal_moves,
+                                                   int empty_count,
+                                                   const MoveGains& gains) noexcept {
   assert(empty_count > 2);
   const Player player = position.side_to_move();
   const Player reply_player = opponent(player);
@@ -118,21 +126,13 @@ struct GainEvaluation {
   return result;
 }
 
-[[nodiscard]] constexpr std::int64_t rounded_divide(std::int64_t numerator,
-                                                    std::int64_t denominator) noexcept {
-  assert(denominator > 0);
-  const bool negative = numerator < 0;
-  const std::int64_t magnitude = negative ? -numerator : numerator;
-  const std::int64_t rounded = (magnitude + denominator / 2) / denominator;
-  return negative ? -rounded : rounded;
-}
-
 // 36 line numerators, each at most 28 * 2^15 in magnitude, cannot overflow an int32 sum.
 static_assert(pattern_gain::kScoringLineCount * 28 * 32'768 <=
               std::numeric_limits<std::int32_t>::max());
 
-[[nodiscard]] std::int64_t line_residual(const Position& position, const LinePatterns& patterns,
-                                         const PatternGainTables& tables) noexcept {
+POE2_EVALUATION_PART std::int64_t line_residual(const Position& position,
+                                                const LinePatterns& patterns,
+                                                const PatternGainTables& tables) noexcept {
   const int ply = position.ply();
   const auto& weights = tables.line_weights[static_cast<std::size_t>(ply)];
   std::int32_t numerator = 0;
@@ -143,7 +143,7 @@ static_assert(pattern_gain::kScoringLineCount * 28 * 32'768 <=
   return rounded_divide(numerator, knots.right - knots.left);
 }
 
-[[nodiscard]] std::int64_t gain_residual(
+POE2_EVALUATION_PART std::int64_t gain_residual(
     const std::array<std::int64_t, kPatternGainFeatureCount>& features, int ply,
     const PatternGainTables& tables) noexcept {
   const auto& weights = tables.gain_weights[static_cast<std::size_t>(ply)];
@@ -153,6 +153,35 @@ static_assert(pattern_gain::kScoringLineCount * 28 * 32'768 <=
   }
   const KnotPair knots = bracketing_knots(kPatternGainKnots, ply);
   return rounded_divide(numerator, knots.right - knots.left);
+}
+
+// Everything a net of either design adds to the closure value but the layer.
+POE2_EVALUATION_PART std::int64_t additive_value(const Position& position,
+                                                 const EvaluationInputs& inputs,
+                                                 const PatternGainTables& tables,
+                                                 const GainEvaluation& gains) noexcept {
+  const int ply = position.ply();
+  return static_cast<std::int64_t>(gains.closure_value) * kPatternGainScale +
+         tables.intercept[static_cast<std::size_t>(ply)] +
+         line_residual(position, inputs.patterns, tables) +
+         gain_residual(gains.features, ply, tables);
+}
+
+[[nodiscard]] inline FixedEvaluation fixed_evaluation(std::int64_t value) noexcept {
+  assert(value >= std::numeric_limits<FixedEvaluation>::min());
+  assert(value <= std::numeric_limits<FixedEvaluation>::max());
+  return static_cast<FixedEvaluation>(value);
+}
+
+[[nodiscard, gnu::noinline]] FixedEvaluation evaluate_with_layer(
+    const Position& position, Bitboard legal_moves, int empty_count, const EvaluationInputs& inputs,
+    const PatternGainTables& tables) noexcept {
+  const GainEvaluation gains = evaluate_gains(position, legal_moves, empty_count, inputs.gains);
+  const Player player = position.side_to_move();
+  return fixed_evaluation(
+      additive_value(position, inputs, tables, gains) +
+      gain_layer_residual(tables.layer, position.ply(), inputs.gains.gains(player),
+                          inputs.gains.gains(opponent(player)), gains.features));
 }
 
 }  // namespace
@@ -187,15 +216,11 @@ FixedEvaluation evaluate_pattern_gain_fixed(const Position& position, Bitboard l
                                             const PatternGainTables& tables) noexcept {
   assert(legal_moves == position.legal_moves());
   assert(empty_count == std::popcount(legal_moves));
+  if (tables.has_layer) {
+    return evaluate_with_layer(position, legal_moves, empty_count, inputs, tables);
+  }
   const GainEvaluation gains = evaluate_gains(position, legal_moves, empty_count, inputs.gains);
-  const int ply = position.ply();
-  const std::int64_t value = static_cast<std::int64_t>(gains.closure_value) * kPatternGainScale +
-                             tables.intercept[static_cast<std::size_t>(ply)] +
-                             line_residual(position, inputs.patterns, tables) +
-                             gain_residual(gains.features, ply, tables);
-  assert(value >= std::numeric_limits<FixedEvaluation>::min());
-  assert(value <= std::numeric_limits<FixedEvaluation>::max());
-  return static_cast<FixedEvaluation>(value);
+  return fixed_evaluation(additive_value(position, inputs, tables, gains));
 }
 
 Score round_pattern_gain_evaluation(FixedEvaluation value) noexcept {

@@ -3,12 +3,16 @@
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "poe2/minimax/evaluation.hpp"
+#include "poe2/minimax/net.hpp"
 #include "poe2/symmetry.hpp"
 
 namespace {
@@ -172,6 +176,14 @@ void require_closure_matches_oracles(const poe2::Position& position) {
     REQUIRE(position.play(poe2::transform_square(symmetry, square)));
   }
   return position;
+}
+
+// One net of each design: the built-in net, and the reference net with a layer.
+[[nodiscard]] std::vector<std::shared_ptr<const poe2::minimax::Net>> nets_of_each_design() {
+  return {poe2::minimax::default_net(),
+          poe2::minimax::load_net_file(
+              std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "nets" /
+              std::string{poe2::minimax::kPatternGainLayerDesign} / "reference.poe2net")};
 }
 
 }  // namespace
@@ -389,10 +401,14 @@ TEST_CASE("pattern/gain evaluator retains exact two-ply closure with at most two
   std::array<int, poe2::kCellCount> row_major{};
   std::iota(row_major.begin(), row_major.end(), 0);
 
-  for (const int empty_count : {0, 1, 2}) {
-    const poe2::Position position = position_from_prefix(row_major, poe2::kCellCount - empty_count);
-    REQUIRE(poe2::minimax::evaluate_pattern_gain_fixed(position) ==
-            poe2::minimax::evaluate_two_ply_closure(position) * poe2::minimax::kPatternGainScale);
+  for (const std::shared_ptr<const poe2::minimax::Net>& net : nets_of_each_design()) {
+    for (const int empty_count : {0, 1, 2}) {
+      const poe2::Position position =
+          position_from_prefix(row_major, poe2::kCellCount - empty_count);
+      CAPTURE(net->design(), empty_count);
+      REQUIRE(poe2::minimax::evaluate_pattern_gain_fixed(position, net->pattern_gain()) ==
+              poe2::minimax::evaluate_two_ply_closure(position) * poe2::minimax::kPatternGainScale);
+    }
   }
 }
 
@@ -408,6 +424,27 @@ TEST_CASE("pattern/gain evaluator is invariant under every board symmetry",
   for (const poe2::Symmetry symmetry : poe2::kAllSymmetries) {
     REQUIRE(poe2::minimax::evaluate_pattern_gain_fixed(position_from_history(history, symmetry)) ==
             expected);
+  }
+}
+
+TEST_CASE("every net design evaluates turned and mirrored boards alike at every stage",
+          "[minimax][evaluation][pattern-gain][symmetry]") {
+  for (const std::shared_ptr<const poe2::minimax::Net>& net : nets_of_each_design()) {
+    std::mt19937 generator{11};  // NOLINT(bugprone-random-generator-seed)
+    for (int game = 0; game < 20; ++game) {
+      std::array<int, poe2::kCellCount> order{};
+      std::iota(order.begin(), order.end(), 0);
+      std::shuffle(order.begin(), order.end(), generator);
+      for (int ply = 0; ply <= poe2::kCellCount; ++ply) {
+        const poe2::minimax::FixedEvaluation expected = poe2::minimax::evaluate_pattern_gain_fixed(
+            position_from_prefix(order, ply), net->pattern_gain());
+        for (const poe2::Symmetry symmetry : poe2::kAllSymmetries) {
+          CAPTURE(net->design(), game, ply);
+          REQUIRE(poe2::minimax::evaluate_pattern_gain_fixed(
+                      position_from_prefix(order, ply, symmetry), net->pattern_gain()) == expected);
+        }
+      }
+    }
   }
 }
 

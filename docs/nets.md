@@ -68,16 +68,54 @@ Teachers, gates, and comparisons load those files; nothing is rebuilt per model.
 ## Designs
 
 A net states its design, the evaluator it was made for. An engine lists the designs it can
-run (`designs` above) and refuses any other. Today there is one:
+run (`designs` above) and refuses any other. Both designs are run by the `pattern-gain`
+evaluator, so `--evaluator pattern-gain --net <file>` works with either:
 
 | Design | Evaluator |
 |---|---|
 | `pattern-gain-v1` | Two-ply closure plus learned line-pattern and gain-summary residuals: per-ply intercepts, three phase knots over 1,716 reversal-orbit line patterns, and five phase knots over 19 gain features, in scale-32 fixed point. |
+| `pattern-gain-v2` | `pattern-gain-v1` plus the residual of one layer of 16 units, which read the 19 gain features and 12 ranking features of the squares' gains through weights with five phase knots. Engines from the version after 0.5.0. |
 
 Every engine keeps loading every design ever shipped. `tests/fixtures/nets/<design>/` holds a
-reference net and 1,000 positions across all plies with the evaluations the design's first
-engine computed; the test suite requires every supported design to have such a fixture and
-to reproduce every value exactly.
+reference net and 1,000 positions with their evaluations: for `pattern-gain-v1` as the
+design's first engine computed them, for `pattern-gain-v2` as the training tools' integer
+arithmetic computes them. The test suite requires every supported design to have such a
+fixture and to reproduce every value exactly.
+
+A net with a layer costs search speed: on one build, `pattern-gain-v2` searched about 0.90 of
+the positions a second that `pattern-gain-v1` did. A net without a layer searches as it did
+before the layer existed: the same results at a fixed node count, at the same speed.
+
+### The layer of `pattern-gain-v2`
+
+Every value below is an integer, and every engine computes the same ones: with 512-bit vector
+instructions where the build's processor has them, and with ordinary code elsewhere, as in
+the browser package.
+
+The layer's 31 inputs are taken as the side to move sees them: the 19 gain features, then 12
+ranking features. To rank, each empty square has a swing, the sum of both sides' gains
+there; squares are ordered by swing and then by the mover's gain, largest first, and an
+occupied square counts as nothing. Squares that tie are alike in both gains, so the features
+do not depend on how the board is turned. The ranking features are:
+
+- the six largest swings;
+- for the first 4, 6, and 8 ranks: the gains taken in turn (the mover takes ranks 1, 3, 5, 7
+  and adds its gain there; the opponent takes the others, which subtracts the opponent's
+  gain), and the swings with alternating sign, plus on the mover's ranks. The six values are
+  stored depth by depth, gains before swings.
+
+At a ply, each bias and each weight is interpolated between the values at the two gain knots
+around it, `((right - ply) × lower + (ply - left) × upper) / (right - left)`, rounded to the
+nearest integer with halves away from zero. A unit's sum is its bias plus each weight times
+its input; sums below zero count as zero. The layer's residual, in the evaluation's scale-32
+unit, is the units' sums times their output weights, added up, divided by 2^17, and rounded
+the same way. A bias or weight counts 2^-10 and an output weight 2^-12, which is where 2^17
+comes from. The residual is added to the evaluation beside the line and gain residuals.
+
+A net is refused unless these stay exact for every possible position: each bias must lie
+within ±2^30, which with the inputs' bounds (a gain is at most 255, a count at most 49, a
+swing at most 510) keeps every unit's sum inside 32 bits, and the largest total any inputs
+could produce must be at most 2^46, a residual of 2^29.
 
 ## File format
 
@@ -103,6 +141,10 @@ weights (95 × i16, knot-major: `knot × 19 + feature`). The knots are part of t
 must be 0, 28, 49 and 0, 12, 24, 36, 49, so the engine interpolates between phases with
 constant divisors; a net with other knots needs a new design. Intercepts must lie within
 ±2^24, which keeps every evaluation inside the search's 32-bit window.
+
+`pattern-gain-v2` has the same five tables and then three for its layer: biases (80 × i32,
+knot-major: `knot × 16 + unit`), weights (2,480 × i16: `(knot × 16 + unit) × 31 + input`),
+and output weights (16 × i16). Its fractional bits field is still 5.
 
 The metadata block is UTF-8 text of `key=value` lines, each ending in a newline, with keys
 (`[a-z][a-z0-9_]*`) in strictly ascending order, so that one set of values has exactly one

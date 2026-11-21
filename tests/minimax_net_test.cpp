@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,6 +42,10 @@ namespace {
   return net_fixtures() / std::string{poe2::minimax::kPatternGainDesign} / "reference.poe2net";
 }
 
+[[nodiscard]] fs::path layer_net_path() {
+  return net_fixtures() / std::string{poe2::minimax::kPatternGainLayerDesign} / "reference.poe2net";
+}
+
 [[nodiscard]] fs::path default_net_path() {
   return fs::path{POE2_SOURCE_DIR} / "engines" / "minimax" / "nets" / "default.poe2net";
 }
@@ -61,6 +66,15 @@ namespace {
 
 [[nodiscard]] poe2::minimax::PatternGainParameters reference_parameters() {
   return poe2::minimax::load_net_file(reference_net_path())->parameters();
+}
+
+[[nodiscard]] poe2::minimax::GainLayerParameters reference_layer() {
+  const std::optional<poe2::minimax::GainLayerParameters> layer =
+      poe2::minimax::load_net_file(layer_net_path())->parameters().layer;
+  if (!layer.has_value()) {
+    throw std::runtime_error{"the pattern-gain-v2 reference net has no layer"};
+  }
+  return *layer;
 }
 
 void require_rejected(const std::vector<std::uint8_t>& bytes, std::string_view reason) {
@@ -147,6 +161,72 @@ TEST_CASE("net files carry their name, identity, and canonical bytes", "[minimax
   REQUIRE(unnamed->id() == unnamed->sha256().substr(0, 12));
 }
 
+TEST_CASE("a net with a layer is design pattern-gain-v2", "[minimax][net][format][layer]") {
+  const std::vector<std::uint8_t> bytes = read_bytes(layer_net_path());
+  const std::shared_ptr<const poe2::minimax::Net> net = poe2::minimax::parse_net(bytes);
+  REQUIRE(net->design() == poe2::minimax::kPatternGainLayerDesign);
+  REQUIRE(net->name() == "reference/pattern-gain-v2");
+  REQUIRE(net->parameters().layer.has_value());
+  REQUIRE(net->pattern_gain().has_layer);
+  REQUIRE(poe2::minimax::serialize_net(net->design(), net->metadata(), net->parameters()) == bytes);
+
+  const std::shared_ptr<const poe2::minimax::Net> additive =
+      poe2::minimax::load_net_file(reference_net_path());
+  REQUIRE_FALSE(additive->parameters().layer.has_value());
+  REQUIRE_FALSE(additive->pattern_gain().has_layer);
+
+  // The additive tables of both designs are read alike.
+  poe2::minimax::PatternGainParameters without_layer = net->parameters();
+  without_layer.layer.reset();
+  const std::shared_ptr<const poe2::minimax::Net> stripped =
+      poe2::minimax::parse_net(poe2::minimax::serialize_net(poe2::minimax::kPatternGainDesign,
+                                                            {{"name", "x"}}, without_layer));
+  REQUIRE(stripped->pattern_gain().intercept == net->pattern_gain().intercept);
+  REQUIRE(stripped->pattern_gain().line_weights == net->pattern_gain().line_weights);
+  REQUIRE(stripped->pattern_gain().gain_weights == net->pattern_gain().gain_weights);
+}
+
+TEST_CASE("layers the engine cannot evaluate exactly are refused",
+          "[minimax][net][format][layer]") {
+  const poe2::minimax::PatternGainParameters valid =
+      poe2::minimax::load_net_file(layer_net_path())->parameters();
+  const auto rejected = [&](std::string_view design,
+                            const poe2::minimax::PatternGainParameters& parameters,
+                            std::string_view reason) {
+    require_rejected(poe2::minimax::serialize_net(design, {{"name", "x"}}, parameters), reason);
+  };
+
+  rejected(poe2::minimax::kPatternGainDesign, valid,
+           "net table sizes do not match design pattern-gain-v1");
+  rejected(poe2::minimax::kPatternGainLayerDesign, reference_parameters(),
+           "net table sizes do not match design pattern-gain-v2");
+
+  const auto with_layer = [&](const poe2::minimax::GainLayerParameters& layer) {
+    poe2::minimax::PatternGainParameters parameters = valid;
+    parameters.layer = layer;
+    return parameters;
+  };
+
+  poe2::minimax::GainLayerParameters bias = reference_layer();
+  bias.bias[5] = (1 << 30) + 1;
+  rejected(poe2::minimax::kPatternGainLayerDesign, with_layer(bias),
+           "net layer biases must lie within");
+  bias.bias[5] = -(1 << 30);
+  REQUIRE_NOTHROW(poe2::minimax::parse_net(poe2::minimax::serialize_net(
+      poe2::minimax::kPatternGainLayerDesign, {{"name", "x"}}, with_layer(bias))));
+
+  poe2::minimax::GainLayerParameters reach = reference_layer();
+  reach.weights.fill(32767);
+  reach.output.fill(32767);
+  rejected(poe2::minimax::kPatternGainLayerDesign, with_layer(reach),
+           "net layer weights allow a residual beyond 2^29");
+
+  poe2::minimax::PatternGainParameters knots = valid;
+  knots.gain_knots = {0, 10, 24, 36, 49};
+  rejected(poe2::minimax::kPatternGainLayerDesign, knots,
+           "net gain knots must be 0, 12, 24, 36, 49 in design pattern-gain-v2");
+}
+
 TEST_CASE("damaged, foreign, and unsupported net files are refused with a reason",
           "[minimax][net][format]") {
   const std::vector<std::uint8_t> valid = valid_net_bytes();
@@ -182,7 +262,7 @@ TEST_CASE("damaged, foreign, and unsupported net files are refused with a reason
   require_rejected(poe2::minimax::serialize_net("pattern-gain-v9", {{"name", "future/net"}},
                                                 reference_parameters()),
                    "net design \"pattern-gain-v9\" is not supported by this engine (supported: "
-                   "pattern-gain-v1)");
+                   "pattern-gain-v1, pattern-gain-v2)");
 
   require_rejected(valid_net_bytes({{"teacher", "x"}}), "has no name");
   require_rejected(valid_net_bytes({{"name", "x"}, {"corpus", "y"}}), "ascending order");
@@ -243,7 +323,7 @@ TEST_CASE("the engine reports its version, designs, and net", "[minimax][net][id
   const std::vector<std::string> identity = poe2::minimax::engine_identity(*file);
   REQUIRE(identity.size() == 4);
   REQUIRE(identity[0] == "version " + std::string{POE2_PROJECT_VERSION});
-  REQUIRE(identity[1] == "designs pattern-gain-v1");
+  REQUIRE(identity[1] == "designs pattern-gain-v1 pattern-gain-v2");
   REQUIRE(identity[2] == "net run1/g000 633309adb322 " + std::string{file->sha256()});
   REQUIRE(identity[3] == "node-search " + std::to_string(poe2::minimax::kNodeSearchVersion));
 

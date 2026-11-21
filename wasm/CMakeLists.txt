@@ -101,5 +101,6 @@ if(BUILD_TESTING)
       ${POE2_WASM_PACKAGE_DIR}/poe2-engine.wasm
       ${PROJECT_VERSION}
       ${PROJECT_SOURCE_DIR}/engines/minimax/nets/default.poe2net
+      ${PROJECT_SOURCE_DIR}/tests/fixtures/nets/pattern-gain-v2/reference.poe2net
   )
 endif()

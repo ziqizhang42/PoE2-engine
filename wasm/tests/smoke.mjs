@@ -3,12 +3,14 @@ import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
-const [loaderPath, packagePath, wasmPath, expectedVersion, defaultNetPath] = process.argv.slice(2);
+const [loaderPath, packagePath, wasmPath, expectedVersion, defaultNetPath, layerNetPath] =
+  process.argv.slice(2);
 assert(loaderPath, "loader path is required");
 assert(packagePath, "package path is required");
 assert(wasmPath, "WASM path is required");
 assert(expectedVersion, "expected version is required");
 assert(defaultNetPath, "default net path is required");
+assert(layerNetPath, "path of a net with a layer is required");
 
 const packageMetadata = JSON.parse(await readFile(packagePath, "utf8"));
 assert.equal(packageMetadata.name, "@poe2/engine-wasm");
@@ -159,7 +161,7 @@ const resealed = (bytes) => {
   return copy;
 };
 
-assert.deepEqual(engine.info.designs, ["pattern-gain-v1"]);
+assert.deepEqual(engine.info.designs, ["pattern-gain-v1", "pattern-gain-v2"]);
 assert.equal(engine.info.engineVersion, engineVersion);
 assert.equal(engine.info.apiVersion, 1);
 assert.equal(engine.info.net.sha256, sha256(defaultNet));
@@ -191,6 +193,36 @@ const changedOpening = analyzeBoth(changedEngine)[1];
 assert.equal(changedOpening.ok, true);
 assert.notEqual(changedOpening.evaluationHalfPoints, builtInResults[1].evaluationHalfPoints);
 
+// A net with a layer searches here exactly as in the native engine, which gave these values
+// (poe2_minimax --net <the reference net>, go depth 4).
+const layerEngine = await createEngine({
+  wasmUrl: wasmPath,
+  net: new Uint8Array(await readFile(layerNetPath)),
+});
+assert.equal(layerEngine.info.net.design, "pattern-gain-v2");
+assert.equal(layerEngine.info.net.name, "reference/pattern-gain-v2");
+const layerResult = layerEngine.analyze({
+  moves: "b6 c2 a3 b5 g4 a6 d4 d3 c4 e4 f5 c5 d5 e6 e5 c3 d2 f4 b3 d6".split(" "),
+  searchTimeMs: 60000,
+  maxDepth: 4,
+});
+assert.deepEqual(
+  {
+    bestMove: layerResult.bestMove,
+    evaluationHalfPoints: layerResult.evaluationHalfPoints,
+    completedDepth: layerResult.completedDepth,
+    nodes: layerResult.nodes,
+    principalVariation: layerResult.principalVariation,
+  },
+  {
+    bestMove: "f3",
+    evaluationHalfPoints: 1,
+    completedDepth: 4,
+    nodes: 4293,
+    principalVariation: ["f3", "e3", "f6", "b4"],
+  },
+);
+
 const unsupportedDesign = Uint8Array.from(defaultNet);
 unsupportedDesign.set(new TextEncoder().encode("pattern-gain-v9"), 16);
 const damaged = Uint8Array.from(defaultNet);
@@ -206,7 +238,8 @@ for (const [net, reason] of [
   [damaged, "net file is damaged: its integrity check does not match its contents"],
   [
     resealed(unsupportedDesign),
-    'net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1)',
+    'net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, ' +
+      "pattern-gain-v2)",
   ],
 ]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, net }), (error) => {

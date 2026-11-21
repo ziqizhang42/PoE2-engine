@@ -10,5 +10,9 @@
 !engines/**
 !game/
 !game/**
+!tests/
+!tests/fixtures/
+!tests/fixtures/nets/
+!tests/fixtures/nets/**
 !wasm/
 !wasm/**

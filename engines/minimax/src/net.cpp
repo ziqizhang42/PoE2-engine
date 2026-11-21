@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -29,19 +30,38 @@ constexpr std::size_t kTrailerBytes = 32;
 constexpr std::size_t kFixedHeaderBytes = 56;
 constexpr std::size_t kMaximumTables = 16;
 constexpr std::size_t kMaximumMetadataBytes = 16384;
-constexpr std::array<std::string_view, 1> kSupportedDesigns{{kPatternGainDesign}};
+constexpr std::array<std::string_view, 2> kSupportedDesigns{
+    {kPatternGainDesign, kPatternGainLayerDesign}};
 
 // pattern-gain-v1 tables, in file order: line knots (u8), gain knots (u8), intercepts (i32),
-// line weights (i16), gain weights (i16).
+// line weights (i16), gain weights (i16). pattern-gain-v2 adds the layer's biases (i32),
+// weights (i16), and output weights (i16).
 constexpr std::size_t kLineWeightCount = kPatternGainLineKnotCount * kPatternGainOrbitCount;
 constexpr std::size_t kGainWeightCount = kPatternGainKnotCount * kPatternGainFeatureCount;
-constexpr std::array<std::uint32_t, 5> kPatternGainTableSizes{{
+constexpr std::size_t kPatternGainTableCount = 5;
+constexpr std::array<std::uint32_t, 8> kTableSizes{{
     kPatternGainLineKnotCount,
     kPatternGainKnotCount,
     kPatternGainPlyCount,
     kLineWeightCount,
     kGainWeightCount,
+    kPatternGainKnotCount* kGainLayerUnitCount,
+    kPatternGainKnotCount * kGainLayerUnitCount * kGainLayerInputCount,
+    kGainLayerUnitCount,
 }};
+
+[[nodiscard]] std::span<const std::uint32_t> table_sizes(bool with_layer) noexcept {
+  return std::span{kTableSizes}.first(with_layer ? kTableSizes.size() : kPatternGainTableCount);
+}
+
+// With weights of any 16-bit value and a bias within its limit, a unit's sum fits 32 bits.
+static_assert([] {
+  std::int64_t reach = kMaximumGainLayerBias;
+  for (const std::int32_t bound : kGainLayerInputBounds) {
+    reach += std::int64_t{32768} * bound;
+  }
+  return reach <= std::numeric_limits<std::int32_t>::max();
+}());
 
 // Bounds every evaluation well inside the search's int32 window: the line and gain residuals of
 // int16 weights stay below 2^29 in magnitude, so intercepts get the remaining headroom.
@@ -157,7 +177,7 @@ using Failure = std::unexpected<std::string>;
 template <std::size_t Size>
 [[nodiscard]] std::string knots_error(const std::array<std::uint8_t, Size>& knots,
                                       const std::array<std::uint8_t, Size>& expected,
-                                      std::string_view label) {
+                                      std::string_view label, std::string_view design) {
   if (knots == expected) {
     return {};
   }
@@ -167,7 +187,7 @@ template <std::size_t Size>
     text += std::to_string(knot);
   }
   return "net " + std::string{label} + " knots must be " + text + " in design " +
-         std::string{kPatternGainDesign};
+         std::string{design};
 }
 
 [[nodiscard]] bool valid_key(std::string_view key) noexcept {
@@ -232,7 +252,7 @@ template <std::size_t Size>
   return text;
 }
 
-[[nodiscard]] PatternGainParameters read_pattern_gain(Reader& reader) noexcept {
+[[nodiscard]] PatternGainParameters read_pattern_gain(Reader& reader, bool with_layer) noexcept {
   PatternGainParameters parameters;
   for (std::uint8_t& knot : parameters.line_knots) {
     knot = reader.u8();
@@ -249,6 +269,18 @@ template <std::size_t Size>
   for (std::int16_t& value : parameters.gain_weights) {
     value = reader.i16();
   }
+  if (with_layer) {
+    GainLayerParameters& layer = parameters.layer.emplace();
+    for (std::int32_t& value : layer.bias) {
+      value = reader.i32();
+    }
+    for (std::int16_t& value : layer.weights) {
+      value = reader.i16();
+    }
+    for (std::int16_t& value : layer.output) {
+      value = reader.i16();
+    }
+  }
   return parameters;
 }
 
@@ -261,6 +293,40 @@ template <std::size_t Size>
   const std::int32_t lower = weights[knots.lower * weights_per_knot + weight];
   const std::int32_t upper = weights[(knots.lower + 1) * weights_per_knot + weight];
   return (knots.right - ply) * lower + (ply - knots.left) * upper;
+}
+
+// One value between the knots around a ply, rounded.
+[[nodiscard]] std::int32_t interpolated(std::int32_t lower, std::int32_t upper,
+                                        pattern_gain::KnotPair knots, int ply) noexcept {
+  return static_cast<std::int32_t>(pattern_gain::rounded_divide(
+      std::int64_t{knots.right - ply} * lower + std::int64_t{ply - knots.left} * upper,
+      knots.right - knots.left));
+}
+
+void fill_layer(const GainLayerParameters& parameters, GainLayerTables& tables) noexcept {
+  for (std::size_t ply = 0; ply < kPatternGainPlyCount; ++ply) {
+    const int ply_number = static_cast<int>(ply);
+    const pattern_gain::KnotPair knots =
+        pattern_gain::bracketing_knots(kPatternGainKnots, ply_number);
+    for (std::size_t unit = 0; unit < kGainLayerUnitCount; ++unit) {
+      const std::size_t lower = knots.lower * kGainLayerUnitCount + unit;
+      const std::size_t upper = lower + kGainLayerUnitCount;
+      tables.bias[ply][unit] =
+          interpolated(parameters.bias[lower], parameters.bias[upper], knots, ply_number);
+      for (std::size_t input = 0; input < kGainLayerInputCount; ++input) {
+        // The ranking features start a pair of their own after the gain summaries.
+        const std::size_t place =
+            input < kPatternGainFeatureCount
+                ? input
+                : 2 * GainLayerTables::kGainPairCount + (input - kPatternGainFeatureCount);
+        tables.weights[ply][place / 2][2 * unit + place % 2] =
+            static_cast<std::int16_t>(interpolated(
+                parameters.weights[lower * kGainLayerInputCount + input],
+                parameters.weights[upper * kGainLayerInputCount + input], knots, ply_number));
+      }
+    }
+  }
+  std::copy(parameters.output.begin(), parameters.output.end(), tables.output.begin());
 }
 
 // Fills in place: the tables are too large for the browser build's stack.
@@ -282,6 +348,10 @@ void fill_tables(const PatternGainParameters& parameters, PatternGainTables& tab
     }
   }
   tables.intercept = parameters.intercept;
+  tables.has_layer = parameters.layer.has_value();
+  if (tables.has_layer) {
+    fill_layer(*parameters.layer, tables.layer);
+  }
 }
 
 [[nodiscard]] std::string metadata_lookup(const NetMetadata& metadata, std::string_view key) {
@@ -297,11 +367,50 @@ void fill_tables(const PatternGainParameters& parameters, PatternGainTables& tab
 }
 
 // Returns why these contents cannot make a net of the design, or an empty string.
+[[nodiscard]] std::string layer_error(const GainLayerParameters& layer) {
+  std::int64_t reach = 0;
+  for (std::size_t unit = 0; unit < kGainLayerUnitCount; ++unit) {
+    // The unit's largest sum at any ply: an interpolated value lies between its knots' values.
+    std::int64_t largest_bias = 0;
+    std::array<std::int64_t, kGainLayerInputCount> largest_weight{};
+    for (std::size_t knot = 0; knot < kPatternGainKnotCount; ++knot) {
+      const std::size_t row = knot * kGainLayerUnitCount + unit;
+      const std::int64_t bias = layer.bias[row];
+      if (bias < -kMaximumGainLayerBias || bias > kMaximumGainLayerBias) {
+        return "net layer biases must lie within +/-2^30";
+      }
+      largest_bias = std::max(largest_bias, bias < 0 ? -bias : bias);
+      for (std::size_t input = 0; input < kGainLayerInputCount; ++input) {
+        const std::int64_t weight = layer.weights[row * kGainLayerInputCount + input];
+        largest_weight[input] = std::max(largest_weight[input], weight < 0 ? -weight : weight);
+      }
+    }
+    std::int64_t unit_reach = largest_bias;
+    for (std::size_t input = 0; input < kGainLayerInputCount; ++input) {
+      unit_reach += largest_weight[input] * kGainLayerInputBounds[input];
+    }
+    const std::int64_t output = layer.output[unit];
+    reach += unit_reach * (output < 0 ? -output : output);
+  }
+  if (reach > kMaximumGainLayerReach) {
+    return "net layer weights allow a residual beyond 2^29";
+  }
+  return {};
+}
+
 [[nodiscard]] std::string contents_error(const NetMetadata& metadata,
                                          const PatternGainParameters& parameters) {
-  for (std::string error : {knots_error(parameters.line_knots, kPatternGainLineKnots, "line"),
-                            knots_error(parameters.gain_knots, kPatternGainKnots, "gain")}) {
+  const std::string_view design =
+      parameters.layer.has_value() ? kPatternGainLayerDesign : kPatternGainDesign;
+  for (std::string error :
+       {knots_error(parameters.line_knots, kPatternGainLineKnots, "line", design),
+        knots_error(parameters.gain_knots, kPatternGainKnots, "gain", design)}) {
     if (!error.empty()) {
+      return error;
+    }
+  }
+  if (parameters.layer.has_value()) {
+    if (std::string error = layer_error(*parameters.layer); !error.empty()) {
       return error;
     }
   }
@@ -389,8 +498,8 @@ std::expected<std::shared_ptr<const Net>, std::string> try_parse_net(
       header_bytes != kFixedHeaderBytes + (std::size_t{4} * table_count) + 4) {
     return Failure{"net file header is malformed"};
   }
-  std::vector<std::uint32_t> table_sizes(table_count);
-  for (std::uint32_t& size : table_sizes) {
+  std::vector<std::uint32_t> file_table_sizes(table_count);
+  for (std::uint32_t& size : file_table_sizes) {
     size = reader.u32();
   }
   const std::uint32_t metadata_bytes = reader.u32();
@@ -399,7 +508,8 @@ std::expected<std::shared_ptr<const Net>, std::string> try_parse_net(
                    std::to_string(kPatternGainFractionalBits) + " fractional bits; the file has " +
                    std::to_string(fractional_bits)};
   }
-  if (!std::ranges::equal(table_sizes, kPatternGainTableSizes)) {
+  const bool with_layer = *design == kPatternGainLayerDesign;
+  if (!std::ranges::equal(file_table_sizes, table_sizes(with_layer))) {
     return Failure{"net table sizes do not match design " + *design};
   }
   if (metadata_bytes > kMaximumMetadataBytes) {
@@ -409,7 +519,7 @@ std::expected<std::shared_ptr<const Net>, std::string> try_parse_net(
 
   Reader body_reader{body};
   static_cast<void>(body_reader.take(header_bytes));
-  const PatternGainParameters parameters = read_pattern_gain(body_reader);
+  const PatternGainParameters parameters = read_pattern_gain(body_reader, with_layer);
   const std::span<const std::uint8_t> metadata_text = body_reader.take(metadata_bytes);
   if (body_reader.truncated()) {
     return Failure{"net file is truncated"};
@@ -445,13 +555,14 @@ std::vector<std::uint8_t> serialize_net(std::string_view design, const NetMetada
   Writer writer;
   writer.bytes(kMagic);
   writer.u32(kContainerVersion);
-  writer.u32(static_cast<std::uint32_t>(kFixedHeaderBytes + 4 * kPatternGainTableSizes.size() + 4));
+  const std::span<const std::uint32_t> sizes = table_sizes(parameters.layer.has_value());
+  writer.u32(static_cast<std::uint32_t>(kFixedHeaderBytes + 4 * sizes.size() + 4));
   std::array<std::uint8_t, kDesignBytes> design_field{};
   std::copy(design.begin(), design.end(), design_field.begin());
   writer.bytes(design_field);
   writer.u32(static_cast<std::uint32_t>(kPatternGainFractionalBits));
-  writer.u32(static_cast<std::uint32_t>(kPatternGainTableSizes.size()));
-  for (const std::uint32_t size : kPatternGainTableSizes) {
+  writer.u32(static_cast<std::uint32_t>(sizes.size()));
+  for (const std::uint32_t size : sizes) {
     writer.u32(size);
   }
   writer.u32(static_cast<std::uint32_t>(metadata_text.size()));
@@ -469,6 +580,17 @@ std::vector<std::uint8_t> serialize_net(std::string_view design, const NetMetada
   }
   for (const std::int16_t value : parameters.gain_weights) {
     writer.i16(value);
+  }
+  if (parameters.layer.has_value()) {
+    for (const std::int32_t value : parameters.layer->bias) {
+      writer.i32(value);
+    }
+    for (const std::int16_t value : parameters.layer->weights) {
+      writer.i16(value);
+    }
+    for (const std::int16_t value : parameters.layer->output) {
+      writer.i16(value);
+    }
   }
   writer.bytes(
       std::span{reinterpret_cast<const std::uint8_t*>(metadata_text.data()), metadata_text.size()});

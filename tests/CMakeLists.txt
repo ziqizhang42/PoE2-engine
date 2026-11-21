@@ -39,6 +39,7 @@ target_link_libraries(poe2_engine_stdio_tests
 add_executable(poe2_minimax_tests
   minimax_evaluation_test.cpp
   minimax_feature_data_test.cpp
+  minimax_gain_layer_test.cpp
   minimax_labeling_test.cpp
   minimax_net_test.cpp
   minimax_options_test.cpp

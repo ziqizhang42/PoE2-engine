@@ -14,6 +14,7 @@ COPY CMakeLists.txt CMakePresets.json .emscripten-version ./
 COPY cmake ./cmake
 COPY engines ./engines
 COPY game ./game
+COPY tests/fixtures/nets ./tests/fixtures/nets
 COPY wasm ./wasm
 
 RUN cmake --preset wasm-release \

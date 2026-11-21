@@ -4,7 +4,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -15,6 +17,7 @@
 #include <vector>
 
 #include "poe2/minimax/evaluation.hpp"
+#include "poe2/minimax/net.hpp"
 #include "poe2/minimax/search.hpp"
 #include "poe2/move.hpp"
 #include "poe2/symmetry.hpp"
@@ -1484,11 +1487,11 @@ TEST_CASE("pattern/gain search keeps residual fractions", "[minimax][pattern-gai
 
 namespace {
 
-[[nodiscard]] poe2::minimax::FixedEvaluation pattern_gain_minimax(poe2::Position& position,
-                                                                  int depth) {
+[[nodiscard]] poe2::minimax::FixedEvaluation pattern_gain_minimax(
+    poe2::Position& position, int depth, const poe2::minimax::PatternGainTables& tables) {
   poe2::Bitboard moves = position.legal_moves();
   if (depth == 0 || moves == 0) {
-    return poe2::minimax::evaluate_pattern_gain_fixed(position);
+    return poe2::minimax::evaluate_pattern_gain_fixed(position, tables);
   }
 
   poe2::minimax::FixedEvaluation best = std::numeric_limits<poe2::minimax::FixedEvaluation>::min();
@@ -1497,16 +1500,13 @@ namespace {
     moves &= moves - poe2::Bitboard{1};
     poe2::MoveUndo undo;
     position.make_move_unchecked(move_index, undo);
-    best = std::max(best, -pattern_gain_minimax(position, depth - 1));
+    best = std::max(best, -pattern_gain_minimax(position, depth - 1, tables));
     position.unmake_move(undo);
   }
   return best;
 }
 
-}  // namespace
-
-TEST_CASE("pattern/gain search equals minimax over evaluations made from scratch",
-          "[minimax][pattern-gain][incremental]") {
+void require_search_equals_scratch_minimax(const std::shared_ptr<const poe2::minimax::Net>& net) {
   for (const std::uint32_t seed : {1U, 2U, 3U}) {
     std::vector<int> move_order(poe2::kCellCount);
     std::iota(move_order.begin(), move_order.end(), 0);
@@ -1520,22 +1520,37 @@ TEST_CASE("pattern/gain search equals minimax over evaluations made from scratch
       }
       const int depth = 3;
       poe2::Position scratch = position;
-      const poe2::Score expected =
-          poe2::minimax::round_pattern_gain_evaluation(pattern_gain_minimax(scratch, depth));
+      const poe2::Score expected = poe2::minimax::round_pattern_gain_evaluation(
+          pattern_gain_minimax(scratch, depth, net->pattern_gain()));
 
       for (const bool production : {false, true}) {
         poe2::minimax::Search search{poe2::minimax::SearchOptions{
             .hash_bytes = production ? poe2::minimax::kMebibyte : 0,
             .use_symmetry = production,
             .evaluator = poe2::minimax::Evaluator::kPatternGain,
+            .net = net,
         }};
         const poe2::engine::EngineResult result =
             search.run(position, poe2::engine::EngineLimits{.depth = depth}, {});
 
-        CAPTURE(seed, ply_count, production);
+        CAPTURE(net->design(), seed, ply_count, production);
         REQUIRE(result.depth == depth);
         REQUIRE(result.score == expected);
       }
     }
+  }
+}
+
+}  // namespace
+
+TEST_CASE("pattern/gain search equals minimax over evaluations made from scratch",
+          "[minimax][pattern-gain][incremental]") {
+  const std::vector<std::shared_ptr<const poe2::minimax::Net>> nets{
+      poe2::minimax::default_net(),
+      poe2::minimax::load_net_file(std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" /
+                                   "nets" / std::string{poe2::minimax::kPatternGainLayerDesign} /
+                                   "reference.poe2net")};
+  for (const std::shared_ptr<const poe2::minimax::Net>& net : nets) {
+    require_search_equals_scratch_minimax(net);
   }
 }

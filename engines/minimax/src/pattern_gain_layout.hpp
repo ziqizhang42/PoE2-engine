@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -146,6 +147,16 @@ template <std::size_t KnotCount>
     ++upper;
   }
   return KnotPair{.lower = upper - 1, .left = knots[upper - 1], .right = knots[upper]};
+}
+
+// Rounds to the nearest integer, ties away from zero.
+[[nodiscard]] constexpr std::int64_t rounded_divide(std::int64_t numerator,
+                                                    std::int64_t denominator) noexcept {
+  assert(denominator > 0);
+  const bool negative = numerator < 0;
+  const std::int64_t magnitude = negative ? -numerator : numerator;
+  const std::int64_t rounded = (magnitude + denominator / 2) / denominator;
+  return negative ? -rounded : rounded;
 }
 
 inline constexpr auto kScoringLines = make_scoring_lines();
