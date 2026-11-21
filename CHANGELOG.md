@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+The built-in net is unchanged: `run1/g002` (`232a3cc37caf`), and it plays as in 0.5.0. The engine can run a second net design, `pattern-gain-v2`. No net of that design has been gated.
+
+### Engine
+
+- A second net design, `pattern-gain-v2`: `pattern-gain-v1` plus one layer of 16 units that read the 19 gain features and 12 ranking features of the squares' gains ([docs/nets.md](docs/nets.md#the-layer-of-pattern-gain-v2)). The engine, the inference and data tools, and the browser package load a net of either design, and `--version` lists both.
+- The layer is exact integer arithmetic, so every build gives a net the same evaluations: with 512-bit vector instructions where the build's processor has them, and with ordinary code elsewhere, as in the browser package.
+- A net with the layer searches about 0.90 of the positions a second that `run1/g002` does. A `pattern-gain-v1` net searches as in 0.5.0: the same moves, scores, and node counts at a fixed node count, at the same speed.
+
+### Training
+
+- Suite `pattern-gain-v2` trains the new design. On `run1`'s g002 data it misses the label by 3.08 points on the validation positions, where the design in use misses by 3.46. Candidate validation, export, and gates take a model of either design.
+- A compact recipe can list archived nets of other runs under `[models]`, and a generation's `parent` can name one. That net teaches the generation and is its gate opponent, so a run can begin with a trained generation ([docs/training-workflow.md](docs/training-workflow.md#a-first-generation-with-an-outside-parent)).
+- Recipe `run2.toml`: generations of `pattern-gain-v2` with 640,000 positions each, twice `run1`'s. `run1/g002` teaches the first.
+
 ## 0.5.0 - 2026-11-19 · net run1/g002
 
 The built-in net is unchanged: `run1/g002` (`232a3cc37caf`). Timed play differs from 0.4.0 only at the end of the game. The other changes are to searches with a node limit, which make training data and opening books, and to the limit a runner match gets by default.

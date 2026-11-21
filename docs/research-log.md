@@ -4,6 +4,85 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-11-21: is the built `pattern-gain-v2` what the exploration measured?
+
+Yes, in accuracy and in speed. The repository's trainer (suite `pattern-gain-v2`, method
+`lookup`) on `run1`'s g002 data misses the label by 3.080 points on the validation positions,
+3.075 once rounded to the net's integers. The exploration had 3.075, and the frozen suite
+gives 3.463 on the same positions. Training took 61 seconds; the best step was 3,925 of
+4,000, and the curve is flat from about step 2,000.
+
+- The engine and the training tools agree exactly. The release build evaluated 300,000 of
+  that data's positions and 28,672 turned and mirrored copies with the values the training
+  tools' integer arithmetic gives. The portable code gives the vector code's values on the
+  reference net's 1,000 positions and on random inputs at the limits a net may hold.
+- A net with the layer searches 0.89 of 0.5.0's positions a second from `development-v2`
+  openings and 0.90 from positions at ply 20, at 500,000 nodes a move on one core. The
+  exploration's code had 0.88.
+- `run1/g002` searches on the new build as on 0.5.0. Six searches of 3,000,000 nodes from ply
+  20 printed the same output byte for byte, in 26.27 billion instructions against 26.30
+  billion. Over six alternating runs the new build took 0.4% more cycles and 0.6% less time,
+  less than runs of one build differ by. This needed the evaluation's shared parts forced
+  inline: left to the compiler, the old net lost about 1%.
+
+Conclusion: the gate of `run2/g000` against `run1/g002`, both on one build, compares the two
+nets and nothing else. What the layer has to earn back at 100 ms a move is its own tenth of
+the search speed.
+
+## 2026-11-21: which larger net design is worth building?
+
+One layer of 16 units over the gain inputs. An offline exploration from 2026-11-19 to
+2026-11-21 fitted about sixty designs to `run1`'s g002 data (223,412 training positions, labeled
+by `run1/g001`) with the trainer's loss and schedule, and compared each with today's design,
+the control. It ran outside the repository, in `build/arch-pilot/` on the training machine;
+its log, scripts and engine patches are there. Mean absolute error in points:
+
+| Design | Parameters | Validation | Sealed test |
+|---|---:|---:|---:|
+| Control, `pattern-gain-v1` | 5,293 | 3.464 | 3.435 |
+| Best stack of added tables: squares ranked by swing, 2x2 windows, five line knots | | 3.250 | 3.227 |
+| Control + a layer of 16 over the 19 gain summaries | | 3.217 | |
+| + 12 ranking features of the squares' gains (the design built) | 7,805 | 3.075 | |
+| + 7 count features of the same ranking ("mlp16") | 8,365 | 3.073 | 3.043 |
+| mlp16 + open-line counts and 2x2 window tables ("arm 2") | 10,700 | 2.962 | 2.921 |
+| A convolutional net, 2.8M parameters, mean of eight symmetric passes | 2.8M | 2.690 | |
+
+What the rest of it showed:
+
+- The gain is interaction between inputs. One learned table per input, the most an added
+  table can do with the same inputs, reaches 3.357 where the layer reaches 3.073. Two units
+  give most of the layer's gain, 32 units add under 0.02 to 16, a second layer and twice the
+  steps add nothing. One vector per line pattern and 3x3 windows overfit at this data size.
+- By plies 0-11 / 12-23 / 24-35 / 36-49 the control misses by 2.06 / 3.16 / 4.15 / 3.97,
+  arm 2 by 1.86 / 2.80 / 3.62 / 3.19, and the convolutional net by 1.68 / 2.43 / 3.14 / 3.12.
+  The layer brings the last plies level with the large net; what is left is before ply 36.
+- More data helps the larger designs more: the last doubling of the data moved the control by
+  0.06 and arm 2 by 0.10. Positions labeled by an older teacher cannot stand in for it:
+  adding g001's data, labeled by v0.2, made the control 3.905.
+- The convolutional net is no candidate for this engine. On one core it evaluates 390
+  positions a second for one pass (2.857 for a single pass) against 3.1 million for g002.
+- Against `run1/g002` on `development-v2`, 4,000 games on the same 2,000 openings each: arm 2
+  scored 55.6% (95% interval 53.7% to 57.6%) at 500,000 nodes a move. At 100 ms a move it
+  scored 51.5% (49.6% to 53.5%) with code that searched at 0.59 of g002's speed and 53.1%
+  (51.2% to 55.1%) at 0.76. mlp16 scored 50.9% (49.1% to 52.7%) at 100 ms and 0.71 of the
+  speed. So a design's evaluation gain is real in games, and search speed decides how much of
+  it timed play keeps. The control, retrained and exported by the exploration's own code,
+  scored 48.1% over 1,000 games at equal nodes (44.2% to 51.9%), so that code gave its nets
+  no advantage.
+- Search speed after an optimization pass (the layer in 16-bit integers, the ranking as a
+  sorting network), as a share of 0.5.0's positions a second at 500,000 nodes a move on one
+  core: the layer over the gain summaries alone 0.94, with the 12 ranking features 0.88,
+  mlp16 0.85, arm 2 0.78. Counts of line segments by stones and length, read by the layer,
+  bring the built design to 2.924 offline at 0.83 of the speed; they were not played.
+
+Conclusion: build the layer over the gain summaries and the 12 ranking features as design
+`pattern-gain-v2`. It keeps nearly all of mlp16's gain at the smallest cost in speed, and
+none of its inputs has to be kept move by move. That exact design was never played; its
+nearest played relative, mlp16, could not be told from g002 at 100 ms with slow code. The
+sweeps behind the table used one seed each (a difference of 0.01 is about one standard
+error). The first gate of `run2` is the test, with twice `run1`'s positions in a generation
+because the larger designs were short of data. If it wins, segment counts are the next step.
+
 ## 2026-11-19: are labels from searches that reduce late moves worse?
 
 Not on late positions, where exact results exist to check against, and more of them come out
