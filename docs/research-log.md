@@ -4,6 +4,38 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-11-21: why do turned copies of a position get different labels?
+
+Because tied moves are tried in square order, and since 0.5.0 that order can change a label.
+`run2`'s first data, 640,000 positions labeled by `run1/g002` with 5,000,000 nodes, was
+refused by the corpus check: repeated positions had to carry equal labels at equal depth.
+
+- 602,490 positions are distinct up to turning and mirroring, and 8,069 of them occur more
+  than once. In 635, two copies have different values at the same completed depth: by 1 point
+  in 504, by 2 in 97, by 3 in 29, and by 4 in 5. They are early: 457 of the 635 are before
+  ply 12, and none is after ply 30.
+- No two labels that reached the end of the game differ (42% of the records did), and the
+  same board never got two labels. Every difference is between a board and a turned or
+  mirrored copy of it.
+- The 0.5.0 build makes the same labels byte for byte (two shards, 4,000 positions), so the
+  cause is in 0.5.0's label search, not in anything since.
+- One pair, a position at ply 12 and its copy flipped along the diagonal: 7 and 6 with
+  5,000,000 nodes, both at depth 13, and 6 and 6 when searched to depth 13 with every move
+  in full (about 1.5 billion nodes each). All four searches choose the same move. After
+  that move nine replies gain 2 points and one of them gets the fourth full-depth place:
+  a different one on each board, because the flip changes their square order.
+
+A full-depth search returns the same value in any move order, so before 0.5.0 the order only
+cost time. With late moves reduced, it decides which moves are searched in full. The last
+depth of a search that reaches the end of the game is searched in full, which is why exact
+labels agree.
+
+Conclusion: the rule now requires only exact labels to agree and counts the rest. A label
+that differs between copies is no less accurate than its neighbours, only not unique: here
+the full-depth value was 6 and one copy said 7. To make every copy's label equal, the label
+tool can turn each position into one fixed orientation before searching, which costs nothing
+per search. That changes labels, so it belongs before a generation is labeled.
+
 ## 2026-11-21: is the built `pattern-gain-v2` what the exploration measured?
 
 Yes, in accuracy and in speed. The repository's trainer (suite `pattern-gain-v2`, method
