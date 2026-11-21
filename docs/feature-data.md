@@ -13,7 +13,7 @@ python3 -B tools/preflight_minimax_corpus.py \
   --json
 ```
 
-The preflight independently audits the source and every label shard, requires homogeneous search and build provenance, matches every label to its source record, and rejects family, trajectory, or canonical-position leakage across train, validation, and test. Repeated canonical positions are represented once. The representative is the deepest completed terminal-parity label; equal-depth labels must have equal values, and remaining ties use trajectory/sample/source order. The record retains the duplicate multiplicity so corpus accounting remains exact.
+The preflight independently audits the source and every label shard, requires homogeneous search and build provenance, matches every label to its source record, and rejects family, trajectory, or canonical-position leakage across train, validation, and test. Repeated canonical positions are represented once. The representative is the deepest completed terminal-parity label, and remaining ties use trajectory/sample/source order. Labels that reached the end of the game must have equal values. Other labels of equal depth may differ: a search that stops earlier reduces late moves, so its value at a depth depends on the order of moves, and tied moves are tried in square order, which is not the same for a board and its turned or mirrored copies. The preflight reports how many positions have such labels as `same_depth_label_conflicts`. The record retains the duplicate multiplicity so corpus accounting remains exact.
 
 ## Feature export
 

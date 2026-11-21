@@ -140,6 +140,13 @@ add_test(
 )
 
 add_test(
+  NAME minimax_corpus_duplicates
+  COMMAND ${Python3_EXECUTABLE} -B
+          ${PROJECT_SOURCE_DIR}/tests/minimax_corpus_test.py
+          ${PROJECT_SOURCE_DIR}
+)
+
+add_test(
   NAME minimax_label_comparison_golden
   COMMAND ${Python3_EXECUTABLE} -B
           ${PROJECT_SOURCE_DIR}/tests/minimax_label_comparison_test.py

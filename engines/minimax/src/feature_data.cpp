@@ -713,6 +713,14 @@ PositionFeatures extract_position_features(const Position& position) {
   return result;
 }
 
+bool labels_contradict(const labeling::LabelRecord& first,
+                       const labeling::LabelRecord& second) noexcept {
+  const auto is_exact = [](const labeling::LabelRecord& label) noexcept {
+    return label.completed_depth == label.terminal_depth;
+  };
+  return is_exact(first) && is_exact(second) && first.value != second.value;
+}
+
 FeatureDataset build_feature_dataset(const fs::path& position_source_directory,
                                      const fs::path& label_corpus_directory) {
   position_source::ReadSourceShard first_source =
@@ -799,9 +807,8 @@ FeatureDataset build_feature_dataset(const fs::path& position_source_directory,
           current.label.terminal_depth != label.terminal_depth) {
         throw std::runtime_error{"duplicate canonical position crosses splits or game phases"};
       }
-      if (current.label.completed_depth == label.completed_depth &&
-          current.label.value != label.value) {
-        throw std::runtime_error{"duplicate labels disagree at the same completed depth"};
+      if (labels_contradict(current.label, label)) {
+        throw std::runtime_error{"duplicate exact labels disagree"};
       }
       current.varying_label = current.varying_label || current.label.value != label.value;
       ++current.duplicate_count;

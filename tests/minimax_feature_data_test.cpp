@@ -85,6 +85,23 @@ TEST_CASE("offline feature extraction reuses exact two-ply closure and marginal 
   }
 }
 
+TEST_CASE("only exact labels of one position have to agree", "[minimax][features][duplicates]") {
+  using poe2::minimax::feature_data::labels_contradict;
+  using poe2::minimax::labeling::LabelRecord;
+  const LabelRecord exact{.value = 4, .completed_depth = 30, .terminal_depth = 30};
+  LabelRecord other_exact = exact;
+  other_exact.value = 5;
+  const LabelRecord unfinished{.value = 7, .completed_depth = 13, .terminal_depth = 30};
+  LabelRecord other_unfinished = unfinished;
+  other_unfinished.value = 6;
+
+  REQUIRE(labels_contradict(exact, other_exact));
+  REQUIRE_FALSE(labels_contradict(exact, exact));
+  REQUIRE_FALSE(labels_contradict(unfinished, other_unfinished));
+  REQUIRE_FALSE(labels_contradict(exact, unfinished));
+  REQUIRE_FALSE(labels_contradict(unfinished, other_exact));
+}
+
 TEST_CASE("offline feature datasets have fixed deterministic framing",
           "[minimax][features][serialization]") {
   poe2::Position position;

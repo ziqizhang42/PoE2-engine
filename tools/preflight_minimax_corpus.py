@@ -35,6 +35,7 @@ def main() -> int:
             f" duplicates_removed={summary['duplicates_removed']}"
             f" duplicate_groups={summary['duplicate_groups']}"
             f" varying_label_groups={summary['varying_label_groups']}"
+            f" same_depth_label_conflicts={summary['same_depth_label_conflicts']}"
             f" train={summary['selected_split_counts']['train']}"
             f" validation={summary['selected_split_counts']['validation']}"
             f" test={summary['selected_split_counts']['test']}"

@@ -113,6 +113,12 @@ struct FeatureDataset {
   std::vector<FeatureRecord> records;
 };
 
+// Whether two labels of one canonical position cannot both be right. Only exact labels, from
+// searches that reached the end of the game, have to agree. A search that stops earlier
+// reduces late moves, so its value at a depth depends on the order of moves, which is not the
+// same for a board and its turned or mirrored copies.
+[[nodiscard]] bool labels_contradict(const labeling::LabelRecord& first,
+                                     const labeling::LabelRecord& second) noexcept;
 [[nodiscard]] const std::array<std::uint8_t, kScoringLineCount>& scoring_line_lengths() noexcept;
 [[nodiscard]] PositionFeatures extract_position_features(const Position& position);
 [[nodiscard]] FeatureDataset build_feature_dataset(

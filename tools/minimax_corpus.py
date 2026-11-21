@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ class MinimaxCorpus:
     maximum_duplicate_count: int
     representative_upgrades: int
     varying_label_groups: int
+    same_depth_label_conflicts: int
     records: tuple[SelectedRecord, ...]
     raw_split_counts: dict[str, int]
     selected_split_counts: dict[str, int]
@@ -57,7 +59,7 @@ class MinimaxCorpus:
             "cross_split_duplicate_groups": 0,
             "family_split_violations": 0,
             "trajectory_split_violations": 0,
-            "same_depth_label_conflicts": 0,
+            "same_depth_label_conflicts": self.same_depth_label_conflicts,
             "raw_split_counts": self.raw_split_counts,
             "selected_split_counts": self.selected_split_counts,
             "label_build": self.label_build,
@@ -153,6 +155,20 @@ def _source_fields(value: dict[str, Any], label: str) -> tuple[int, ...]:
 def _record_identity(record: labels.LabelRecord, shard_index: int) -> tuple[int, ...]:
     return (record.trajectory_index, record.sample_index, record.source_id,
             shard_index, record.source_ordinal)
+
+
+def exact_values_differ(records: Iterable[labels.LabelRecord]) -> bool:
+    """Return whether labels of one position that reached the end of the game differ."""
+    return len({record.value for record in records
+                if record.completed_depth == record.terminal_depth}) > 1
+
+
+def same_depth_values_differ(records: Iterable[labels.LabelRecord]) -> bool:
+    """Return whether labels of one position that completed the same depth differ."""
+    by_depth: dict[int, set[int]] = defaultdict(set)
+    for record in records:
+        by_depth[record.completed_depth].add(record.value)
+    return any(len(values) > 1 for values in by_depth.values())
 
 
 def load_minimax_corpus(label_directory: Path, source_directory: Path) -> MinimaxCorpus:
@@ -269,15 +285,17 @@ def load_minimax_corpus(label_directory: Path, source_directory: Path) -> Minima
     maximum_duplicate_count = 1
     representative_upgrades = 0
     varying_label_groups = 0
+    same_depth_label_conflicts = 0
     for key in sorted(by_position):
         group = by_position[key]
         splits = {record.split for _, record in group}
         _require(len(splits) == 1, "a duplicate canonical position crosses dataset splits")
-        by_depth: dict[int, set[int]] = defaultdict(set)
-        for _, record in group:
-            by_depth[record.completed_depth].add(record.value)
-        _require(all(len(values) == 1 for values in by_depth.values()),
-                 "duplicate labels disagree at the same completed depth")
+        records = [record for _, record in group]
+        # A search that stops before the end of the game reduces late moves, so its value at
+        # a depth depends on the order of moves, which is not the same for a board and its
+        # turned or mirrored copies. Only exact labels are equal for every copy.
+        _require(not exact_values_differ(records), "duplicate exact labels disagree")
+        same_depth_label_conflicts += same_depth_values_differ(records)
         best_index = 0
         for index in range(1, len(group)):
             shard, record = group[index]
@@ -311,6 +329,7 @@ def load_minimax_corpus(label_directory: Path, source_directory: Path) -> Minima
         maximum_duplicate_count=maximum_duplicate_count,
         representative_upgrades=representative_upgrades,
         varying_label_groups=varying_label_groups,
+        same_depth_label_conflicts=same_depth_label_conflicts,
         records=tuple(selected),
         raw_split_counts={name: raw_split_counts[name] for name in split_names.values()},
         selected_split_counts={name: selected_split_counts[name] for name in split_names.values()},
