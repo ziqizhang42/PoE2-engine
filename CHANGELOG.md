@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 - 2026-12-04 · net run1/g002
 
-The built-in net is unchanged: `run1/g002` (`232a3cc37caf`), and it plays as in 0.5.0. The engine can run a second net design, `pattern-gain-v2`. No net of that design has been gated.
+The built-in net is unchanged: `run1/g002` (`232a3cc37caf`), and it plays as in 0.5.0. The engine can run a second net design, `pattern-gain-v2`. The first net of that design has passed its gate and is not the built-in net.
 
 ### Engine
 
@@ -14,7 +14,7 @@ The built-in net is unchanged: `run1/g002` (`232a3cc37caf`), and it plays as in 
 
 - Suite `pattern-gain-v2` trains the new design. On `run1`'s g002 data it misses the label by 3.08 points on the validation positions, where the design in use misses by 3.46. Candidate validation, export, and gates take a model of either design.
 - A compact recipe can list archived nets of other runs under `[models]`, and a generation's `parent` can name one. That net teaches the generation and is its gate opponent, so a run can begin with a trained generation ([docs/training-workflow.md](docs/training-workflow.md#a-first-generation-with-an-outside-parent)).
-- Recipe `run2.toml`: generations of `pattern-gain-v2` with 640,000 positions each, twice `run1`'s. `run1/g002` teaches the first.
+- Recipe `run2.toml`: generations of `pattern-gain-v2` with 640,000 positions each, twice `run1`'s. `run1/g002` teaches the first, `run2/g000` (`167376a49b9f`), which beat it 189-145 over 334 games at 100 ms a move on `holdout-v2` (56.6%, 95% interval 50.6% to 62.9%). It is archived in `models/`.
 - Repeated positions no longer have to carry equal labels at equal depth, unless the labels are exact. Since 0.5.0 a label search reduces late moves, so a turned or mirrored copy of a position can get a different value at the same depth, and the first data made with 0.5.0 was refused for it: 635 of 602,490 positions, by 1 to 4 points. Labels that reached the end of the game must still agree. One copy is kept by the same fixed order as before, and the corpus check reports the count ([docs/feature-data.md](docs/feature-data.md)).
 - A run resumed at a later commit exports features with that commit's data tool. Before, it insisted on the build that made the labels.
 
