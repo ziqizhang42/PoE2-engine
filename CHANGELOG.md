@@ -13,7 +13,6 @@ The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and the engine play
 - `engine.info.boardSizes` lists the boards an engine was created with, and `supportedBoardSizes` the boards the package knows. New errors: `unsupported_board_size` and `invalid_handicap` from `analyze`, and `TableLoadError` from `createEngine`.
 - A request that names no board size and no handicap returns what 0.6.1 returned, with `exact` added, and `apiVersion` is still 1. `boardSizes` defaults to `[7]`, which downloads nothing new.
 - The package is 2.9 MB packed, up from 139 KB; nearly all of that is the table.
-- With the built-in net the package searches about 0.54 of the positions a second that it does with `run1/g002`, and has since 0.6.1. The 0.89 in the notes of 0.6.1 is the native build ([research log](docs/research-log.md)).
 
 ### Solved boards
 
