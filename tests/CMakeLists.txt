@@ -109,6 +109,17 @@ catch_discover_tests(poe2_minimax_tests)
 catch_discover_tests(poe2_match_runner_tests)
 catch_discover_tests(poe2_solved_tests)
 
+# The check unpacks the table, which verifies its checksum, and compares every position below
+# the last ply with its best move.
+add_test(
+  NAME solved_table_5x5
+  COMMAND poe2_solved_table check 5 ${PROJECT_SOURCE_DIR}/engines/solved/tables/5x5.poe2table
+)
+set_tests_properties(solved_table_5x5 PROPERTIES
+  PASS_REGULAR_EXPRESSION
+    "12176873 positions in 2691342 bytes, value of the empty board 8\npositions that differ from their best move: 0\n"
+)
+
 add_test(
   NAME minimax_label_data_reproducible
   COMMAND ${CMAKE_COMMAND}

@@ -160,3 +160,21 @@ The 5x5 table through 8 stones packs to 2.69 MB, 1.77 bits per position. A reade
 file that is not a table file, is for another board size, covers more than 9 stones, does not
 hold the number of positions its header names, decodes to a value outside a byte, does not
 end where its last value ends, or fails the checksum.
+
+## The 5x5 table in the repository
+
+`engines/solved/tables/5x5.poe2table` is the 5x5 table through 8 stones: 2,691,342 bytes,
+SHA-256 `1f669876dd502e90c85d9c7661051bf94caf05d24b2f19764f07a7cf39b9218e`. The browser
+package ships it as `poe2-table-5x5.bin` and analyzes the 5x5 board with it
+([wasm.md](wasm.md#board-sizes)). The test `solved_table_5x5` runs `check` on it.
+
+It came from the commands above. To make it again:
+
+```bash
+systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
+  build/release/engines/solved/poe2_solved_table database 5 build/solved/db --memory-gb 22
+build/release/engines/solved/poe2_solved_table cut 5 build/solved/db 8 5x5-8.poe2table
+```
+
+The first command needs 162 GB of disk and most of an hour; the second reads only the
+first nine plies (97 MB) and takes a few seconds. The result is the same file byte for byte.
