@@ -1545,12 +1545,13 @@ void require_search_equals_scratch_minimax(const std::shared_ptr<const poe2::min
 
 TEST_CASE("pattern/gain search equals minimax over evaluations made from scratch",
           "[minimax][pattern-gain][incremental]") {
-  const std::vector<std::shared_ptr<const poe2::minimax::Net>> nets{
-      poe2::minimax::default_net(),
-      poe2::minimax::load_net_file(std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" /
-                                   "nets" / std::string{poe2::minimax::kPatternGainLayerDesign} /
-                                   "reference.poe2net")};
-  for (const std::shared_ptr<const poe2::minimax::Net>& net : nets) {
-    require_search_equals_scratch_minimax(net);
+  // The built-in net has either design, so the reference nets are what cover both.
+  const std::filesystem::path fixtures =
+      std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "nets";
+  require_search_equals_scratch_minimax(poe2::minimax::default_net());
+  for (const std::string_view design :
+       {poe2::minimax::kPatternGainDesign, poe2::minimax::kPatternGainLayerDesign}) {
+    require_search_equals_scratch_minimax(
+        poe2::minimax::load_net_file(fixtures / std::string{design} / "reference.poe2net"));
   }
 }

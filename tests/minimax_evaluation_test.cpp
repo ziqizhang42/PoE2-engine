@@ -9,6 +9,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "poe2/minimax/evaluation.hpp"
@@ -178,12 +179,16 @@ void require_closure_matches_oracles(const poe2::Position& position) {
   return position;
 }
 
-// One net of each design: the built-in net, and the reference net with a layer.
+[[nodiscard]] std::shared_ptr<const poe2::minimax::Net> reference_net(std::string_view design) {
+  return poe2::minimax::load_net_file(std::filesystem::path{POE2_SOURCE_DIR} / "tests" /
+                                      "fixtures" / "nets" / std::string{design} /
+                                      "reference.poe2net");
+}
+
+// The built-in net has either design, so the reference nets are what cover both.
 [[nodiscard]] std::vector<std::shared_ptr<const poe2::minimax::Net>> nets_of_each_design() {
-  return {poe2::minimax::default_net(),
-          poe2::minimax::load_net_file(
-              std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "nets" /
-              std::string{poe2::minimax::kPatternGainLayerDesign} / "reference.poe2net")};
+  return {poe2::minimax::default_net(), reference_net(poe2::minimax::kPatternGainDesign),
+          reference_net(poe2::minimax::kPatternGainLayerDesign)};
 }
 
 }  // namespace

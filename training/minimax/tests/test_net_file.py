@@ -7,6 +7,7 @@ from fixture import REPOSITORY
 from poe2_training.net_file import (
     GAIN_KNOTS,
     PATTERN_GAIN_DESIGN,
+    SUPPORTED_DESIGNS,
     NetFileError,
     decode_net,
     encode_net,
@@ -35,7 +36,7 @@ class NetFileTest(unittest.TestCase):
         self.assertIn("kArtifactModelId", strings)
 
     def test_the_default_net_is_a_valid_net_file(self) -> None:
-        self.assertEqual(read_net(DEFAULT_NET).design, PATTERN_GAIN_DESIGN)
+        self.assertIn(read_net(DEFAULT_NET).design, SUPPORTED_DESIGNS)
 
     def test_metadata_order_does_not_change_the_bytes(self) -> None:
         parameters = read_net(REFERENCE_NET).parameters

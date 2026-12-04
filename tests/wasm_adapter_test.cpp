@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -292,9 +293,9 @@ TEST_CASE("WASM adapter analyzes with a given net or the built-in one", "[wasm][
   REQUIRE(&built_in.net() == poe2::minimax::default_net().get());
   const poe2::wasm::AnalysisSuccess expected = require_success(built_in.analyze(request));
 
+  const std::string_view design = poe2::minimax::default_net()->design();
   const std::vector<std::uint8_t> bytes = poe2::minimax::serialize_net(
-      poe2::minimax::kPatternGainDesign, poe2::minimax::default_net()->metadata(),
-      poe2::minimax::default_net()->parameters());
+      design, poe2::minimax::default_net()->metadata(), poe2::minimax::default_net()->parameters());
   const auto net = poe2::minimax::try_parse_net(bytes);
   REQUIRE(net.has_value());
   poe2::wasm::Analyzer loaded{poe2::wasm::kDefaultHashBytes, *net};
@@ -306,10 +307,9 @@ TEST_CASE("WASM adapter analyzes with a given net or the built-in one", "[wasm][
   for (std::int32_t& intercept : shifted.intercept) {
     intercept += 3200;
   }
-  poe2::wasm::Analyzer changed{
-      poe2::wasm::kDefaultHashBytes,
-      poe2::minimax::parse_net(poe2::minimax::serialize_net(poe2::minimax::kPatternGainDesign,
-                                                            {{"name", "test/shifted"}}, shifted))};
+  poe2::wasm::Analyzer changed{poe2::wasm::kDefaultHashBytes,
+                               poe2::minimax::parse_net(poe2::minimax::serialize_net(
+                                   design, {{"name", "test/shifted"}}, shifted))};
   REQUIRE(changed.net().name() == "test/shifted");
   REQUIRE(require_success(changed.analyze(request)).evaluation_half_points !=
           expected.evaluation_half_points);
