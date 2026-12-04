@@ -3,14 +3,22 @@ import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
-const [loaderPath, packagePath, wasmPath, expectedVersion, defaultNetPath, layerNetPath] =
-  process.argv.slice(2);
+const [
+  loaderPath,
+  packagePath,
+  wasmPath,
+  expectedVersion,
+  defaultNetPath,
+  layerNetPath,
+  tablePath,
+] = process.argv.slice(2);
 assert(loaderPath, "loader path is required");
 assert(packagePath, "package path is required");
 assert(wasmPath, "WASM path is required");
 assert(expectedVersion, "expected version is required");
 assert(defaultNetPath, "default net path is required");
 assert(layerNetPath, "path of a net with a layer is required");
+assert(tablePath, "5x5 table path is required");
 
 const packageMetadata = JSON.parse(await readFile(packagePath, "utf8"));
 assert.equal(packageMetadata.name, "@poe2/engine-wasm");
@@ -66,6 +74,8 @@ assert.deepEqual(
   apiVersion: 1,
   },
 );
+assert.equal(first.exact, false);
+assert.equal(first.lines[0].exact, false);
 assert.equal(first.lines.length, 1);
 assert.equal(first.lines[0].rank, 1);
 assert.equal(first.lines[0].move, first.bestMove);
@@ -257,3 +267,237 @@ for (const [net, reason] of [
 for (const net of ["net.poe2net", [1, 2, 3], null]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, net }), TypeError);
 }
+
+// Board sizes, handicaps and the solved 5x5 board.
+const { supportedBoardSizes, TableLoadError } = await import(pathToFileURL(loaderPath).href);
+assert.deepEqual(supportedBoardSizes, [5, 7]);
+assert(Object.isFrozen(supportedBoardSizes));
+assert.deepEqual(engine.info.boardSizes, [7]);
+assert(Object.isFrozen(engine.info.boardSizes));
+assert.deepEqual(packageMetadata.exports["./poe2-table-5x5.bin"], "./poe2-table-5x5.bin");
+assert(packageMetadata.files.includes("poe2-table-5x5.bin"));
+
+assert.deepEqual(engine.analyze({ moves: [], searchTimeMs: 10, boardSize: 5 }), {
+  ok: false,
+  error: {
+    code: "unsupported_board_size",
+    message: "this engine was created without the 5x5 board",
+    field: "boardSize",
+  },
+  engineVersion,
+  apiVersion: 1,
+});
+for (const boardSize of [0, 6, 5.5, "5", null]) {
+  const unsupported = engine.analyze({ moves: [], searchTimeMs: 10, boardSize });
+  assert.equal(unsupported.ok, false);
+  assert.equal(unsupported.error.code, "unsupported_board_size");
+  assert.equal(unsupported.error.field, "boardSize");
+  assert.equal(unsupported.error.message, "boardSize must be 5 or 7");
+}
+for (const handicapHalfPoints of [-1, 1001, 0.5, "11", null]) {
+  for (const boardSize of [undefined, 7]) {
+    const invalidHandicap = engine.analyze({
+      moves: [],
+      searchTimeMs: 10,
+      boardSize,
+      handicapHalfPoints,
+    });
+    assert.equal(invalidHandicap.ok, false);
+    assert.equal(invalidHandicap.error.code, "invalid_handicap");
+    assert.equal(invalidHandicap.error.field, "handicapHalfPoints");
+    assert.equal(
+      invalidHandicap.error.message,
+      "handicapHalfPoints must be an integer from 0 through 1000",
+    );
+  }
+}
+
+// A handicap shifts every 7x7 evaluation and changes nothing else; 11 is the default.
+const shiftedBy = (result, shift) => ({
+  ...result,
+  evaluationHalfPoints: result.evaluationHalfPoints + shift,
+  lines: result.lines.map((line) => ({
+    ...line,
+    evaluationHalfPoints: line.evaluationHalfPoints + shift,
+  })),
+});
+const threeLines = { ...request, multiPv: 3 };
+const standardHandicap = (await createEngine({ wasmUrl: wasmPath })).analyze(threeLines);
+for (const handicapHalfPoints of [0, 11, 12, 1000]) {
+  const fresh = await createEngine({ wasmUrl: wasmPath });
+  assert.deepEqual(
+    fresh.analyze({ ...threeLines, boardSize: 7, handicapHalfPoints }),
+    shiftedBy(standardHandicap, 11 - handicapHalfPoints),
+  );
+}
+
+const solved = await createEngine({ wasmUrl: wasmPath, boardSizes: [5] });
+assert.deepEqual(solved.info.boardSizes, [5]);
+assert.deepEqual(solved.info.net, engine.info.net);
+assert.equal(solved.analyze({ moves: [], searchTimeMs: 10 }).error.message,
+  "this engine was created without the 7x7 board");
+
+// The empty 5x5 board is worth 8 points to Player 1, and every move is in one of six lines.
+const solvedUpdates = [];
+const empty5x5 = solved.analyze(
+  { moves: [], searchTimeMs: 1, boardSize: 5, multiPv: 25, handicapHalfPoints: 0 },
+  {
+    onProgress(update) {
+      solvedUpdates.push(update);
+    },
+  },
+);
+assert.equal(empty5x5.ok, true);
+assert.deepEqual(
+  empty5x5.lines.map((line) => [line.move, line.evaluationHalfPoints, line.equivalentMoves]),
+  [
+    ["c3", 16, ["c3"]],
+    ["b2", 14, ["b2", "d2", "b4", "d4"]],
+    ["c2", 14, ["c2", "b3", "d3", "c4"]],
+    ["b1", 4, ["b1", "d1", "a2", "e2", "a4", "e4", "b5", "d5"]],
+    ["c1", 4, ["c1", "a3", "e3", "c5"]],
+    ["a1", -2, ["a1", "e1", "a5", "e5"]],
+  ],
+);
+assert.deepEqual(
+  empty5x5.lines.map((line) => line.rank),
+  [1, 2, 3, 4, 5, 6],
+);
+assert(empty5x5.lines.every((line) => line.exact));
+assert.equal(empty5x5.exact, true);
+assert.equal(empty5x5.bestMove, "c3");
+assert.equal(empty5x5.evaluationHalfPoints, 16);
+assert.equal(empty5x5.completedDepth, 25);
+assert.equal(empty5x5.nodes, 0);
+assert.equal(empty5x5.engineVersion, engineVersion);
+assert.equal(empty5x5.apiVersion, 1);
+
+// The one progress report has every evaluation; the result only carries the best line on to
+// the end of the game.
+assert.equal(solvedUpdates.length, 1);
+const [solvedUpdate] = solvedUpdates;
+assert.equal(solvedUpdate.principalVariation.length, 8);
+assert.equal(empty5x5.principalVariation.length, 25);
+assert.equal(new Set(empty5x5.principalVariation).size, 25);
+assert.deepEqual(empty5x5.principalVariation.slice(0, 8), solvedUpdate.principalVariation);
+assert.deepEqual(empty5x5.lines[0].principalVariation, empty5x5.principalVariation);
+assert.deepEqual(
+  {
+    ...solvedUpdate,
+    principalVariation: empty5x5.principalVariation,
+    lines: [
+      { ...solvedUpdate.lines[0], principalVariation: empty5x5.principalVariation },
+      ...solvedUpdate.lines.slice(1),
+    ],
+  },
+  empty5x5,
+);
+
+// The limits are accepted and ignored, and the default handicap is 5.5 points.
+const standard5x5 = solved.analyze({ moves: [], searchTimeMs: 1, maxDepth: 1, boardSize: 5 });
+assert.equal(standard5x5.lines.length, 1);
+assert.equal(standard5x5.bestMove, "c3");
+assert.equal(standard5x5.evaluationHalfPoints, 5);
+assert.equal(standard5x5.completedDepth, 25);
+assert.deepEqual(standard5x5.principalVariation, empty5x5.principalVariation);
+
+// Past the table the engine searches, and the best line's last position scores what it says.
+const score5x5 = (stones) => {
+  const has = (row, col) => stones.some((stone) => stone.row === row && stone.col === col);
+  let score = 0;
+  for (const { row, col } of stones) {
+    let inLine = false;
+    for (const [rowStep, colStep] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+      const continuesLine = has(row - rowStep, col - colStep);
+      let length = 1;
+      while (has(row + length * rowStep, col + length * colStep)) {
+        length += 1;
+      }
+      inLine ||= continuesLine || length > 1;
+      score += !continuesLine && length > 1 ? 2 ** (length - 1) : 0;
+    }
+    score += inLine ? 0 : 1;
+  }
+  return score;
+};
+const squareOf = (move) => ({ row: Number(move[1]) - 1, col: move.codePointAt(0) - 97 });
+const tenStones = empty5x5.principalVariation.slice(0, 10);
+const searched = solved.analyze({ moves: tenStones, searchTimeMs: 1, boardSize: 5, multiPv: 25 });
+assert.equal(searched.ok, true);
+assert(searched.nodes > 0);
+assert.equal(searched.completedDepth, 15);
+assert.equal(searched.evaluationHalfPoints, 5);
+assert.equal(
+  searched.lines.reduce((count, line) => count + line.equivalentMoves.length, 0),
+  15,
+);
+const playedOut = [...tenStones, ...searched.principalVariation].map(squareOf);
+assert.equal(playedOut.length, 25);
+assert.equal(
+  2 *
+    (score5x5(playedOut.filter((_, index) => index % 2 === 0)) -
+      score5x5(playedOut.filter((_, index) => index % 2 === 1))) -
+    11,
+  searched.evaluationHalfPoints,
+);
+
+for (const [solvedRequest, code, message] of [
+  [{ moves: ["f1"] }, "malformed_history_move", "history move is not valid a1-e5 notation"],
+  [{ moves: [5] }, "malformed_history_move", "each history move must be an a1-e5 string"],
+  [{ moves: new Array(26).fill("a1") }, "invalid_history", "moves cannot contain more than 25 entries"],
+  [{ moves: [], multiPv: 26 }, "invalid_multi_pv", "multiPv must be an integer from 1 through 25"],
+  [{ moves: [], maxDepth: 50 }, "invalid_max_depth", "maxDepth must be an integer from 1 through 49"],
+  [{ moves: [], searchTimeMs: 0 }, "invalid_search_time", "searchTimeMs must be between 1 and 2147483647"],
+  [{ moves: ["a1", "a1"] }, "illegal_history_move", "history move is illegal in the reconstructed position"],
+]) {
+  const refused = solved.analyze({ searchTimeMs: 1, boardSize: 5, ...solvedRequest });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error.code, code);
+  assert.equal(refused.error.message, message);
+}
+
+// One engine may hold both boards, and gives each the answers of an engine holding one.
+const both = await createEngine({ wasmUrl: wasmPath, boardSizes: [7, 5, 7], tableUrl: tablePath });
+assert.deepEqual(both.info.boardSizes, [5, 7]);
+assert.deepEqual(both.analyze(request), first);
+assert.deepEqual(
+  both.analyze({ moves: [], searchTimeMs: 1, boardSize: 5, multiPv: 25, handicapHalfPoints: 0 }),
+  empty5x5,
+);
+const fileUrlEngine = await createEngine({
+  wasmUrl: wasmPath,
+  boardSizes: [5],
+  tableUrl: pathToFileURL(tablePath),
+});
+assert.deepEqual(fileUrlEngine.info.boardSizes, [5]);
+
+for (const boardSizes of [[], [6], [5, 6], "5", 5, null]) {
+  await assert.rejects(createEngine({ wasmUrl: wasmPath, boardSizes }), TypeError);
+}
+const table = new Uint8Array(await readFile(tablePath));
+const tableUrlOf = (bytes) =>
+  `data:application/octet-stream;base64,${Buffer.from(bytes).toString("base64")}`;
+const otherBoard = Uint8Array.from(table);
+otherBoard[8] = 4;
+const damagedTable = Uint8Array.from(table);
+damagedTable[1000] ^= 1;
+for (const [tableUrl, code, reason] of [
+  [`${tablePath}.missing`, "table_unavailable", undefined],
+  [tableUrlOf(Uint8Array.of(1, 2, 3)), "invalid_table", "not a table file"],
+  [tableUrlOf(otherBoard), "invalid_table", "table is for a 4x4 board"],
+  [tableUrlOf(damagedTable), "invalid_table", "table file is damaged"],
+  [tableUrlOf(table.subarray(0, table.length - 1000)), "invalid_table", "table file is damaged"],
+]) {
+  await assert.rejects(createEngine({ wasmUrl: wasmPath, boardSizes: [5], tableUrl }), (error) => {
+    assert(error instanceof TableLoadError);
+    assert.equal(error.code, code);
+    if (reason !== undefined) {
+      assert.equal(error.reason, reason);
+      assert.equal(error.message, `could not load the 5x5 table: ${reason}`);
+    }
+    return true;
+  });
+}
+// A table is not downloaded for an engine that does not ask for the 5x5 board.
+const withoutTable = await createEngine({ wasmUrl: wasmPath, tableUrl: `${tablePath}.missing` });
+assert.deepEqual(withoutTable.info.boardSizes, [7]);

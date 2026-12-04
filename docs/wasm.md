@@ -42,7 +42,7 @@ This runs the WebAssembly smoke test and writes the npm tarball and its checksum
 
 ## Use
 
-`analyze()` is synchronous, so call it from a module Worker, reuse the engine between completed searches, and terminate the Worker to cancel an active search.
+`analyze()` is synchronous, so call it from a module Worker, reuse the engine between completed searches, and terminate the Worker to cancel an active 7x7 search.
 
 ```ts
 import createEngine from "@poe2/engine-wasm";
@@ -65,7 +65,46 @@ const result = engine.analyze(
 
 `moves` is a legal history in `a1`–`g7` notation, `searchTimeMs` is a positive integer, `multiPv` accepts 1–5 and defaults to 1, and `maxDepth` accepts 1–49 for bounded tests.
 
-Successful responses contain `lines`, `completedDepth`, and cumulative `nodes`; failures contain a structured `error`. `evaluationHalfPoints` is signed for Player 1, and `lines` remains in engine preference order, so do not re-sort it numerically.
+Successful responses contain `lines`, `completedDepth`, cumulative `nodes`, and `exact`; failures contain a structured `error`. `lines` remains in engine preference order, so do not re-sort it numerically. A line is one group of moves that turn or mirror into each other in the position, all listed in `equivalentMoves`.
+
+`onProgress` is called after each completed depth. A timed search that reaches the end of the game searches its last depth twice, the second time with every move in full, and reports that depth both times.
+
+## Evaluations and handicaps
+
+`evaluationHalfPoints` is twice Player 1's final points minus Player 2's, less the handicap: positive favors Player 1, and 0 is a draw. `handicapHalfPoints` is what Player 2 starts with, an integer from 0 through 1000. It defaults to 11, the game's 5.5 points, on every board. The engine ranks moves by points, so a handicap shifts every evaluation by the same amount and changes no move, no order of lines, and no node count.
+
+`exact` is on the result and on every line. It is true when the evaluation is the result of perfect play and false when it is the engine's estimate. On the 5x5 board it is always true.
+
+## Board sizes
+
+The package analyzes the 7x7 board by search and the 5x5 board exactly ([solved-boards.md](solved-boards.md)). `supportedBoardSizes` is `[5, 7]` and can be read without creating an engine. An engine analyzes the sizes it was created with:
+
+```ts
+import createEngine, { supportedBoardSizes } from "@poe2/engine-wasm";
+import wasmUrl from "@poe2/engine-wasm/poe2-engine.wasm?url";
+import tableUrl from "@poe2/engine-wasm/poe2-table-5x5.bin?url";
+
+const engine = await createEngine({ wasmUrl, tableUrl, boardSizes: [5] });
+const result = engine.analyze({
+  moves: ["c3", "b2"],
+  searchTimeMs: 1,
+  boardSize: 5,
+  multiPv: 25,
+  handicapHalfPoints: 16,
+});
+```
+
+`boardSizes` defaults to `[7]`, which downloads nothing more than before. With 5, `createEngine` downloads the table of the 5x5 board (`poe2-table-5x5.bin`, 2.7 MB, next to the `.wasm` file unless `tableUrl` names it) and unpacks it before it resolves. `engine.info.boardSizes` lists what the engine holds, and a request for another size returns the error `unsupported_board_size`. An engine created with `[5]` takes no memory for the 7x7 search. When the table cannot be downloaded or is not a table this engine can use, `createEngine` rejects with a `TableLoadError` whose `code` is `"table_unavailable"` or `"invalid_table"` and whose `reason` says why.
+
+A request names its board with `boardSize`, 7 by default. On the 5x5 board:
+
+- `moves` is in `a1`–`e5` notation and `multiPv` accepts 1–25. Asking for more lines than the position has groups of moves returns them all, so 25 lines always cover every legal move.
+- There is no time limit. `searchTimeMs` and `maxDepth` are checked as on the 7x7 board and then ignored.
+- `completedDepth` is the number of empty squares. `nodes` counts the positions searched to find the evaluations, and is 0 when the table held them: every position with at most 7 stones.
+- `onProgress` is called once, as soon as every evaluation is known. Its lines carry the moves the table knows, which can be the move alone. `analyze` then follows the first line to the end of the game and returns; the result differs from the report only in the first line's `principalVariation` and the result's own.
+- An analysis cannot be interrupted, and a new engine has to unpack the table again, so let a running analysis finish instead of terminating its Worker.
+
+Measured in a Worker in Chromium 151 and WebKit 26.5 on the development machine: `createEngine` with the table takes 1.2 seconds. A position with at most 7 stones reports at once and returns 0.06 seconds later (0.3 at worst). A position with 8 stones, the slowest kind, reports after 0.45 seconds (1.0 at worst), one with 9 stones after 0.26 (0.65 at worst), and later positions faster still. An engine can analyze any number of positions one after another without slowing down. It holds the unpacked table (12 MB) and 32 MiB of search memory.
 
 ## Nets
 
@@ -77,6 +116,6 @@ const engine = await createEngine({ wasmUrl, net });
 console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256: "…", design: "pattern-gain-v1" }
 ```
 
-`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, and the `net` it analyzes with.
+`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, and its `boardSizes`.
 
 See [nets.md](nets.md) for the file format and the built-in net.

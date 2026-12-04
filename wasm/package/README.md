@@ -1,10 +1,10 @@
 # @poe2/engine-wasm
 
-Browser WebAssembly package for the PoE2 minimax engine.
+Browser WebAssembly package for the PoE2 engine: the 7x7 board by search, and the 5x5 board solved.
 
 ## Use
 
-Call the synchronous analyzer from a module Worker, reuse one engine between completed searches, and terminate the Worker to cancel an active search.
+Call the synchronous analyzer from a module Worker, reuse one engine between completed searches, and terminate the Worker to cancel an active 7x7 search.
 
 ```ts
 import createEngine from "@poe2/engine-wasm";
@@ -27,7 +27,24 @@ const result = engine.analyze(
 
 `moves` is a legal history in `a1`–`g7` notation, `searchTimeMs` is a positive integer, `multiPv` accepts 1–5 and defaults to 1, and `maxDepth` accepts 1–49 for bounded tests.
 
-Successful responses contain ranked `lines`, `completedDepth`, and cumulative `nodes`; failures contain a structured `error`. `evaluationHalfPoints` is signed for Player 1, and `lines` remains in engine preference order, so do not re-sort it numerically.
+Successful responses contain ranked `lines`, `completedDepth`, cumulative `nodes`, and `exact`; failures contain a structured `error`. `lines` remains in engine preference order, so do not re-sort it numerically.
+
+`evaluationHalfPoints` is twice Player 1's final points minus Player 2's, less the handicap: positive favors Player 1, and 0 is a draw. `handicapHalfPoints` (0–1000, default 11, the game's 5.5 points) shifts every evaluation and changes no move. `exact` is true when an evaluation is the result of perfect play and false when it is the engine's estimate.
+
+## The 5x5 board
+
+The 5x5 board is solved: every evaluation on it is exact. An engine analyzes the board sizes it was created with, `[7]` by default:
+
+```ts
+import createEngine, { supportedBoardSizes } from "@poe2/engine-wasm";
+import wasmUrl from "@poe2/engine-wasm/poe2-engine.wasm?url";
+import tableUrl from "@poe2/engine-wasm/poe2-table-5x5.bin?url";
+
+const engine = await createEngine({ wasmUrl, tableUrl, boardSizes: [5] });
+const result = engine.analyze({ moves: ["c3", "b2"], searchTimeMs: 1, boardSize: 5, multiPv: 25 });
+```
+
+With 5 in `boardSizes`, `createEngine` downloads the 2.7 MB table and unpacks it before it resolves; `engine.info.boardSizes` lists what the engine holds. On the 5x5 board `moves` is in `a1`–`e5` notation, `multiPv` accepts 1–25, `searchTimeMs` and `maxDepth` are checked and then ignored, and `onProgress` is called once, as soon as every evaluation is known: `analyze` then only carries the first line on to the end of the game. An analysis cannot be interrupted, and a new engine unpacks the table again, so let a running 5x5 analysis finish instead of terminating its Worker.
 
 ## Nets
 
@@ -39,6 +56,6 @@ const engine = await createEngine({ wasmUrl, net });
 console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256: "…", design: "pattern-gain-v1" }
 ```
 
-`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, and the `net` it analyzes with.
+`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, and its `boardSizes`.
 
 Build and installation instructions are in `docs/wasm.md` in the source repository.

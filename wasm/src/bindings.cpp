@@ -22,43 +22,89 @@ namespace {
 
 using emscripten::val;
 
-// Net files are about 11 KB; this bounds what a caller can make the engine copy.
+// Net files are about 11 KB and the table of the solved board is under 3 MB; these bound what
+// a caller can make the engine copy.
 constexpr double kMaximumNetBytes = 1 << 20;
+constexpr double kMaximumTableBytes = 1 << 24;
+
+using SolvedTable = solved::Table<kSolvedBoardSize>;
 
 class BrowserAnalyzer final {
  public:
-  BrowserAnalyzer() { analyzer_.emplace(); }
-  // `net_bytes` is a Uint8Array holding a net file. A file the engine cannot use leaves the
-  // analyzer without a net and the reason in load_error().
-  explicit BrowserAnalyzer(const val& net_bytes);
+  // `options` holds `boardSizes`, an array of the board sizes to analyze, and optionally `net`
+  // and `table`, each a Uint8Array holding a file. A file the engine cannot use leaves the
+  // analyzer unable to analyze and the reason in net_error() or table_error().
+  explicit BrowserAnalyzer(const val& options);
 
-  [[nodiscard]] std::string load_error() const { return load_error_; }
+  [[nodiscard]] std::string net_error() const { return net_error_; }
+  [[nodiscard]] std::string table_error() const { return table_error_; }
   [[nodiscard]] val info() const;
   [[nodiscard]] val analyze(val request_value, val progress_callback);
 
  private:
+  [[nodiscard]] std::shared_ptr<const minimax::Net> read_net(const val& net_bytes);
+  [[nodiscard]] std::shared_ptr<const SolvedTable> read_table(const val& table_bytes);
+
   std::optional<Analyzer> analyzer_;
-  std::string load_error_;
+  std::string net_error_;
+  std::string table_error_;
 };
 
-BrowserAnalyzer::BrowserAnalyzer(const val& net_bytes) {
+[[nodiscard]] bool includes(const val& array, int number) {
+  return array.call<bool>("includes", number);
+}
+
+BrowserAnalyzer::BrowserAnalyzer(const val& options) {
+  const val board_sizes = options["boardSizes"];
+  AnalyzerOptions analyzer_options{.full_board = includes(board_sizes, kBoardSize)};
+  if (!options["net"].isUndefined()) {
+    analyzer_options.net = read_net(options["net"]);
+  }
+  if (includes(board_sizes, kSolvedBoardSize)) {
+    analyzer_options.solved_table = read_table(options["table"]);
+  }
+  if (net_error_.empty() && table_error_.empty()) {
+    analyzer_.emplace(std::move(analyzer_options));
+  }
+}
+
+std::shared_ptr<const minimax::Net> BrowserAnalyzer::read_net(const val& net_bytes) {
   if (!net_bytes.instanceof(val::global("Uint8Array"))) {
-    load_error_ = "net must be the bytes of a net file";
-    return;
+    net_error_ = "net must be the bytes of a net file";
+    return nullptr;
   }
   if (net_bytes["length"].as<double>() > kMaximumNetBytes) {
-    load_error_ = "net file is larger than any supported net";
-    return;
+    net_error_ = "net file is larger than any supported net";
+    return nullptr;
   }
   const std::vector<std::uint8_t> bytes =
       emscripten::convertJSArrayToNumberVector<std::uint8_t>(net_bytes);
   std::expected<std::shared_ptr<const minimax::Net>, std::string> net =
       minimax::try_parse_net(bytes);
   if (!net.has_value()) {
-    load_error_ = std::move(net.error());
-    return;
+    net_error_ = std::move(net.error());
+    return nullptr;
   }
-  analyzer_.emplace(kDefaultHashBytes, std::move(*net));
+  return std::move(*net);
+}
+
+std::shared_ptr<const SolvedTable> BrowserAnalyzer::read_table(const val& table_bytes) {
+  if (!table_bytes.instanceof(val::global("Uint8Array"))) {
+    table_error_ = "table must be the bytes of a table file";
+    return nullptr;
+  }
+  if (table_bytes["length"].as<double>() > kMaximumTableBytes) {
+    table_error_ = "table file is larger than any supported table";
+    return nullptr;
+  }
+  const std::vector<std::uint8_t> bytes =
+      emscripten::convertJSArrayToNumberVector<std::uint8_t>(table_bytes);
+  std::expected<SolvedTable, std::string> table = SolvedTable::from_file(bytes);
+  if (!table.has_value()) {
+    table_error_ = std::move(table.error());
+    return nullptr;
+  }
+  return std::make_shared<const SolvedTable>(std::move(*table));
 }
 
 void set_versions(val& object) {
@@ -82,6 +128,11 @@ val BrowserAnalyzer::info() const {
     net_value.set("sha256", std::string{net.sha256()});
     net_value.set("design", std::string{net.design()});
     response.set("net", net_value);
+    val board_sizes = val::array();
+    for (const int board_size : analyzer_->board_sizes()) {
+      board_sizes.call<void>("push", board_size);
+    }
+    response.set("boardSizes", board_sizes);
   }
   return response;
 }
@@ -134,6 +185,7 @@ val BrowserAnalyzer::info() const {
   value.set("equivalentMoves", move_array_value(line.equivalent_moves));
   value.set("evaluationHalfPoints", line.evaluation_half_points);
   value.set("principalVariation", move_array_value(line.principal_variation));
+  value.set("exact", line.exact);
   return value;
 }
 
@@ -151,6 +203,7 @@ val BrowserAnalyzer::info() const {
   response.set("lines", lines);
   response.set("completedDepth", success.completed_depth);
   response.set("nodes", static_cast<double>(success.nodes));
+  response.set("exact", success.exact);
   set_versions(response);
   return response;
 }
@@ -163,15 +216,56 @@ val BrowserAnalyzer::info() const {
   return val::global("Number").call<bool>("isSafeInteger", value);
 }
 
+// A request field that may be left out or undefined.
+[[nodiscard]] std::optional<val> given(const val& request, const char* name) {
+  if (!request.hasOwnProperty(name) || request[name].isUndefined()) {
+    return std::nullopt;
+  }
+  return request[name];
+}
+
+[[nodiscard]] bool is_integer_within(const val& value, int smallest, int largest) {
+  if (!is_safe_integer(value)) {
+    return false;
+  }
+  const double number = value.as<double>();
+  return number >= smallest && number <= largest;
+}
+
 val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
   if (!analyzer_.has_value()) {
-    return error_value(AnalysisErrorCode::kInvalidRequest, "the engine has no net: " + load_error_,
+    return error_value(AnalysisErrorCode::kInvalidRequest,
+                       "the engine could not load: " + net_error_ + table_error_,
                        AnalysisErrorField::kRequest);
   }
   if (request_value.isNull() || request_value.isUndefined() || !is_type(request_value, "object") ||
       val::global("Array").call<bool>("isArray", request_value)) {
     return error_value(AnalysisErrorCode::kInvalidRequest,
                        "request must be an analysis request object", AnalysisErrorField::kRequest);
+  }
+
+  int board_size = kBoardSize;
+  if (const std::optional<val> board_size_value = given(request_value, "boardSize");
+      board_size_value.has_value()) {
+    // Any other number is an unsupported size, which the analyzer reports with the rest.
+    board_size =
+        is_integer_within(*board_size_value, 0, kBoardSize) ? board_size_value->as<int>() : 0;
+  }
+  if (const std::optional<AnalysisError> error = analyzer_->board_size_error(board_size);
+      error.has_value()) {
+    return error_value(*error);
+  }
+
+  int handicap_half_points = kPlayerTwoHandicapHalfPoints;
+  if (const std::optional<val> handicap_value = given(request_value, "handicapHalfPoints");
+      handicap_value.has_value()) {
+    if (!is_integer_within(*handicap_value, 0, kLargestHandicapHalfPoints)) {
+      return error_value(AnalysisErrorCode::kInvalidHandicap,
+                         "handicapHalfPoints must be an integer from 0 through " +
+                             std::to_string(kLargestHandicapHalfPoints),
+                         AnalysisErrorField::kHandicapHalfPoints);
+    }
+    handicap_half_points = handicap_value->as<int>();
   }
 
   const val moves_value = request_value["moves"];
@@ -181,9 +275,11 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
   }
 
   const unsigned int move_count = moves_value["length"].as<unsigned int>();
-  if (move_count > static_cast<unsigned int>(kCellCount)) {
+  const int cell_count = board_size * board_size;
+  if (move_count > static_cast<unsigned int>(cell_count)) {
     return error_value(AnalysisErrorCode::kInvalidHistory,
-                       "moves cannot contain more than 49 entries", AnalysisErrorField::kMoves);
+                       "moves cannot contain more than " + std::to_string(cell_count) + " entries",
+                       AnalysisErrorField::kMoves);
   }
 
   std::vector<std::string> moves;
@@ -193,7 +289,7 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
     if (!is_type(move_value, "string")) {
       AnalysisError error{
           .code = AnalysisErrorCode::kMalformedHistoryMove,
-          .message = "each history move must be an a1-g7 string",
+          .message = "each history move must be an " + square_range(board_size) + " string",
           .field = AnalysisErrorField::kMoves,
           .move_index = index,
       };
@@ -216,41 +312,26 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
   }
 
   std::optional<int> max_depth;
-  if (request_value.hasOwnProperty("maxDepth")) {
-    const val max_depth_value = request_value["maxDepth"];
-    if (!max_depth_value.isUndefined()) {
-      if (!is_safe_integer(max_depth_value)) {
-        return error_value(AnalysisErrorCode::kInvalidMaxDepth,
-                           "maxDepth must be an integer from 1 through 49",
-                           AnalysisErrorField::kMaxDepth);
-      }
-      const double depth = max_depth_value.as<double>();
-      if (depth <= 0 || depth > kCellCount) {
-        return error_value(AnalysisErrorCode::kInvalidMaxDepth,
-                           "maxDepth must be an integer from 1 through 49",
-                           AnalysisErrorField::kMaxDepth);
-      }
-      max_depth = static_cast<int>(depth);
+  if (const std::optional<val> max_depth_value = given(request_value, "maxDepth");
+      max_depth_value.has_value()) {
+    if (!is_integer_within(*max_depth_value, 1, kCellCount)) {
+      return error_value(AnalysisErrorCode::kInvalidMaxDepth,
+                         "maxDepth must be an integer from 1 through 49",
+                         AnalysisErrorField::kMaxDepth);
     }
+    max_depth = max_depth_value->as<int>();
   }
 
   int multi_pv = 1;
-  if (request_value.hasOwnProperty("multiPv")) {
-    const val multi_pv_value = request_value["multiPv"];
-    if (!multi_pv_value.isUndefined()) {
-      if (!is_safe_integer(multi_pv_value)) {
-        return error_value(AnalysisErrorCode::kInvalidMultiPv,
-                           "multiPv must be an integer from 1 through 5",
-                           AnalysisErrorField::kMultiPv);
-      }
-      const double count = multi_pv_value.as<double>();
-      if (count < 1 || count > 5) {
-        return error_value(AnalysisErrorCode::kInvalidMultiPv,
-                           "multiPv must be an integer from 1 through 5",
-                           AnalysisErrorField::kMultiPv);
-      }
-      multi_pv = static_cast<int>(count);
+  if (const std::optional<val> multi_pv_value = given(request_value, "multiPv");
+      multi_pv_value.has_value()) {
+    if (!is_integer_within(*multi_pv_value, 1, largest_multi_pv(board_size))) {
+      return error_value(AnalysisErrorCode::kInvalidMultiPv,
+                         "multiPv must be an integer from 1 through " +
+                             std::to_string(largest_multi_pv(board_size)),
+                         AnalysisErrorField::kMultiPv);
     }
+    multi_pv = multi_pv_value->as<int>();
   }
 
   AnalysisProgressSink progress;
@@ -266,6 +347,8 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
           .search_time_ms = static_cast<int>(search_time),
           .max_depth = max_depth,
           .multi_pv = multi_pv,
+          .board_size = board_size,
+          .handicap_half_points = handicap_half_points,
       },
       progress);
   if (const auto* success = std::get_if<AnalysisSuccess>(&response); success != nullptr) {
@@ -280,9 +363,9 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
 
 EMSCRIPTEN_BINDINGS(poe2_engine_wasm) {
   emscripten::class_<poe2::wasm::BrowserAnalyzer>("BrowserAnalyzer")
-      .constructor<>()
       .constructor<const emscripten::val&>()
-      .function("loadError", &poe2::wasm::BrowserAnalyzer::load_error)
+      .function("netError", &poe2::wasm::BrowserAnalyzer::net_error)
+      .function("tableError", &poe2::wasm::BrowserAnalyzer::table_error)
       .function("info", &poe2::wasm::BrowserAnalyzer::info)
       .function("analyze", &poe2::wasm::BrowserAnalyzer::analyze);
 }

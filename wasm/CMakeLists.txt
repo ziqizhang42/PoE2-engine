@@ -20,6 +20,7 @@ target_include_directories(poe2_wasm_adapter
 target_link_libraries(poe2_wasm_adapter
   PUBLIC
     poe2::minimax_engine
+    poe2::solved
 )
 
 target_compile_features(poe2_wasm_adapter PUBLIC cxx_std_23)
@@ -49,6 +50,11 @@ configure_file(
 configure_file(
   package/README.md
   "${POE2_WASM_PACKAGE_DIR}/README.md"
+  COPYONLY
+)
+configure_file(
+  "${PROJECT_SOURCE_DIR}/engines/solved/tables/5x5.poe2table"
+  "${POE2_WASM_PACKAGE_DIR}/poe2-table-5x5.bin"
   COPYONLY
 )
 
@@ -102,5 +108,6 @@ if(BUILD_TESTING)
       ${PROJECT_VERSION}
       ${PROJECT_SOURCE_DIR}/engines/minimax/nets/default.poe2net
       ${PROJECT_SOURCE_DIR}/tests/fixtures/nets/pattern-gain-v2/reference.poe2net
+      ${POE2_WASM_PACKAGE_DIR}/poe2-table-5x5.bin
   )
 endif()

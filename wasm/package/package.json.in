@@ -1,7 +1,7 @@
 {
   "name": "@poe2/engine-wasm",
   "version": "@PROJECT_VERSION@",
-  "description": "Browser WebAssembly build of the PoE2 minimax engine",
+  "description": "Browser WebAssembly build of the PoE2 engine: 7x7 analysis and the solved 5x5 board",
   "type": "module",
   "sideEffects": false,
   "types": "./index.d.ts",
@@ -12,6 +12,7 @@
       "default": "./index.mjs"
     },
     "./poe2-engine.wasm": "./poe2-engine.wasm",
+    "./poe2-table-5x5.bin": "./poe2-table-5x5.bin",
     "./package.json": "./package.json"
   },
   "files": [
@@ -19,7 +20,8 @@
     "index.d.ts",
     "index.mjs",
     "poe2-engine.mjs",
-    "poe2-engine.wasm"
+    "poe2-engine.wasm",
+    "poe2-table-5x5.bin"
   ],
   "license": "UNLICENSED",
   "repository": {

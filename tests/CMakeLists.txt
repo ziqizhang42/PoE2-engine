@@ -46,6 +46,7 @@ add_executable(poe2_minimax_tests
   minimax_position_source_test.cpp
   minimax_search_test.cpp
   wasm_adapter_test.cpp
+  wasm_solved_board_test.cpp
 )
 
 target_link_libraries(poe2_minimax_tests

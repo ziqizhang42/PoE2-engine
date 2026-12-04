@@ -7,32 +7,62 @@ export type Move = `${"a" | "b" | "c" | "d" | "e" | "f" | "g"}${
   | 6
   | 7}`;
 
+/** A board the package can analyze: 7x7 by search, 5x5 exactly. */
+export type BoardSize = 5 | 7;
+
+/** Every board size this package version can analyze. */
+export const supportedBoardSizes: readonly [5, 7];
+
 export interface AnalysisRequest {
+  /** A legal history in `a1`–`g7` notation, or `a1`–`e5` on the 5x5 board. */
   readonly moves: readonly Move[];
+  /** Required on every board. The 5x5 board has no time limit and ignores it. */
   readonly searchTimeMs: number;
+  /** 1–49. The 5x5 board ignores it. */
   readonly maxDepth?: number;
-  readonly multiPv?: 1 | 2 | 3 | 4 | 5;
+  /** 1–5 on the 7x7 board and 1–25 on the 5x5 board; the default is 1. */
+  readonly multiPv?: number;
+  /** The default is 7. The engine must have been created with the size. */
+  readonly boardSize?: BoardSize;
+  /**
+   * What Player 2 starts with, in half-points: an integer from 0 through 1000, 11 by default.
+   * It shifts every evaluation and changes no move.
+   */
+  readonly handicapHalfPoints?: number;
 }
 
 export interface AnalysisLine {
   readonly rank: number;
   readonly move: Move;
+  /** Every move that turns or mirrors into `move` in this position, `move` included. */
   readonly equivalentMoves: readonly Move[];
-  /** Signed evaluation in half-points; positive favors Player 1. */
+  /**
+   * Twice Player 1's final points minus Player 2's, less the handicap; positive favors
+   * Player 1 and 0 is a draw.
+   */
   readonly evaluationHalfPoints: number;
   /** A legal prefix beginning with `move`. */
   readonly principalVariation: readonly Move[];
+  /** Whether the evaluation is the result of perfect play. Always true on the 5x5 board. */
+  readonly exact: boolean;
 }
 
 export interface AnalysisSuccess {
   readonly ok: true;
   readonly bestMove: Move;
-  /** Signed evaluation in half-points; positive favors Player 1. */
+  /** The first line's evaluation. */
   readonly evaluationHalfPoints: number;
   readonly principalVariation: readonly Move[];
   readonly lines: readonly AnalysisLine[];
+  /** On the 5x5 board, the number of empty squares. */
   readonly completedDepth: number;
+  /**
+   * On the 5x5 board, the positions searched to find the evaluations: 0 when the table held
+   * them.
+   */
   readonly nodes: number;
+  /** The first line's `exact`. */
+  readonly exact: boolean;
   readonly engineVersion: "@PROJECT_VERSION@";
   readonly apiVersion: 1;
 }
@@ -46,12 +76,21 @@ export type AnalysisErrorCode =
   | "invalid_max_depth"
   | "invalid_multi_pv"
   | "terminal_position"
-  | "search_incomplete";
+  | "search_incomplete"
+  | "unsupported_board_size"
+  | "invalid_handicap";
 
 export interface AnalysisError {
   readonly code: AnalysisErrorCode;
   readonly message: string;
-  readonly field?: "request" | "moves" | "searchTimeMs" | "maxDepth" | "multiPv";
+  readonly field?:
+    | "request"
+    | "moves"
+    | "searchTimeMs"
+    | "maxDepth"
+    | "multiPv"
+    | "boardSize"
+    | "handicapHalfPoints";
   /** Zero-based index in `moves`. */
   readonly moveIndex?: number;
   readonly move?: string;
@@ -68,7 +107,13 @@ export interface AnalysisFailure {
 export type AnalysisResponse = AnalysisSuccess | AnalysisFailure;
 
 export interface AnalyzeOptions {
-  /** Called synchronously after each fully completed common search depth. */
+  /**
+   * Called synchronously after each fully completed common search depth. A timed 7x7 search that
+   * reaches the end of the game reports its last depth twice: the second report has searched
+   * every move in full. On the 5x5 board it is called once, as soon as every evaluation is
+   * known; the result of `analyze` then differs only in carrying the first line's
+   * `principalVariation` on to the end of the game.
+   */
   readonly onProgress?: (update: AnalysisSuccess) => void;
 }
 
@@ -89,6 +134,8 @@ export interface EngineInfo {
   readonly designs: readonly string[];
   /** The net the engine analyzes with: the built-in net unless `net` was given. */
   readonly net: NetInfo;
+  /** The board sizes this engine was created with, in increasing order. */
+  readonly boardSizes: readonly BoardSize[];
 }
 
 export interface Engine {
@@ -102,6 +149,13 @@ export interface CreateEngineOptions {
   readonly wasmUrl?: string | URL;
   /** The bytes of a net file to analyze with instead of the built-in net. */
   readonly net?: ArrayBuffer | ArrayBufferView;
+  /**
+   * The boards to analyze; the default is `[7]`. With 5 the engine downloads and unpacks the
+   * 5x5 table before `createEngine` resolves.
+   */
+  readonly boardSizes?: readonly BoardSize[];
+  /** Override the packaged 5x5 table URL, for example with a Vite `?url` import. */
+  readonly tableUrl?: string | URL;
 }
 
 /** Rejects `createEngine` when `net` is not a net file this engine can use. */
@@ -112,8 +166,16 @@ export class NetLoadError extends Error {
   readonly reason: string;
 }
 
+/** Rejects `createEngine` when the 5x5 table cannot be downloaded or is not a usable table. */
+export class TableLoadError extends Error {
+  readonly name: "TableLoadError";
+  readonly code: "table_unavailable" | "invalid_table";
+  readonly reason: string;
+}
+
 /**
- * Rejects with `NetLoadError` for an unusable net file, and with `TypeError` when `net` is not
- * binary data.
+ * Rejects with `NetLoadError` for an unusable net file, with `TableLoadError` when the 5x5 table
+ * cannot be loaded, and with `TypeError` when `net` is not binary data or `boardSizes` is not a
+ * non-empty array of supported sizes.
  */
 export default function createEngine(options?: CreateEngineOptions): Promise<Engine>;

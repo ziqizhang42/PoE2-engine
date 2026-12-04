@@ -11,14 +11,23 @@
 #include <variant>
 #include <vector>
 
+#include "poe2/board.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/minimax/search.hpp"
 #include "poe2/move.hpp"
+#include "poe2/solved/analysis.hpp"
+#include "poe2/solved/table.hpp"
 
 namespace poe2::wasm {
 
 inline constexpr int kApiVersion = 1;
 inline constexpr std::size_t kDefaultHashBytes = std::size_t{16} * minimax::kMebibyte;
+// Positions with 8 stones, the slowest the table leaves to search, gain nothing from more;
+// 8 MiB makes the slowest of them half again as slow.
+inline constexpr std::size_t kDefaultSolvedSearchBytes = std::size_t{32} * minimax::kMebibyte;
+// The board that is analyzed exactly, from a table of its early positions.
+inline constexpr int kSolvedBoardSize = 5;
+inline constexpr int kLargestHandicapHalfPoints = 1000;
 
 enum class AnalysisErrorCode : std::uint8_t {
   kInvalidRequest = 0,
@@ -30,6 +39,8 @@ enum class AnalysisErrorCode : std::uint8_t {
   kInvalidMultiPv,
   kTerminalPosition,
   kSearchIncomplete,
+  kUnsupportedBoardSize,
+  kInvalidHandicap,
 };
 
 enum class AnalysisErrorField : std::uint8_t {
@@ -38,6 +49,8 @@ enum class AnalysisErrorField : std::uint8_t {
   kSearchTimeMs,
   kMaxDepth,
   kMultiPv,
+  kBoardSize,
+  kHandicapHalfPoints,
 };
 
 struct AnalysisRequest {
@@ -45,6 +58,9 @@ struct AnalysisRequest {
   int search_time_ms = 0;
   std::optional<int> max_depth;
   int multi_pv = 1;
+  int board_size = kBoardSize;
+  // What Player 2 starts with. It shifts every evaluation and changes no move.
+  int handicap_half_points = kPlayerTwoHandicapHalfPoints;
 };
 
 struct AnalysisError {
@@ -62,6 +78,8 @@ struct AnalysisLine {
   std::vector<std::string> equivalent_moves;
   Score evaluation_half_points = 0;
   std::vector<std::string> principal_variation;
+  // Whether the evaluation is the result of perfect play rather than an estimate.
+  bool exact = false;
 
   friend bool operator==(const AnalysisLine&, const AnalysisLine&) = default;
 };
@@ -73,6 +91,7 @@ struct AnalysisSuccess {
   std::vector<AnalysisLine> lines;
   int completed_depth = 0;
   std::uint64_t nodes = 0;
+  bool exact = false;
 
   friend bool operator==(const AnalysisSuccess&, const AnalysisSuccess&) = default;
 };
@@ -80,20 +99,60 @@ struct AnalysisSuccess {
 using AnalysisResponse = std::variant<AnalysisSuccess, AnalysisError>;
 using AnalysisProgressSink = std::function<void(const AnalysisSuccess&)>;
 
+struct AnalyzerOptions {
+  std::size_t hash_bytes = kDefaultHashBytes;
+  // A null net selects the built-in net.
+  std::shared_ptr<const minimax::Net> net;
+  // Whether the 7x7 board is analyzed. Its search takes `hash_bytes` only when it is.
+  bool full_board = true;
+  // The solved board is analyzed when its table is given.
+  std::shared_ptr<const solved::Table<kSolvedBoardSize>> solved_table;
+  std::size_t solved_search_bytes = kDefaultSolvedSearchBytes;
+};
+
 class Analyzer final {
  public:
   // A null net selects the built-in net.
   explicit Analyzer(std::size_t hash_bytes = kDefaultHashBytes,
                     std::shared_ptr<const minimax::Net> net = nullptr);
+  explicit Analyzer(AnalyzerOptions options);
 
   [[nodiscard]] AnalysisResponse analyze(const AnalysisRequest& request,
                                          const AnalysisProgressSink& progress = {});
+  // The board sizes this analyzer answers for, in increasing order.
+  [[nodiscard]] std::vector<int> board_sizes() const;
+  // Why a request for this board size is refused, when it is.
+  [[nodiscard]] std::optional<AnalysisError> board_size_error(int board_size) const;
   [[nodiscard]] std::size_t hash_storage_bytes() const noexcept;
   [[nodiscard]] const minimax::Net& net() const noexcept;
 
  private:
-  minimax::Search search_;
+  std::shared_ptr<const minimax::Net> net_;
+  std::optional<minimax::Search> search_;
+  std::optional<solved::Analyzer<kSolvedBoardSize>> solved_;
 };
+
+// Answers a request for the solved N x N board; `request.board_size` is not read. Every
+// evaluation is exact, `completed_depth` is the number of empty squares, and `nodes` counts the
+// positions searched to find the evaluations: none when the table holds them. `progress` is
+// called once, as soon as the evaluations are known. The result differs from that report only
+// in carrying the first line's moves on to the end of the game.
+template <int N>
+[[nodiscard]] AnalysisResponse analyze_solved(solved::Analyzer<N>& analyzer,
+                                              const AnalysisRequest& request,
+                                              const AnalysisProgressSink& progress = {});
+
+extern template AnalysisResponse analyze_solved<3>(solved::Analyzer<3>&, const AnalysisRequest&,
+                                                   const AnalysisProgressSink&);
+extern template AnalysisResponse analyze_solved<4>(solved::Analyzer<4>&, const AnalysisRequest&,
+                                                   const AnalysisProgressSink&);
+extern template AnalysisResponse analyze_solved<5>(solved::Analyzer<5>&, const AnalysisRequest&,
+                                                   const AnalysisProgressSink&);
+
+// The most lines a request may ask for: 5 on the 7x7 board, every move on a solved one.
+[[nodiscard]] int largest_multi_pv(int board_size) noexcept;
+// The squares of a board as the messages name them, for example "a1-g7".
+[[nodiscard]] std::string square_range(int board_size);
 
 [[nodiscard]] std::string_view analysis_error_code_name(AnalysisErrorCode code) noexcept;
 [[nodiscard]] std::string_view analysis_error_field_name(AnalysisErrorField field) noexcept;

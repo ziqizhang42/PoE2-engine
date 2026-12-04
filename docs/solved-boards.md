@@ -107,6 +107,24 @@ searched: `Analyzer<N>` gives one line per group of equivalent moves with its ex
 taking each move's value from the table when the table reaches the position after it and from
 the search otherwise. A search just past the table starts from the bound the table gives.
 
+With that table the slowest positions are the ones with 8 stones, where every move is
+searched. One analyzer with 32 MiB of search memory, random positions, on this machine
+(release build; the browser figures are the package in a Worker, the same in Chromium 151 and
+WebKit 26.5 within a few percent):
+
+| | Native | Browser |
+| --- | --- | --- |
+| Unpacking the table | 0.9 s | 1.2 s, with the rest of `createEngine` |
+| Up to 7 stones: every value | at once | at once |
+| Up to 7 stones: the best line to the end | 0.04 s, 0.6 s at worst | 0.06 s, 0.3 s at worst |
+| 8 stones: every value | 0.33 s, 0.9 s at worst | 0.45 s, 1.0 s at worst |
+| 9 stones: every value | 0.20 s, 0.8 s at worst | 0.26 s, 0.65 s at worst |
+| 10 stones: every value | 0.07 s, 0.2 s at worst | 0.09 s, 0.24 s at worst |
+
+Each figure is the median and the slowest of 60 to 100 positions. More search memory than
+16 MiB gains nothing at 8 stones; 8 MiB makes the slowest position half again as slow and
+4 MiB nearly three times.
+
 ## The table file
 
 ```bash
