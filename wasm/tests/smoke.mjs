@@ -165,7 +165,9 @@ assert.deepEqual(engine.info.designs, ["pattern-gain-v1", "pattern-gain-v2"]);
 assert.equal(engine.info.engineVersion, engineVersion);
 assert.equal(engine.info.apiVersion, 1);
 assert.equal(engine.info.net.sha256, sha256(defaultNet));
-assert.equal(engine.info.net.design, "pattern-gain-v1");
+const defaultDesign = new TextDecoder().decode(defaultNet.subarray(16, 48)).replace(/\0+$/, "");
+assert.equal(engine.info.net.design, defaultDesign);
+assert(engine.info.designs.includes(defaultDesign));
 assert.match(engine.info.net.id, /^[0-9a-f]{12}$/);
 assert(Object.isFrozen(engine.info) && Object.isFrozen(engine.info.net));
 
@@ -180,9 +182,11 @@ for (const net of [defaultNet, defaultNet.buffer.slice(0), shiftedView]) {
   assert.deepEqual(analyzeBoth(loaded), builtInResults);
 }
 
-// Intercepts start after the 80-byte header and the 3 + 5 knot bytes; ply 1 is the second.
+// Intercepts start after the header, whose size depends on the design and is stored at byte 12,
+// and the 3 + 5 knot bytes; ply 1 is the second.
 const changed = Uint8Array.from(defaultNet);
-const intercepts = new DataView(changed.buffer, 88, 50 * 4);
+const headerSize = new DataView(changed.buffer).getUint32(12, true);
+const intercepts = new DataView(changed.buffer, headerSize + 8, 50 * 4);
 for (let ply = 0; ply < 50; ply += 1) {
   intercepts.setInt32(ply * 4, intercepts.getInt32(ply * 4, true) + 3200, true);
 }
