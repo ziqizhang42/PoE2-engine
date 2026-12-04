@@ -38,6 +38,8 @@ constexpr std::array<std::string_view, 2> kSupportedDesigns{
 // weights (i16), and output weights (i16).
 constexpr std::size_t kLineWeightCount = kPatternGainLineKnotCount * kPatternGainOrbitCount;
 constexpr std::size_t kGainWeightCount = kPatternGainKnotCount * kPatternGainFeatureCount;
+constexpr std::size_t kLayerBiasCount = kPatternGainKnotCount * kGainLayerUnitCount;
+constexpr std::size_t kLayerWeightCount = kLayerBiasCount * kGainLayerInputCount;
 constexpr std::size_t kPatternGainTableCount = 5;
 constexpr std::array<std::uint32_t, 8> kTableSizes{{
     kPatternGainLineKnotCount,
@@ -45,8 +47,8 @@ constexpr std::array<std::uint32_t, 8> kTableSizes{{
     kPatternGainPlyCount,
     kLineWeightCount,
     kGainWeightCount,
-    kPatternGainKnotCount* kGainLayerUnitCount,
-    kPatternGainKnotCount * kGainLayerUnitCount * kGainLayerInputCount,
+    kLayerBiasCount,
+    kLayerWeightCount,
     kGainLayerUnitCount,
 }};
 
