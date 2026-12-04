@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.7.0 - 2026-12-04 · net run2/g000
+
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and the engine plays 7x7 as in 0.6.1. The browser package also analyzes the 5x5 board, which is solved, takes a handicap, and says which evaluations are exact.
+
+### Browser package
+
+- The 5x5 board is analyzed exactly. An engine created with `boardSizes: [5]` loads a table of every position with at most 8 stones (`poe2-table-5x5.bin`, 2.7 MB, in the package and in its `exports`; `tableUrl` names it as `wasmUrl` names the `.wasm` file) and searches later positions to the end of the game. A request with `boardSize: 5` gets one line for each group of moves that turn or mirror into each other, up to 25, each with its exact evaluation ([docs/wasm.md](docs/wasm.md#board-sizes)).
+- On the development machine, in Chromium and WebKit, `createEngine` takes 1.2 seconds with the table. A position with at most 7 stones is answered at once, with its best line 0.06 seconds later. The slowest positions, with 8 stones, take 0.45 seconds, and 1.0 at worst.
+- `handicapHalfPoints`, from 0 to 1000, on both boards. It defaults to 11, the game's 5.5 points, shifts every evaluation by the same amount, and changes no move.
+- `exact` on every result and every line says whether the evaluation is the result of perfect play. On 5x5 it always is. On 7x7 it is when the search reached the end of the game with every move searched in full: of the two reports of a timed search's last depth, the second.
+- `engine.info.boardSizes` lists the boards an engine was created with, and `supportedBoardSizes` the boards the package knows. New errors: `unsupported_board_size` and `invalid_handicap` from `analyze`, and `TableLoadError` from `createEngine`.
+- A request that names no board size and no handicap returns what 0.6.1 returned, with `exact` added, and `apiVersion` is still 1. `boardSizes` defaults to `[7]`, which downloads nothing new.
+- The package is 2.9 MB packed, up from 139 KB; nearly all of that is the table.
+- With the built-in net the package searches about 0.54 of the positions a second that it does with `run1/g002`, and has since 0.6.1. The 0.89 in the notes of 0.6.1 is the native build ([research log](docs/research-log.md)).
+
+### Solved boards
+
+- `engines/solved` solves the 3x3, 4x4, and 5x5 boards: 7, 0, and 8 points for Player 1 before the handicap ([docs/solved-boards.md](docs/solved-boards.md)). It holds an exact search, a builder for the database of every position (162 GB on 5x5), and `poe2_solved_table`, which cuts the table the package ships from that database and reproduces it byte for byte.
+
 ## 0.6.1 - 2026-12-04 · net run2/g000
 
 - The built-in net is `run2/g000` (`167376a49b9f`), the first generation of `run2` and the first built-in net of design `pattern-gain-v2`. `run1/g002` taught it: its data is 602,490 positions from 80,000 generated games, all labeled by g002. It beat g002 189-145 over 334 games at 100 ms a move on `holdout-v2` (56.6%, 95% interval 50.6% to 62.9%).

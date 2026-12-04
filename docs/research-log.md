@@ -4,6 +4,93 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-04: how fast is the layer of `pattern-gain-v2` in a browser?
+
+About half the speed of a net without it: 0.54 of the positions a second, where the native
+release build gets 0.89. Found while timing the browser package for 0.7.0; nothing was changed
+for it.
+
+Positions searched in 1,000 ms, median of five searches, each on a new engine (Node 24;
+Chromium 151 and WebKit 26.5 in a Worker give the same shares):
+
+| Package | Net | After `d4 c3` | 10 stones on the board |
+|---|---|---:|---:|
+| 0.4.0 | built-in `run1/g002` | 5.38M | 5.24M |
+| 0.6.1 | built-in `run2/g000` | 2.92M (0.54) | 2.82M (0.54) |
+| 0.7.0 | built-in `run2/g000` | 2.92M (0.54) | 2.84M (0.54) |
+| 0.7.0 | `run1/g002` given as `net` | 5.40M (1.00) | 5.32M (1.02) |
+
+- The engine code costs nothing in the browser: with a `pattern-gain-v1` net the current
+  package searches what 0.4.0 does.
+- The layer costs 46% there and 11% natively. The native release build runs it with 512-bit
+  vector instructions; the browser package runs the portable code, one unit after another.
+- `run2/g000` passed its gate natively at equal time, so with 0.89 of g002's speed. Whether it
+  is still the stronger net at 0.54 has not been tested.
+
+What could be tried: the layer with WebAssembly's 128-bit vector instructions, which every
+current browser has; or a match between the two nets in a build without the 512-bit code, at
+equal time, to learn whether the browser should keep g000 at all. A site can already choose:
+`createEngine({ net })` takes `run1/g002`.
+
+## 2026-12-04: how small can the solution of the 5x5 board be made for a browser?
+
+2.7 MB, with no wait longer than about a second. The database of every 5x5 position is
+162 GB, one byte for each of 162 billion positions. A browser needs a table of the early
+positions and a search for the rest, so the question was where to cut and how small the table
+packs. The two tables below were measured with the first packer and solver, before either was
+in the repository.
+
+| Table through | Positions | Packed | Unpacking in WebAssembly |
+|---|---:|---:|---:|
+| 7 stones | 2,651,273 | 0.55 MB | 0.4 s |
+| 8 stones | 12,176,873 | 2.69 MB | 2.0 s |
+| 9 stones | 44,506,583 | 9.35 MB | 8.6 s |
+
+A table through K stones answers every position with fewer than K stones without searching.
+The slowest request is then a position with K stones, where every move is searched. Exact
+value of every move for the same 200 random positions at each count, median and worst:
+
+| Stones | Native | WebAssembly |
+|---:|---|---|
+| 7 | 1.19 / 5.76 s | 1.83 / 9.26 s (Node 24) |
+| 8 | 0.42 / 1.45 s | 0.64 / 2.36 s (Node 24) |
+| 9 | 0.17 / 0.50 s | 0.25 / 0.75 s (Chromium 151), 0.23 / 0.69 s (WebKit 26.5) |
+| 10 | 0.06 / 0.18 s | 0.09 / 0.27 s (Chromium 151) |
+
+- Packing. A position's value is at least `gain(s) - value(position without stone s)` for every
+  stone `s` of the last mover, and 43% to 49% of positions sit exactly on the largest of those
+  bounds. Coding the distance above it with an adaptive range coder takes about 1.77 bits a
+  position, against 4.6 for the values coded on their own; gzip of the plain bytes of the
+  8-stone table is 6.9 MB.
+- Not worth it: an upper bound from positions of the same ply would reach about 1.1 bits, but
+  a real unpacker gets only 11% of that and runs 15 times slower. Two-move look-ahead, the
+  parent's own distance, and the regret of the move played added nothing. Storing only who
+  wins at one handicap would take 0.2 to 0.7 MB at 8 stones, but then no other handicap and no
+  ranking of moves by points.
+- Search. 96% of its cut-offs already come on the first move tried. Skipping the symmetry
+  step gained nothing, and positions from near-perfect play take as long as random ones. At
+  the first ply past the table, starting each move from the bound the table gives takes about
+  a third off the typical time and half off the worst.
+- WebAssembly has no bit-gather instruction. With a bit loop in its place the search ran at
+  2.3 times the native time; with one multiplication per line, at 1.55 times.
+
+Conclusion: the table stops at 8 stones.
+
+As built, the package is faster than those tables: it unpacks the 8-stone table in 1.2 s, and
+a position with 8 stones takes 0.45 s, 1.0 s at worst (a Worker in Chromium 151 and
+WebKit 26.5; [solved-boards.md](solved-boards.md) has the full table). It searches one move
+for each group of moves that turn or mirror into each other and starts each from the table's
+bound. One more ply in the table would cut the worst wait from 1.0 s to 0.65 s for 6.7 MB
+more to download and several seconds more to unpack.
+
+- One analyzer must stay fast for as long as a page is open. The search's memory first kept
+  the positions furthest from the end of the game, whatever analysis they came from, so the
+  leftovers of old analyses filled it: 8-stone positions went from 0.4 s to 3 to 5 s after a
+  hundred of them. Letting everything from earlier analyses give way first keeps the hundredth
+  as fast as the first.
+- 16 MiB of search memory is enough at 8 stones; more gains nothing, 8 MiB makes the worst
+  position half again as slow. The package uses 32 MiB.
+
 ## 2026-11-21: why do turned copies of a position get different labels?
 
 Because tied moves are tried in square order, and since 0.5.0 that order can change a label.
