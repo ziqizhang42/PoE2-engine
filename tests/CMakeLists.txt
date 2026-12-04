@@ -62,6 +62,21 @@ target_compile_definitions(poe2_minimax_tests
     POE2_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
 
+add_executable(poe2_solved_tests
+  solved_analysis_test.cpp
+  solved_database_test.cpp
+  solved_rules_test.cpp
+  solved_solver_test.cpp
+  solved_table_test.cpp
+)
+
+target_link_libraries(poe2_solved_tests
+  PRIVATE
+    poe2::game
+    poe2::solved_database
+    Catch2::Catch2WithMain
+)
+
 add_executable(poe2_match_runner_tests
   match_runner_test.cpp
   opening_balance_test.cpp
@@ -92,6 +107,7 @@ catch_discover_tests(poe2_core_tests)
 catch_discover_tests(poe2_engine_stdio_tests)
 catch_discover_tests(poe2_minimax_tests)
 catch_discover_tests(poe2_match_runner_tests)
+catch_discover_tests(poe2_solved_tests)
 
 add_test(
   NAME minimax_label_data_reproducible
@@ -161,5 +177,7 @@ add_custom_target(poe2_tests
     poe2_minimax_data
     poe2_minimax_tests
     poe2_match_runner_tests
+    poe2_solved_tests
+    poe2_solved_table
     poe2_malformed_test_engine
 )

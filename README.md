@@ -44,7 +44,7 @@ build/release/runner/poe2_runner match \
 ## Documentation
 
 - Playing: [rules](docs/rules.md), [game API](docs/api.md), [match runner](docs/runner.md),
-  [browser package](docs/wasm.md)
+  [browser package](docs/wasm.md), [solved boards](docs/solved-boards.md)
 - Strength: [gates](docs/evaluation.md), [nets](docs/nets.md),
   [training workflow](docs/training-workflow.md), [research log](docs/research-log.md)
 - Releases: [changelog](CHANGELOG.md), [releasing](docs/releasing.md)

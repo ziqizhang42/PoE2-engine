@@ -66,3 +66,4 @@ if(POE2_BUILD_NATIVE_APPS)
 endif()
 
 add_subdirectory(minimax)
+add_subdirectory(solved)
