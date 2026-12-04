@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1 - 2026-12-04 · net run2/g000
+
+- The built-in net is `run2/g000` (`167376a49b9f`), the first generation of `run2` and the first built-in net of design `pattern-gain-v2`. `run1/g002` taught it: its data is 602,490 positions from 80,000 generated games, all labeled by g002. It beat g002 189-145 over 334 games at 100 ms a move on `holdout-v2` (56.6%, 95% interval 50.6% to 62.9%).
+- The engine is the same as in 0.6.0. With this net it searches about 0.89 of the positions a second that it does with `run1/g002`; the gate was played at equal time.
+
 ## 0.6.0 - 2026-12-04 · net run1/g002
 
 The built-in net is unchanged: `run1/g002` (`232a3cc37caf`), and it plays as in 0.5.0. The engine can run a second net design, `pattern-gain-v2`. The first net of that design has passed its gate and is not the built-in net.
