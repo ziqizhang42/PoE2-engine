@@ -114,9 +114,9 @@ export interface AnalyzeOptions {
   /**
    * Called synchronously after each fully completed common search depth. A timed 7x7 search that
    * reaches the end of the game reports its last depth twice: the second report has searched
-   * every move in full and is the `exact` one. On the 5x5 board it is called once, as soon as every evaluation is
-   * known; the result of `analyze` then differs only in carrying the first line's
-   * `principalVariation` on to the end of the game.
+   * every move in full and is the `exact` one. On the 5x5 board it is called once, as soon as
+   * every evaluation is known; the result of `analyze` then differs only in carrying the first
+   * line's `principalVariation` on to the end of the game.
    */
   readonly onProgress?: (update: AnalysisSuccess) => void;
 }
