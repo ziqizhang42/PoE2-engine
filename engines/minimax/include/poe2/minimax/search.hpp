@@ -60,6 +60,8 @@ struct AnalysisLine {
 struct AnalysisResult {
   std::vector<AnalysisLine> lines;
   int completed_depth = 0;
+  // Every line's score is the result of perfect play.
+  bool exact = false;
   std::uint64_t nodes = 0;
 
   friend bool operator==(const AnalysisResult&, const AnalysisResult&) = default;

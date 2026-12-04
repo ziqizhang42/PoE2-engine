@@ -119,6 +119,7 @@ void set_best_line_aliases(AnalysisSuccess& success) {
         .equivalent_moves = format_moves(source.equivalent_moves),
         .evaluation_half_points = player_one_score + handicap_shift,
         .principal_variation = format_moves(source.principal_variation),
+        .exact = result.exact,
     });
   }
 

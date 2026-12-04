@@ -74,8 +74,12 @@ assert.deepEqual(
   apiVersion: 1,
   },
 );
-assert.equal(first.exact, false);
-assert.equal(first.lines[0].exact, false);
+// Four squares are empty: two plies and the last two placements are the whole game.
+assert.equal(first.exact, true);
+assert.equal(first.lines[0].exact, true);
+const cutShort = engine.analyze({ ...request, maxDepth: 1 });
+assert.equal(cutShort.exact, false);
+assert.equal(cutShort.lines[0].exact, false);
 assert.equal(first.lines.length, 1);
 assert.equal(first.lines[0].rank, 1);
 assert.equal(first.lines[0].move, first.bestMove);
@@ -99,7 +103,30 @@ assert.deepEqual(
   updates.map((update) => update.completedDepth),
   [1, 2],
 );
+assert.deepEqual(
+  updates.map((update) => update.exact),
+  [false, true],
+);
+assert(multiResult.lines.every((line) => line.exact));
 assert.deepEqual(multiResult, updates.at(-1));
+
+// A timed search reports its last depth twice: an estimate, then every move in full.
+const timedUpdates = [];
+const timedResult = engine.analyze(
+  { moves: moves.slice(0, 41), searchTimeMs: 60000, multiPv: 2 },
+  {
+    onProgress(update) {
+      timedUpdates.push(update);
+    },
+  },
+);
+assert.deepEqual(
+  timedUpdates.map((update) => [update.completedDepth, update.exact]),
+  [[1, false], [2, false], [3, false], [4, false], [5, false], [6, false], [6, true]],
+);
+assert.deepEqual(timedResult, timedUpdates.at(-1));
+assert.equal(timedResult.exact, true);
+assert(timedResult.lines.every((line) => line.exact));
 assert.equal(multiResult.lines.length, 3);
 assert.equal(multiResult.bestMove, multiResult.lines[0].move);
 assert.equal(multiResult.evaluationHalfPoints, multiResult.lines[0].evaluationHalfPoints);

@@ -43,7 +43,11 @@ export interface AnalysisLine {
   readonly evaluationHalfPoints: number;
   /** A legal prefix beginning with `move`. */
   readonly principalVariation: readonly Move[];
-  /** Whether the evaluation is the result of perfect play. Always true on the 5x5 board. */
+  /**
+   * Whether the evaluation is the result of perfect play. Always true on the 5x5 board; on the
+   * 7x7 board, true when the search reached the end of the game with every move searched in
+   * full.
+   */
   readonly exact: boolean;
 }
 
@@ -110,7 +114,7 @@ export interface AnalyzeOptions {
   /**
    * Called synchronously after each fully completed common search depth. A timed 7x7 search that
    * reaches the end of the game reports its last depth twice: the second report has searched
-   * every move in full. On the 5x5 board it is called once, as soon as every evaluation is
+   * every move in full and is the `exact` one. On the 5x5 board it is called once, as soon as every evaluation is
    * known; the result of `analyze` then differs only in carrying the first line's
    * `principalVariation` on to the end of the game.
    */

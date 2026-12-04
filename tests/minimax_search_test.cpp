@@ -1080,6 +1080,111 @@ TEST_CASE("a timed search that finishes its last depth returns the exact result"
   REQUIRE(reply.score == -15);
 }
 
+TEST_CASE("a search calls its result exact only when it searched the last depth in full",
+          "[minimax][reductions][exact]") {
+  const poe2::Position position = position_where_reductions_miss_the_best_move();
+  const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
+
+  poe2::minimax::Search timed_search{options};
+  const poe2::engine::EngineResult timed =
+      timed_search.run(position, timed_limits(std::chrono::seconds{30}), {});
+  REQUIRE(timed.depth == 9);
+  REQUIRE(timed.exact);
+
+  poe2::minimax::Search depth_search{options};
+  REQUIRE_FALSE(depth_search.run(position, poe2::engine::EngineLimits{.depth = 8}, {}).exact);
+  REQUIRE(depth_search.run(position, poe2::engine::EngineLimits{.depth = 9}, {}).exact);
+  // A depth beyond the end of the game stops at the end of the game.
+  const poe2::engine::EngineResult beyond =
+      depth_search.run(position, poe2::engine::EngineLimits{.depth = 49}, {});
+  REQUIRE(beyond.depth == 9);
+  REQUIRE(beyond.exact);
+
+  poe2::minimax::Search finished_search{options};
+  const poe2::engine::EngineResult finished =
+      finished_search.run(position, node_limits(10'000'000), {});
+  REQUIRE(finished.depth == 9);
+  REQUIRE(finished.exact);
+  poe2::minimax::Search cut_short_search{options};
+  const poe2::engine::EngineResult cut_short =
+      cut_short_search.run(position, node_limits(finished.nodes - 1), {});
+  REQUIRE(cut_short.depth == 8);
+  REQUIRE_FALSE(cut_short.exact);
+}
+
+TEST_CASE("a timed analysis reports its last depth as an estimate and then as exact",
+          "[minimax][reductions][exact][analysis]") {
+  const poe2::Position position = position_where_reductions_miss_the_best_move();
+  const poe2::minimax::SearchOptions options{.evaluator = poe2::minimax::Evaluator::kStatic};
+
+  for (const int multi_pv : {1, 3}) {
+    INFO("lines: " << multi_pv);
+    poe2::minimax::Search search{options};
+    std::vector<poe2::minimax::AnalysisResult> updates;
+    const poe2::minimax::AnalysisResult result = search.analyze(
+        position, timed_limits(std::chrono::seconds{30}), multi_pv,
+        [&updates](const poe2::minimax::AnalysisResult& update) { updates.push_back(update); });
+
+    // Depths 1 to 9 with late moves reduced, then depth 9 with every move in full.
+    REQUIRE(updates.size() == 10);
+    for (std::size_t index = 0; index + 1 < updates.size(); ++index) {
+      REQUIRE(updates[index].completed_depth == static_cast<int>(index) + 1);
+      REQUIRE_FALSE(updates[index].exact);
+    }
+    REQUIRE(updates.back().completed_depth == 9);
+    REQUIRE(updates.back().exact);
+    REQUIRE(result == updates.back());
+    REQUIRE(result.lines.size() == static_cast<std::size_t>(multi_pv));
+
+    // Each line's score is what a search of every reply to the end of the game gives.
+    for (const poe2::minimax::AnalysisLine& line : result.lines) {
+      poe2::Position after_move = position;
+      REQUIRE(after_move.play(line.move.square));
+      poe2::minimax::Search reply_search{options};
+      const poe2::engine::EngineResult reply =
+          reply_search.run(after_move, poe2::engine::EngineLimits{.depth = 8}, {});
+      REQUIRE(reply.exact);
+      REQUIRE(reply.score == -line.score);
+    }
+  }
+}
+
+TEST_CASE("an exact result with the built-in net is the value of the game",
+          "[minimax][exact][analysis]") {
+  // Nine empty squares each: the net's search ends at depth 7 and resolves the last two
+  // placements itself; the static search plays out all nine.
+  const std::array<std::array<int, 9>, 3> empty_sets{{
+      {8, 10, 16, 25, 28, 30, 33, 36, 37},
+      {0, 3, 12, 19, 24, 31, 40, 44, 48},
+      {5, 6, 13, 20, 22, 23, 29, 38, 45},
+  }};
+  for (const std::array<int, 9>& indices : empty_sets) {
+    poe2::Bitboard empty_squares = 0;
+    for (const int index : indices) {
+      empty_squares |= poe2::Bitboard{1} << index;
+    }
+    const poe2::Position position = position_with_empty_squares(empty_squares);
+
+    poe2::minimax::Search search;
+    const poe2::minimax::AnalysisResult result =
+        search.analyze(position, timed_limits(std::chrono::seconds{60}), 3);
+    REQUIRE(result.completed_depth == 7);
+    REQUIRE(result.exact);
+    REQUIRE(result.lines.size() == 3);
+
+    for (const poe2::minimax::AnalysisLine& line : result.lines) {
+      poe2::Position after_move = position;
+      REQUIRE(after_move.play(line.move.square));
+      poe2::minimax::Search played_out{
+          poe2::minimax::SearchOptions{.evaluator = poe2::minimax::Evaluator::kStatic}};
+      const poe2::engine::EngineResult reply =
+          played_out.run(after_move, poe2::engine::EngineLimits{.depth = 8}, {});
+      REQUIRE(reply.exact);
+      REQUIRE(reply.score == -line.score);
+    }
+  }
+}
+
 TEST_CASE("a depth-limited search takes no scores from an earlier timed search",
           "[minimax][reductions][tt]") {
   const poe2::Position position = position_after("d4 c3 e5 b2 f6 a1");

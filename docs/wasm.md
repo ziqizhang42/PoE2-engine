@@ -73,7 +73,7 @@ Successful responses contain `lines`, `completedDepth`, cumulative `nodes`, and 
 
 `evaluationHalfPoints` is twice Player 1's final points minus Player 2's, less the handicap: positive favors Player 1, and 0 is a draw. `handicapHalfPoints` is what Player 2 starts with, an integer from 0 through 1000. It defaults to 11, the game's 5.5 points, on every board. The engine ranks moves by points, so a handicap shifts every evaluation by the same amount and changes no move, no order of lines, and no node count.
 
-`exact` is on the result and on every line. It is true when the evaluation is the result of perfect play and false when it is the engine's estimate. On the 5x5 board it is always true.
+`exact` is on the result and on every line. It is true when the evaluation is the result of perfect play and false when it is the engine's estimate. On the 5x5 board it is always true. On the 7x7 board it is true when the search reached the end of the game with every move searched in full: of the two reports of a timed search's last depth, the first is an estimate and the second is exact, and a search stopped by `maxDepth` before the end of the game is an estimate.
 
 ## Board sizes
 

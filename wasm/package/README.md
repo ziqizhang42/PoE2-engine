@@ -29,7 +29,7 @@ const result = engine.analyze(
 
 Successful responses contain ranked `lines`, `completedDepth`, cumulative `nodes`, and `exact`; failures contain a structured `error`. `lines` remains in engine preference order, so do not re-sort it numerically.
 
-`evaluationHalfPoints` is twice Player 1's final points minus Player 2's, less the handicap: positive favors Player 1, and 0 is a draw. `handicapHalfPoints` (0–1000, default 11, the game's 5.5 points) shifts every evaluation and changes no move. `exact` is true when an evaluation is the result of perfect play and false when it is the engine's estimate.
+`evaluationHalfPoints` is twice Player 1's final points minus Player 2's, less the handicap: positive favors Player 1, and 0 is a draw. `handicapHalfPoints` (0–1000, default 11, the game's 5.5 points) shifts every evaluation and changes no move. `exact` is true when an evaluation is the result of perfect play and false when it is the engine's estimate: always true on 5x5, and true on 7x7 when the search reached the end of the game with every move searched in full.
 
 ## The 5x5 board
 

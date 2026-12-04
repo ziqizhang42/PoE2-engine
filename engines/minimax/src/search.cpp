@@ -84,6 +84,16 @@ struct SearchBudget {
   return limits.depth.has_value() && *limits.depth > 0;
 }
 
+[[nodiscard]] int terminal_depth_with(Evaluator evaluator, const Position& position) noexcept {
+  const int empty_count = position.board().empty_count();
+  if (empty_count == 0) {
+    return 0;
+  }
+  // A closure leaf resolves up to two remaining placements. Keep one explicit root ply so the
+  // search still returns a move when two or fewer squares remain.
+  return evaluator == Evaluator::kStatic ? empty_count : std::max(1, empty_count - 2);
+}
+
 class SearchState final {
  public:
   SearchState(SearchBudget budget, TranspositionTable& table, HistoryScores& history_scores,
@@ -92,6 +102,7 @@ class SearchState final {
         node_limit_(budget.node_limit),
         reduce_late_moves_(budget.reduce_late_moves),
         reduce_last_depth_(budget.reduce_last_depth),
+        terminal_depth_(terminal_depth_with(evaluator.kind, root)),
         table_(table),
         history_scores_(history_scores),
         evaluator_(evaluator.kind),
@@ -134,6 +145,13 @@ class SearchState final {
   [[nodiscard]] bool reduces_late_moves() const noexcept { return reduce_late_moves_; }
   [[nodiscard]] bool reduces_last_depth() const noexcept { return reduce_last_depth_; }
   void stop_reducing_late_moves() noexcept { reduce_late_moves_ = false; }
+
+  // A finished depth gives the result of perfect play when it reaches the end of the game and
+  // no move in it was reduced. Its leaves are then final positions or closures of the last two
+  // placements, and the table gives it no score from a search that reduced moves.
+  [[nodiscard]] bool is_exact(int depth) const noexcept {
+    return !reduce_late_moves_ && depth == terminal_depth_;
+  }
 
   void record_tt_cutoff() noexcept { ++tt_cutoffs_; }
   void record_alpha_beta_cutoff(Player player, int move_index, int depth,
@@ -287,6 +305,7 @@ class SearchState final {
   std::uint64_t node_limit_;
   bool reduce_late_moves_;
   bool reduce_last_depth_;
+  int terminal_depth_;
   TranspositionTable& table_;
   HistoryScores& history_scores_;
   Evaluator evaluator_;
@@ -1021,6 +1040,7 @@ template <typename Policy>
       .score = *engine_result.score,
       .principal_variation = engine_result.principal_variation,
   });
+  result.exact = engine_result.exact;
   return result;
 }
 
@@ -1076,6 +1096,7 @@ void commit_iteration(engine::EngineResult& result, const NodeResult& iteration,
   result.best_move = iteration.best_move;
   result.score = state.public_score(iteration.value);
   result.depth = depth;
+  result.exact = state.is_exact(depth);
   result.completed_nodes = state.nodes();
 
   FixedPrincipalVariation principal_variation;
@@ -1339,6 +1360,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 
     result.lines = std::move(iteration_lines);
     result.completed_depth = depth;
+    result.exact = state.is_exact(depth);
     result.nodes = state.nodes();
     if (progress) {
       progress(result);
@@ -1549,13 +1571,7 @@ std::string_view evaluator_name(Evaluator evaluator) noexcept {
 }
 
 int Search::terminal_depth(const Position& position) const noexcept {
-  const int empty_count = position.board().empty_count();
-  if (empty_count == 0) {
-    return 0;
-  }
-  // A closure leaf resolves up to two remaining placements. Keep one explicit root ply so the
-  // search still returns a move when two or fewer squares remain.
-  return evaluator_ == Evaluator::kStatic ? empty_count : std::max(1, empty_count - 2);
+  return terminal_depth_with(evaluator_, position);
 }
 
 }  // namespace poe2::minimax

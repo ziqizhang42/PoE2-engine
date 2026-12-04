@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cctype>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include "poe2/minimax/net.hpp"
+#include "poe2/minimax/search.hpp"
 #include "poe2/wasm/adapter.hpp"
 
 namespace {
@@ -285,6 +287,63 @@ TEST_CASE("WASM adapter streams complete depths and returns the final snapshot",
     }
   }
   REQUIRE(result == updates.back());
+}
+
+TEST_CASE("WASM adapter calls a result exact when the search reached the end of the game",
+          "[wasm][adapter][exact]") {
+  // Eight empty squares: the search ends at depth 6.
+  constexpr int kPlies = 41;
+  constexpr int kLastDepth = 6;
+  poe2::wasm::AnalysisRequest request{
+      .moves = row_major_history(kPlies), .search_time_ms = 60000, .multi_pv = 3};
+  poe2::wasm::Analyzer analyzer;
+  std::vector<poe2::wasm::AnalysisSuccess> updates;
+  const poe2::wasm::AnalysisSuccess result = require_success(analyzer.analyze(
+      request,
+      [&updates](const poe2::wasm::AnalysisSuccess& update) { updates.push_back(update); }));
+
+  // Every depth with late moves reduced, then the last depth again with every move in full.
+  REQUIRE(updates.size() == kLastDepth + 1);
+  for (std::size_t index = 0; index + 1 < updates.size(); ++index) {
+    REQUIRE(updates[index].completed_depth == static_cast<int>(index) + 1);
+    REQUIRE_FALSE(updates[index].exact);
+    REQUIRE_FALSE(updates[index].lines.front().exact);
+  }
+  REQUIRE(result == updates.back());
+  REQUIRE(result.completed_depth == kLastDepth);
+  REQUIRE(result.exact);
+  REQUIRE(result.lines.size() == 3);
+
+  // Player 2 is to move, and every line is worth what playing out every reply gives.
+  poe2::Position position;
+  for (int index = 0; index < kPlies; ++index) {
+    REQUIRE(position.play(poe2::square_from_index(index)));
+  }
+  REQUIRE(position.side_to_move() == poe2::Player::kTwo);
+  for (const poe2::wasm::AnalysisLine& line : result.lines) {
+    REQUIRE(line.exact);
+    const std::optional<poe2::Move> move = poe2::parse_move(line.move);
+    REQUIRE(move.has_value());
+    if (!move.has_value()) {
+      return;
+    }
+    poe2::Position after_move = position;
+    REQUIRE(after_move.play(move->square));
+    poe2::minimax::Search played_out{
+        poe2::minimax::SearchOptions{.evaluator = poe2::minimax::Evaluator::kStatic}};
+    const poe2::engine::EngineResult reply =
+        played_out.run(after_move, poe2::engine::EngineLimits{.depth = poe2::kCellCount}, {});
+    REQUIRE(reply.exact);
+    REQUIRE(reply.score == line.evaluation_half_points);
+  }
+
+  // A depth limit short of the end of the game gives an estimate; one that reaches it does not.
+  request.max_depth = kLastDepth - 1;
+  REQUIRE_FALSE(require_success(analyzer.analyze(request)).exact);
+  request.max_depth = kLastDepth;
+  REQUIRE(require_success(analyzer.analyze(request)).exact);
+  request.max_depth = poe2::kCellCount;
+  REQUIRE(require_success(analyzer.analyze(request)).exact);
 }
 
 TEST_CASE("WASM adapter analyzes with a given net or the built-in one", "[wasm][adapter][net]") {

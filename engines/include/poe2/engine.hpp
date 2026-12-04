@@ -33,6 +33,9 @@ struct EngineResult {
   std::optional<Move> best_move;
   std::optional<Score> score;
   int depth = 0;
+  // The score is the result of perfect play: `depth` reached the end of the game with every
+  // move searched in full.
+  bool exact = false;
   std::uint64_t nodes = 0;
   std::uint64_t completed_nodes = 0;
   std::vector<Move> principal_variation;
