@@ -11,6 +11,7 @@
 #include <optional>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -61,8 +62,9 @@ struct StalledAnalysis {
 // then up when the full search of that depth begins, so it stops at its first look at the clock.
 [[nodiscard]] StalledAnalysis analyze_stalling_at_last_depth(const poe2::Position& position,
                                                              int line_count,
-                                                             std::chrono::milliseconds limit) {
-  poe2::minimax::Search search;
+                                                             std::chrono::milliseconds limit,
+                                                             int threads = 1) {
+  poe2::minimax::Search search{poe2::minimax::SearchOptions{.threads = threads}};
   StalledAnalysis analysis{.last_depth = search.terminal_depth(position)};
   analysis.result =
       search.analyze(position, poe2::engine::EngineLimits{.move_time = limit}, line_count,
@@ -117,6 +119,7 @@ struct SearchDiagnostics {
   std::uint64_t hash_entries = 0;
   std::uint64_t hash_capacity = 0;
   std::uint64_t hash_bytes = 0;
+  std::uint64_t threads = 0;
 };
 
 [[nodiscard]] SearchDiagnostics parse_diagnostics(std::string_view text) {
@@ -159,6 +162,8 @@ struct SearchDiagnostics {
       diagnostics.hash_capacity = value;
     } else if (name == "hashbytes") {
       diagnostics.hash_bytes = value;
+    } else if (name == "threads") {
+      diagnostics.threads = value;
     }
   }
   return diagnostics;
@@ -1202,6 +1207,48 @@ TEST_CASE("a timed analysis stopped inside the full search of its last depth is 
   }
 }
 
+TEST_CASE(
+    "threads stopped inside the full search of the last depth call a result exact only "
+    "when it is",
+    "[minimax][reductions][exact][analysis][threads]") {
+  const poe2::Bitboard empty_squares =
+      poe2::square_bit({0, 0}) | poe2::square_bit({0, 1}) | poe2::square_bit({0, 4}) |
+      poe2::square_bit({0, 6}) | poe2::square_bit({1, 5}) | poe2::square_bit({1, 6}) |
+      poe2::square_bit({2, 0}) | poe2::square_bit({2, 3}) | poe2::square_bit({2, 4}) |
+      poe2::square_bit({2, 6}) | poe2::square_bit({5, 0}) | poe2::square_bit({6, 2});
+  const poe2::Position position = position_with_empty_squares(empty_squares);
+
+  for (const int line_count : {1, 3}) {
+    INFO("lines: " << line_count);
+    bool reached_last_depth = false;
+    for (std::chrono::milliseconds limit{50};
+         !reached_last_depth && limit <= std::chrono::seconds{10}; limit *= 2) {
+      const StalledAnalysis analysis =
+          analyze_stalling_at_last_depth(position, line_count, limit, 4);
+      reached_last_depth = !analysis.reports.empty() &&
+                           analysis.reports.back().completed_depth == analysis.last_depth;
+      if (!reached_last_depth) {
+        continue;
+      }
+      REQUIRE(analysis.result.completed_depth == analysis.last_depth);
+      REQUIRE(analysis.result.lines == analysis.reports.back().lines);
+      // A helper may finish the full search while the calling thread waits, and the calling
+      // thread may then finish it from the table. Then the result is the value of the game.
+      if (analysis.result.exact) {
+        poe2::minimax::Search reference;
+        const poe2::minimax::AnalysisResult expected = reference.analyze(
+            position, poe2::engine::EngineLimits{.depth = analysis.last_depth}, line_count);
+        REQUIRE(expected.exact);
+        REQUIRE(analysis.result.lines.size() == expected.lines.size());
+        for (std::size_t rank = 0; rank < expected.lines.size(); ++rank) {
+          REQUIRE(analysis.result.lines[rank].score == expected.lines[rank].score);
+        }
+      }
+    }
+    REQUIRE(reached_last_depth);
+  }
+}
+
 TEST_CASE("an exact result with the built-in net is the value of the game",
           "[minimax][exact][analysis]") {
   // Nine empty squares each: the net's search ends at depth 7 and resolves the last two
@@ -1521,6 +1568,215 @@ TEST_CASE("a search after a multi-line analysis of the same position returns its
   const poe2::engine::EngineResult after = search.run(position, limits, {});
   REQUIRE(after.exact);
   REQUIRE(after.score == expected.score);
+}
+
+TEST_CASE("a search takes from one thread to the most threads", "[minimax][threads]") {
+  REQUIRE_THROWS_AS(poe2::minimax::Search{poe2::minimax::SearchOptions{.threads = 0}},
+                    std::invalid_argument);
+  REQUIRE_THROWS_AS(poe2::minimax::Search{poe2::minimax::SearchOptions{
+                        .threads = poe2::minimax::kMaximumSearchThreads + 1}},
+                    std::invalid_argument);
+  const poe2::minimax::Search search{poe2::minimax::SearchOptions{
+      .hash_bytes = 0, .threads = poe2::minimax::kMaximumSearchThreads}};
+  REQUIRE(search.threads() == poe2::minimax::kMaximumSearchThreads);
+}
+
+TEST_CASE("a search with a node limit runs on one thread whatever the threads asked for",
+          "[minimax][threads][nodes]") {
+  const poe2::minimax::SearchOptions options{.hash_bytes = 16 * poe2::minimax::kMebibyte};
+  poe2::minimax::SearchOptions threaded_options = options;
+  threaded_options.threads = 4;
+  const std::vector<poe2::engine::EngineLimits> limits{
+      node_limits(5'000),
+      poe2::engine::EngineLimits{.move_time = std::chrono::seconds{60}, .nodes = 5'000},
+  };
+
+  for (const std::string moves : {"", "d4 c3 e5 b2 f6 a1"}) {
+    INFO("after: " << moves);
+    const poe2::Position position = position_after(moves);
+    // Both engines play the same searches, so their tables stay the same.
+    poe2::minimax::Search one_thread{options};
+    poe2::minimax::Search four_threads{threaded_options};
+    for (const poe2::engine::EngineLimits& limit : limits) {
+      std::string expected_diagnostics;
+      std::string diagnostics;
+      const poe2::engine::EngineResult expected = one_thread.run(
+          position, limit, [&](std::string_view text) { expected_diagnostics = text; });
+      const poe2::engine::EngineResult result =
+          four_threads.run(position, limit, [&](std::string_view text) { diagnostics = text; });
+
+      REQUIRE(result.best_move == expected.best_move);
+      REQUIRE(result.score == expected.score);
+      REQUIRE(result.depth == expected.depth);
+      REQUIRE(result.exact == expected.exact);
+      REQUIRE(result.nodes == expected.nodes);
+      REQUIRE(result.completed_nodes == expected.completed_nodes);
+      REQUIRE(result.principal_variation == expected.principal_variation);
+      REQUIRE(diagnostics == expected_diagnostics);
+      REQUIRE(parse_diagnostics(diagnostics).threads == 1);
+
+      REQUIRE(four_threads.analyze(position, limit, 3) == one_thread.analyze(position, limit, 3));
+    }
+  }
+}
+
+TEST_CASE("a search with no table runs on one thread", "[minimax][threads][tt]") {
+  const poe2::Position position = position_after("d4 c3 e5 b2 f6 a1");
+  poe2::minimax::Search one_thread{poe2::minimax::SearchOptions{
+      .hash_bytes = 0, .evaluator = poe2::minimax::Evaluator::kStatic}};
+  poe2::minimax::Search four_threads{poe2::minimax::SearchOptions{
+      .hash_bytes = 0, .evaluator = poe2::minimax::Evaluator::kStatic, .threads = 4}};
+
+  std::string expected_diagnostics;
+  std::string diagnostics;
+  const poe2::engine::EngineResult expected =
+      one_thread.run(position, poe2::engine::EngineLimits{.depth = 4},
+                     [&](std::string_view text) { expected_diagnostics = text; });
+  const poe2::engine::EngineResult result =
+      four_threads.run(position, poe2::engine::EngineLimits{.depth = 4},
+                       [&](std::string_view text) { diagnostics = text; });
+
+  REQUIRE(result.best_move == expected.best_move);
+  REQUIRE(result.score == expected.score);
+  REQUIRE(result.nodes == expected.nodes);
+  REQUIRE(diagnostics == expected_diagnostics);
+  REQUIRE(parse_diagnostics(diagnostics).threads == 1);
+}
+
+TEST_CASE("threads that search together reach the result of perfect play",
+          "[minimax][threads][exact][reductions]") {
+  const poe2::Position position = position_where_reductions_miss_the_best_move();
+  for (const int threads : {2, 4}) {
+    for (int repeat = 0; repeat < 10; ++repeat) {
+      CAPTURE(threads, repeat);
+      poe2::minimax::Search search{poe2::minimax::SearchOptions{
+          .evaluator = poe2::minimax::Evaluator::kStatic, .threads = threads}};
+      std::string diagnostics;
+      const poe2::engine::EngineResult timed =
+          search.run(position, timed_limits(std::chrono::seconds{30}),
+                     [&](std::string_view text) { diagnostics = text; });
+      REQUIRE(parse_diagnostics(diagnostics).threads == static_cast<std::uint64_t>(threads));
+      REQUIRE(timed.depth == 9);
+      REQUIRE(timed.exact);
+      REQUIRE(timed.score == 15);
+      require_legal_principal_variation(position, timed);
+
+      // Depth limits search every move in full, on the table the timed search left.
+      const poe2::engine::EngineResult shallow =
+          search.run(position, poe2::engine::EngineLimits{.depth = 8}, {});
+      REQUIRE(shallow.depth == 8);
+      REQUIRE_FALSE(shallow.exact);
+      const poe2::engine::EngineResult full =
+          search.run(position, poe2::engine::EngineLimits{.depth = 9}, {});
+      REQUIRE(full.exact);
+      REQUIRE(full.score == 15);
+    }
+  }
+}
+
+TEST_CASE("an analysis by threads that search together reports from the calling thread",
+          "[minimax][threads][exact][analysis]") {
+  // Nine empty squares each: with the built-in net the last depth is 7.
+  const std::array<std::array<int, 9>, 3> empty_sets{{
+      {8, 10, 16, 25, 28, 30, 33, 36, 37},
+      {0, 3, 12, 19, 24, 31, 40, 44, 48},
+      {5, 6, 13, 20, 22, 23, 29, 38, 45},
+  }};
+  const std::thread::id calling_thread = std::this_thread::get_id();
+  for (const std::array<int, 9>& indices : empty_sets) {
+    poe2::Bitboard empty_squares = 0;
+    for (const int index : indices) {
+      empty_squares |= poe2::Bitboard{1} << index;
+    }
+    const poe2::Position position = position_with_empty_squares(empty_squares);
+
+    for (const int threads : {2, 4}) {
+      for (const int line_count : {1, 3}) {
+        CAPTURE(indices, threads, line_count);
+        poe2::minimax::Search search{poe2::minimax::SearchOptions{.threads = threads}};
+        std::vector<poe2::minimax::AnalysisResult> reports;
+        bool reported_from_calling_thread = true;
+        const poe2::minimax::AnalysisResult result = search.analyze(
+            position, timed_limits(std::chrono::seconds{60}), line_count,
+            [&](const poe2::minimax::AnalysisResult& report) {
+              reported_from_calling_thread =
+                  reported_from_calling_thread && std::this_thread::get_id() == calling_thread;
+              reports.push_back(report);
+            });
+
+        REQUIRE(reported_from_calling_thread);
+        // Depths 1 to 7 with late moves reduced, then depth 7 with every move in full.
+        REQUIRE(reports.size() == 8);
+        for (std::size_t index = 0; index + 1 < reports.size(); ++index) {
+          REQUIRE(reports[index].completed_depth == static_cast<int>(index) + 1);
+          REQUIRE_FALSE(reports[index].exact);
+          REQUIRE(reports[index].nodes <= reports[index + 1].nodes);
+        }
+        REQUIRE(reports.back().exact);
+        REQUIRE(result.lines == reports.back().lines);
+        REQUIRE(result.exact);
+        REQUIRE(result.completed_depth == 7);
+        REQUIRE(result.nodes >= reports.back().nodes);
+        REQUIRE(result.lines.size() == static_cast<std::size_t>(line_count));
+
+        for (const poe2::minimax::AnalysisLine& line : result.lines) {
+          require_legal_analysis_line(position, line, result.completed_depth);
+          poe2::Position after_move = position;
+          REQUIRE(after_move.play(line.move.square));
+          poe2::minimax::Search played_out{
+              poe2::minimax::SearchOptions{.evaluator = poe2::minimax::Evaluator::kStatic}};
+          const poe2::engine::EngineResult reply =
+              played_out.run(after_move, poe2::engine::EngineLimits{.depth = 8}, {});
+          REQUIRE(reply.exact);
+          REQUIRE(reply.score == -line.score);
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("threads that search after a multi-line analysis return the position's own result",
+          "[minimax][threads][analysis][multipv][tt][exact]") {
+  const poe2::Bitboard empty_squares = poe2::square_bit({0, 4}) | poe2::square_bit({1, 1}) |
+                                       poe2::square_bit({3, 3}) | poe2::square_bit({3, 4}) |
+                                       poe2::square_bit({5, 3}) | poe2::square_bit({5, 4});
+  const poe2::Position position = position_with_empty_squares(empty_squares);
+
+  poe2::minimax::Search fresh_search;
+  const poe2::engine::EngineLimits limits{.depth = fresh_search.terminal_depth(position)};
+  const poe2::engine::EngineResult expected = fresh_search.run(position, limits, {});
+  REQUIRE(expected.exact);
+
+  for (int repeat = 0; repeat < 5; ++repeat) {
+    CAPTURE(repeat);
+    poe2::minimax::Search search{poe2::minimax::SearchOptions{.threads = 4}};
+    const poe2::minimax::AnalysisResult analysis = search.analyze(position, limits, 3);
+    REQUIRE(analysis.lines.size() == 3);
+    REQUIRE(analysis.lines.back().score < analysis.lines.front().score);
+
+    const poe2::engine::EngineResult after = search.run(position, limits, {});
+    REQUIRE(after.exact);
+    REQUIRE(after.score == expected.score);
+  }
+}
+
+TEST_CASE("the table counts the entries threads that search together put in it",
+          "[minimax][threads][tt]") {
+  poe2::minimax::Search search{
+      poe2::minimax::SearchOptions{.hash_bytes = poe2::minimax::kMebibyte, .threads = 4}};
+  SearchDiagnostics diagnostics;
+  static_cast<void>(
+      run_with_diagnostics(search, poe2::Position{}, std::chrono::milliseconds{50}, diagnostics));
+
+  const poe2::TranspositionTable& table = search.transposition_table();
+  REQUIRE(diagnostics.threads == 4);
+  REQUIRE(diagnostics.hash_entries == table.size());
+  REQUIRE_FALSE(table.empty());
+  REQUIRE(table.size() <= table.capacity());
+  REQUIRE(diagnostics.tt_stores >= diagnostics.hash_entries);
+
+  search.new_game();
+  REQUIRE(search.transposition_table().empty());
 }
 
 TEST_CASE("symmetric placements share ranks while equal unrelated groups remain separate",

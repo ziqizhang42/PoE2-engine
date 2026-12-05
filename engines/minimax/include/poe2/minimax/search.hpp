@@ -23,6 +23,12 @@ inline constexpr std::size_t kDefaultHashBytes = std::size_t{64} * kMebibyte;
 // made from node-limited searches are tied to this number. 1 searched every move at full depth
 // (every engine through 0.4.0, which report no number); 2 reduces late moves.
 inline constexpr int kNodeSearchVersion = 2;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+// A WebAssembly build without threads cannot start one.
+inline constexpr int kMaximumSearchThreads = 1;
+#else
+inline constexpr int kMaximumSearchThreads = 64;
+#endif
 
 enum class Evaluator : std::uint8_t {
   kStatic,
@@ -38,6 +44,10 @@ struct SearchOptions {
   Evaluator evaluator = Evaluator::kPatternGain;
   // The pattern-gain net; null selects the built-in net.
   std::shared_ptr<const Net> net;
+  // Threads that search each position together, from 1 through kMaximumSearchThreads. A search
+  // with a node limit, or with no table for the threads to share, runs on one thread, so that its
+  // result does not depend on how the threads were timed.
+  int threads = 1;
 
   friend bool operator==(const SearchOptions&, const SearchOptions&) = default;
 };
@@ -82,6 +92,7 @@ class Search final {
   [[nodiscard]] int terminal_depth(const Position& position) const noexcept;
   [[nodiscard]] const TranspositionTable& transposition_table() const noexcept;
   [[nodiscard]] const Net& net() const noexcept;
+  [[nodiscard]] int threads() const noexcept;
 
  private:
   void prepare_history(const Position& position) noexcept;
@@ -89,6 +100,7 @@ class Search final {
 
   bool use_symmetry_ = true;
   Evaluator evaluator_ = Evaluator::kPatternGain;
+  int threads_ = 1;
   std::shared_ptr<const Net> net_;
   TranspositionTable table_;
   std::array<std::array<std::int16_t, kCellCount>, 2> history_scores_{};

@@ -53,11 +53,14 @@ target_link_libraries(poe2_minimax_engine
     poe2::engine_common
 )
 
+if(NOT EMSCRIPTEN)
+  find_package(Threads REQUIRED)
+  target_link_libraries(poe2_minimax_engine PRIVATE Threads::Threads)
+endif()
+
 target_compile_features(poe2_minimax_engine PUBLIC cxx_std_23)
 
 if(POE2_BUILD_NATIVE_APPS)
-  find_package(Threads REQUIRED)
-
   set(POE2_LABEL_GIT_COMMIT "unknown")
   set(POE2_LABEL_GIT_DIRTY false)
   find_package(Git QUIET)
