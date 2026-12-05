@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 - 2026-12-05 · net run2/g000
+
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and a search to a fixed depth or node count gives what it gave in 0.7.0. The net's layer is computed faster: the browser package searches about 1.6 times as many positions a second, and the native release build about 3% more. The browser package now needs a browser with WebAssembly's vector instructions.
 
 ### Browser package
 
