@@ -94,6 +94,24 @@ struct SearchBudget {
   return evaluator == Evaluator::kStatic ? empty_count : std::max(1, empty_count - 2);
 }
 
+struct SearchCounters {
+  std::uint64_t nodes = 0;
+  std::uint64_t tt_probes = 0;
+  std::uint64_t tt_hits = 0;
+  std::uint64_t tt_cutoffs = 0;
+  std::uint64_t alpha_beta_cutoffs = 0;
+  std::uint64_t tt_stores = 0;
+  std::uint64_t symmetry_prunes = 0;
+  std::uint64_t score_gain_evaluations = 0;
+  std::uint64_t static_evaluations = 0;
+  std::uint64_t closure_evaluations = 0;
+  std::uint64_t closure_gain_queries = 0;
+  std::uint64_t model_evaluations = 0;
+  std::uint64_t model_gain_queries = 0;
+  std::uint64_t history_updates = 0;
+  std::uint64_t history_maluses = 0;
+};
+
 class SearchState final {
  public:
   SearchState(SearchBudget budget, TranspositionTable& table, HistoryScores& history_scores,
@@ -113,7 +131,7 @@ class SearchState final {
   template <bool CheckTime, bool CheckNodes>
   [[nodiscard]] bool enter_node() noexcept {
     if constexpr (CheckNodes) {
-      if (nodes_ >= node_limit_) {
+      if (counters_.nodes >= node_limit_) {
         return false;
       }
     }
@@ -121,23 +139,29 @@ class SearchState final {
     // Sampling still bounds deadline overshoot to a small fraction of a millisecond at normal
     // search rates, while keeping the hot path to an increment and a predictable branch.
     if constexpr (CheckTime) {
-      if ((nodes_ & (kDeadlineCheckInterval - 1)) == 0 && Clock::now() >= deadline_) {
+      if ((counters_.nodes & (kDeadlineCheckInterval - 1)) == 0 && Clock::now() >= deadline_) {
         return false;
       }
     }
 
-    ++nodes_;
+    ++counters_.nodes;
     return true;
   }
 
   [[nodiscard]] std::optional<TranspositionEntry> probe(PositionKey key,
                                                         PositionHash hash) noexcept {
-    ++tt_probes_;
+    ++counters_.tt_probes;
     std::optional<TranspositionEntry> entry = table_.probe(key, hash);
     if (entry.has_value()) {
-      ++tt_hits_;
+      ++counters_.tt_hits;
     }
     return entry;
+  }
+
+  // A probe that counts as none, for reading the principal variation.
+  [[nodiscard]] std::optional<TranspositionEntry> look_up(PositionKey key,
+                                                          PositionHash hash) const noexcept {
+    return table_.probe(key, hash);
   }
 
   void prefetch(PositionHash hash) const noexcept { table_.prefetch(hash); }
@@ -153,13 +177,13 @@ class SearchState final {
     return !reduce_late_moves_ && depth == terminal_depth_;
   }
 
-  void record_tt_cutoff() noexcept { ++tt_cutoffs_; }
+  void record_tt_cutoff() noexcept { ++counters_.tt_cutoffs; }
   void record_alpha_beta_cutoff(Player player, int move_index, int depth,
                                 int previously_searched_move) noexcept {
     assert(move_index >= 0 && move_index < kCellCount);
     assert(depth > 0);
-    ++alpha_beta_cutoffs_;
-    ++history_updates_;
+    ++counters_.alpha_beta_cutoffs;
+    ++counters_.history_updates;
 
     // Shallow cutoffs vastly outnumber deep ones on this board. Weight depth aggressively so
     // cheap frontier cutoffs do not wash out the moves that prune large subtrees.
@@ -171,21 +195,21 @@ class SearchState final {
       // Give direct pairwise feedback to the candidate that was tried immediately before the
       // cutoff. A light penalty captures the failed comparison without letting one node erase
       // evidence accumulated from many successful cutoffs.
-      ++history_maluses_;
+      ++counters_.history_maluses;
       update_history(player, previously_searched_move, -bonus / 8);
     }
   }
   void record_score_gain_evaluations(std::uint64_t count) noexcept {
-    score_gain_evaluations_ += count;
+    counters_.score_gain_evaluations += count;
   }
-  void record_static_evaluation() noexcept { ++static_evaluations_; }
+  void record_static_evaluation() noexcept { ++counters_.static_evaluations; }
   void record_closure_evaluation(std::uint64_t gain_queries) noexcept {
-    ++closure_evaluations_;
-    closure_gain_queries_ += gain_queries;
+    ++counters_.closure_evaluations;
+    counters_.closure_gain_queries += gain_queries;
   }
   void record_model_evaluation(std::uint64_t gain_queries) noexcept {
-    ++model_evaluations_;
-    model_gain_queries_ += gain_queries;
+    ++counters_.model_evaluations;
+    counters_.model_gain_queries += gain_queries;
   }
 
   [[nodiscard]] bool uses_pattern_gain() const noexcept {
@@ -213,11 +237,11 @@ class SearchState final {
 
   void store(PositionKey key, PositionHash hash, TranspositionValue value) {
     if (table_.store(key, hash, value)) {
-      ++tt_stores_;
+      ++counters_.tt_stores;
     }
   }
 
-  void record_symmetry_prunes(std::uint64_t count) noexcept { symmetry_prunes_ += count; }
+  void record_symmetry_prunes(std::uint64_t count) noexcept { counters_.symmetry_prunes += count; }
 
   void clear_principal_variation(int ply) noexcept {
     principal_variation_lengths_[static_cast<std::size_t>(ply)] = 0;
@@ -245,23 +269,8 @@ class SearchState final {
     return principal_variation_lengths_[static_cast<std::size_t>(ply)];
   }
 
-  [[nodiscard]] std::uint64_t nodes() const noexcept { return nodes_; }
-  [[nodiscard]] std::uint64_t tt_probes() const noexcept { return tt_probes_; }
-  [[nodiscard]] std::uint64_t tt_hits() const noexcept { return tt_hits_; }
-  [[nodiscard]] std::uint64_t tt_cutoffs() const noexcept { return tt_cutoffs_; }
-  [[nodiscard]] std::uint64_t alpha_beta_cutoffs() const noexcept { return alpha_beta_cutoffs_; }
-  [[nodiscard]] std::uint64_t tt_stores() const noexcept { return tt_stores_; }
-  [[nodiscard]] std::uint64_t symmetry_prunes() const noexcept { return symmetry_prunes_; }
-  [[nodiscard]] std::uint64_t score_gain_evaluations() const noexcept {
-    return score_gain_evaluations_;
-  }
-  [[nodiscard]] std::uint64_t static_evaluations() const noexcept { return static_evaluations_; }
-  [[nodiscard]] std::uint64_t closure_evaluations() const noexcept { return closure_evaluations_; }
-  [[nodiscard]] std::uint64_t closure_gain_queries() const noexcept {
-    return closure_gain_queries_;
-  }
-  [[nodiscard]] std::uint64_t model_evaluations() const noexcept { return model_evaluations_; }
-  [[nodiscard]] std::uint64_t model_gain_queries() const noexcept { return model_gain_queries_; }
+  [[nodiscard]] std::uint64_t nodes() const noexcept { return counters_.nodes; }
+  [[nodiscard]] const SearchCounters& counters() const noexcept { return counters_; }
   [[nodiscard]] int evaluation_scale() const noexcept {
     return uses_pattern_gain() ? kPatternGainScale : 1;
   }
@@ -270,8 +279,6 @@ class SearchState final {
     return history_scores_[static_cast<std::size_t>(player_index(player))]
                           [static_cast<std::size_t>(move_index)];
   }
-  [[nodiscard]] std::uint64_t history_updates() const noexcept { return history_updates_; }
-  [[nodiscard]] std::uint64_t history_maluses() const noexcept { return history_maluses_; }
   [[nodiscard]] std::uint64_t maximum_history_score() const noexcept {
     std::uint64_t maximum = 0;
     for (const auto& player_scores : history_scores_) {
@@ -313,21 +320,7 @@ class SearchState final {
   std::array<EvaluationInputs, kPlyCount> inputs_{};
   std::array<std::array<Move, kCellCount>, kPlyCount> principal_variations_{};
   std::array<std::uint8_t, kPlyCount> principal_variation_lengths_{};
-  std::uint64_t nodes_ = 0;
-  std::uint64_t tt_probes_ = 0;
-  std::uint64_t tt_hits_ = 0;
-  std::uint64_t tt_cutoffs_ = 0;
-  std::uint64_t alpha_beta_cutoffs_ = 0;
-  std::uint64_t tt_stores_ = 0;
-  std::uint64_t symmetry_prunes_ = 0;
-  std::uint64_t score_gain_evaluations_ = 0;
-  std::uint64_t static_evaluations_ = 0;
-  std::uint64_t closure_evaluations_ = 0;
-  std::uint64_t closure_gain_queries_ = 0;
-  std::uint64_t model_evaluations_ = 0;
-  std::uint64_t model_gain_queries_ = 0;
-  std::uint64_t history_updates_ = 0;
-  std::uint64_t history_maluses_ = 0;
+  SearchCounters counters_;
 };
 
 class ChildKeySet final {
@@ -926,9 +919,71 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
   return best;
 }
 
+// One thread's search from the root: its state, its own copy of the position, and its symmetry
+// bookkeeping.
+template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime, bool CheckNodes>
+class RootSearch final {
+ public:
+  RootSearch(SearchBudget budget, TranspositionTable& table, HistoryScores& history_scores,
+             LeafEvaluator evaluator, const Position& root)
+      : state_(budget, table, history_scores, evaluator, root),
+        position_(root),
+        policy_(position_) {
+    if constexpr (UseTable || Policy::kUsesSymmetry) {
+      root_view_ = policy_.current_view(position_);
+    }
+  }
+
+  [[nodiscard]] SearchState& state() noexcept { return state_; }
+
+  [[nodiscard]] std::optional<NodeResult> search(int depth) {
+    return negamax<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
+        position_, depth, 0, -kSearchInfinity, kSearchInfinity, state_, policy_, root_view_, -1, 0);
+  }
+
+  // Searches only the given root moves, and stores nothing for the root.
+  [[nodiscard]] std::optional<NodeResult> search_moves(int depth, Bitboard representatives) {
+    return search_root_groups<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
+        position_, depth, representatives, state_, policy_, root_view_);
+  }
+
+ private:
+  SearchState state_;
+  Position position_;
+  Policy policy_;
+  SearchPositionView<Policy, UseTable> root_view_{};
+};
+
+// Finds the best `line_count` root move groups at `depth` in turn, each among the groups not
+// ranked above it, and passes each to `on_line` when it is found. False when the search was cut
+// short.
+template <typename RootSearchType, typename OnLine>
+[[nodiscard]] bool search_ranked_groups(RootSearchType& search, int depth, std::size_t line_count,
+                                        Bitboard all_representatives,
+                                        const std::vector<RootMoveGroup>& groups,
+                                        const OnLine& on_line) {
+  Bitboard remaining_representatives = all_representatives;
+  for (std::size_t rank = 0; rank < line_count; ++rank) {
+    const std::optional<NodeResult> line_result =
+        search.search_moves(depth, remaining_representatives);
+    if (!line_result.has_value() || !line_result->best_move.has_value()) {
+      return false;
+    }
+
+    const RootMoveGroup* group = find_root_move_group(groups, *line_result->best_move);
+    if (group == nullptr) {
+      return false;
+    }
+    on_line(static_cast<int>(rank) + 1, *line_result->best_move, line_result->value, *group);
+    remaining_representatives &= ~square_bit(group->representative.square);
+  }
+  return true;
+}
+
+// The variation follows exact entries deep enough for each ply, and follows a reduced search's
+// entries only for a search that reduces too.
 [[nodiscard]] FixedPrincipalVariation reconstruct_identity_principal_variation(
-    const Position& root, int depth, Move best_move, const TranspositionTable& table,
-    bool follows_reduced_entries) {
+    const Position& root, int depth, Move best_move, const SearchState& state) {
   FixedPrincipalVariation principal_variation;
   if (depth <= 0) {
     return principal_variation;
@@ -942,10 +997,10 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 
   for (int remaining_depth = depth - 1; remaining_depth > 0; --remaining_depth) {
     const CanonicalPositionView view = IdentityPolicy::current_view(position);
-    const std::optional<TranspositionEntry> cached = table.probe(view.key, view.hash);
+    const std::optional<TranspositionEntry> cached = state.look_up(view.key, view.hash);
     if (!cached.has_value() || cached->value.bound != TranspositionBound::kExact ||
         cached->value.depth < remaining_depth ||
-        (cached->value.reduced && !follows_reduced_entries)) {
+        (cached->value.reduced && !state.reduces_late_moves())) {
       break;
     }
 
@@ -959,9 +1014,9 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
   return principal_variation;
 }
 
-[[nodiscard]] FixedPrincipalVariation reconstruct_d4_principal_variation(
-    const Position& root, int depth, Move best_move, const TranspositionTable& table,
-    bool follows_reduced_entries) {
+[[nodiscard]] FixedPrincipalVariation reconstruct_d4_principal_variation(const Position& root,
+                                                                         int depth, Move best_move,
+                                                                         const SearchState& state) {
   FixedPrincipalVariation principal_variation;
   if (depth <= 0) {
     return principal_variation;
@@ -976,10 +1031,10 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 
   for (int remaining_depth = depth - 1; remaining_depth > 0; --remaining_depth) {
     const CanonicalPositionView view = tracker.canonical_view();
-    const std::optional<TranspositionEntry> cached = table.probe(view.key, view.hash);
+    const std::optional<TranspositionEntry> cached = state.look_up(view.key, view.hash);
     if (!cached.has_value() || cached->value.bound != TranspositionBound::kExact ||
         cached->value.depth < remaining_depth ||
-        (cached->value.reduced && !follows_reduced_entries)) {
+        (cached->value.reduced && !state.reduces_late_moves())) {
       break;
     }
 
@@ -994,15 +1049,13 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 }
 
 template <typename Policy>
-[[nodiscard]] FixedPrincipalVariation reconstruct_principal_variation(
-    const Position& root, int depth, Move best_move, const TranspositionTable& table,
-    bool follows_reduced_entries) {
+[[nodiscard]] FixedPrincipalVariation reconstruct_principal_variation(const Position& root,
+                                                                      int depth, Move best_move,
+                                                                      const SearchState& state) {
   if constexpr (Policy::kUsesSymmetry) {
-    return reconstruct_d4_principal_variation(root, depth, best_move, table,
-                                              follows_reduced_entries);
+    return reconstruct_d4_principal_variation(root, depth, best_move, state);
   } else {
-    return reconstruct_identity_principal_variation(root, depth, best_move, table,
-                                                    follows_reduced_entries);
+    return reconstruct_identity_principal_variation(root, depth, best_move, state);
   }
 }
 
@@ -1047,15 +1100,13 @@ template <typename Policy>
 template <typename Policy, bool UseTable>
 [[nodiscard]] AnalysisLine make_analysis_line(const Position& root, Move best_move, Score score,
                                               const RootMoveGroup& group, const SearchState& state,
-                                              int depth, int rank,
-                                              const TranspositionTable& table) {
+                                              int depth, int rank) {
   FixedPrincipalVariation principal_variation;
   if constexpr (!UseTable) {
     principal_variation.moves = state.principal_variation(0);
     principal_variation.size = state.principal_variation_length(0);
   } else {
-    principal_variation = reconstruct_principal_variation<Policy>(root, depth, best_move, table,
-                                                                  state.reduces_late_moves());
+    principal_variation = reconstruct_principal_variation<Policy>(root, depth, best_move, state);
   }
 
   if (principal_variation.size == 0) {
@@ -1077,8 +1128,7 @@ template <typename Policy, bool UseTable>
 
 template <typename Policy, bool UseTable>
 void commit_iteration(engine::EngineResult& result, const NodeResult& iteration,
-                      const SearchState& state, const Position& root, int depth,
-                      const TranspositionTable& table) {
+                      const SearchState& state, const Position& root, int depth) {
   assert(iteration.best_move.has_value());
   if (!iteration.best_move.has_value()) {
     return;
@@ -1104,8 +1154,8 @@ void commit_iteration(engine::EngineResult& result, const NodeResult& iteration,
     principal_variation.moves = state.principal_variation(0);
     principal_variation.size = state.principal_variation_length(0);
   } else {
-    principal_variation = reconstruct_principal_variation<Policy>(
-        root, depth, *iteration.best_move, table, state.reduces_late_moves());
+    principal_variation =
+        reconstruct_principal_variation<Policy>(root, depth, *iteration.best_move, state);
   }
 
   if (principal_variation.size == 0) {
@@ -1118,24 +1168,25 @@ void commit_iteration(engine::EngineResult& result, const NodeResult& iteration,
 }
 
 void emit_diagnostics(const engine::InfoSink& info, const SearchState& state,
-                      const TranspositionTable& table) {
+                      const SearchCounters& counters, const TranspositionTable& table) {
   if (!info) {
     return;
   }
 
   std::ostringstream diagnostics;
-  diagnostics << "ttprobes " << state.tt_probes() << " tthits " << state.tt_hits() << " ttcutoffs "
-              << state.tt_cutoffs() << " abcutoffs " << state.alpha_beta_cutoffs() << " ttstores "
-              << state.tt_stores() << " symmetryprunes " << state.symmetry_prunes()
-              << " moveorderevals " << state.score_gain_evaluations() << " staticevals "
-              << state.static_evaluations() << " closureevals " << state.closure_evaluations()
-              << " closuregainqueries " << state.closure_gain_queries() << " gainqueries "
-              << state.score_gain_evaluations() + state.closure_gain_queries() +
-                     state.model_gain_queries()
-              << " modelevals " << state.model_evaluations() << " modelgainqueries "
-              << state.model_gain_queries() << " evalscale " << state.evaluation_scale()
-              << " historyupdates " << state.history_updates() << " historymaluses "
-              << state.history_maluses() << " historymax " << state.maximum_history_score()
+  diagnostics << "ttprobes " << counters.tt_probes << " tthits " << counters.tt_hits
+              << " ttcutoffs " << counters.tt_cutoffs << " abcutoffs "
+              << counters.alpha_beta_cutoffs << " ttstores " << counters.tt_stores
+              << " symmetryprunes " << counters.symmetry_prunes << " moveorderevals "
+              << counters.score_gain_evaluations << " staticevals " << counters.static_evaluations
+              << " closureevals " << counters.closure_evaluations << " closuregainqueries "
+              << counters.closure_gain_queries << " gainqueries "
+              << counters.score_gain_evaluations + counters.closure_gain_queries +
+                     counters.model_gain_queries
+              << " modelevals " << counters.model_evaluations << " modelgainqueries "
+              << counters.model_gain_queries << " evalscale " << state.evaluation_scale()
+              << " historyupdates " << counters.history_updates << " historymaluses "
+              << counters.history_maluses << " historymax " << state.maximum_history_score()
               << " hashentries " << table.size() << " hashcapacity " << table.capacity()
               << " hashbytes " << table.storage_bytes();
   info(diagnostics.str());
@@ -1148,29 +1199,22 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
                                               HistoryScores& history_scores,
                                               LeafEvaluator evaluator,
                                               engine::EngineResult result) {
-  SearchState state{budget, table, history_scores, evaluator, position};
-  Position search_position = position;
-  Policy policy{search_position};
-  SearchPositionView<Policy, UseTable> root_view;
-  if constexpr (UseTable || Policy::kUsesSymmetry) {
-    root_view = policy.current_view(search_position);
-  }
+  RootSearch<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes> search{
+      budget, table, history_scores, evaluator, position};
+  SearchState& state = search.state();
 
   deepen(state, maximum_depth, [&](int depth) {
-    std::optional<NodeResult> iteration =
-        negamax<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
-            search_position, depth, 0, -kSearchInfinity, kSearchInfinity, state, policy, root_view,
-            -1, 0);
+    const std::optional<NodeResult> iteration = search.search(depth);
     if (!iteration.has_value()) {
       return false;
     }
 
-    commit_iteration<Policy, UseTable>(result, *iteration, state, position, depth, table);
+    commit_iteration<Policy, UseTable>(result, *iteration, state, position, depth);
     return true;
   });
 
   result.nodes = state.nodes();
-  emit_diagnostics(info, state, table);
+  emit_diagnostics(info, state, state.counters(), table);
   return result;
 }
 
@@ -1228,24 +1272,17 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     const AnalysisProgressSink& progress, TranspositionTable& table, HistoryScores& history_scores,
     const std::vector<RootMoveGroup>& groups, LeafEvaluator evaluator,
     engine::EngineResult result) {
-  SearchState state{budget, table, history_scores, evaluator, position};
-  Position search_position = position;
-  Policy policy{search_position};
-  SearchPositionView<Policy, UseTable> root_view;
-  if constexpr (UseTable || Policy::kUsesSymmetry) {
-    root_view = policy.current_view(search_position);
-  }
+  RootSearch<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes> search{
+      budget, table, history_scores, evaluator, position};
+  SearchState& state = search.state();
 
   deepen(state, maximum_depth, [&](int depth) {
-    std::optional<NodeResult> iteration =
-        negamax<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
-            search_position, depth, 0, -kSearchInfinity, kSearchInfinity, state, policy, root_view,
-            -1, 0);
+    const std::optional<NodeResult> iteration = search.search(depth);
     if (!iteration.has_value()) {
       return false;
     }
 
-    commit_iteration<Policy, UseTable>(result, *iteration, state, position, depth, table);
+    commit_iteration<Policy, UseTable>(result, *iteration, state, position, depth);
     result.nodes = state.nodes();
     progress(single_analysis_result(result, groups));
     return true;
@@ -1313,13 +1350,9 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     const Position& position, SearchBudget budget, int maximum_depth, std::size_t line_count,
     const AnalysisProgressSink& progress, TranspositionTable& table, HistoryScores& history_scores,
     const std::vector<RootMoveGroup>& groups, LeafEvaluator evaluator) {
-  SearchState state{budget, table, history_scores, evaluator, position};
-  Position search_position = position;
-  Policy policy{search_position};
-  SearchPositionView<Policy, UseTable> root_view;
-  if constexpr (UseTable || Policy::kUsesSymmetry) {
-    root_view = policy.current_view(search_position);
-  }
+  RootSearch<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes> search{
+      budget, table, history_scores, evaluator, position};
+  SearchState& state = search.state();
 
   Bitboard all_representatives = 0;
   for (const RootMoveGroup& group : groups) {
@@ -1330,30 +1363,12 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
   deepen(state, maximum_depth, [&](int depth) {
     std::vector<AnalysisLine> iteration_lines;
     iteration_lines.reserve(line_count);
-    Bitboard remaining_representatives = all_representatives;
-    bool iteration_complete = true;
-
-    for (std::size_t rank = 0; rank < line_count; ++rank) {
-      const std::optional<NodeResult> line_result =
-          search_root_groups<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
-              search_position, depth, remaining_representatives, state, policy, root_view);
-      if (!line_result.has_value() || !line_result->best_move.has_value()) {
-        iteration_complete = false;
-        break;
-      }
-
-      const Move best_move = *line_result->best_move;
-      const RootMoveGroup* group = find_root_move_group(groups, best_move);
-      if (group == nullptr) {
-        iteration_complete = false;
-        break;
-      }
-      iteration_lines.push_back(
-          make_analysis_line<Policy, UseTable>(position, best_move, line_result->value, *group,
-                                               state, depth, static_cast<int>(rank) + 1, table));
-      remaining_representatives &= ~square_bit(group->representative.square);
-    }
-
+    const bool iteration_complete = search_ranked_groups(
+        search, depth, line_count, all_representatives, groups,
+        [&](int rank, Move best_move, Score score, const RootMoveGroup& group) {
+          iteration_lines.push_back(make_analysis_line<Policy, UseTable>(
+              position, best_move, score, group, state, depth, rank));
+        });
     if (!iteration_complete) {
       return false;
     }
@@ -1469,7 +1484,7 @@ engine::EngineResult Search::run(const Position& position, const engine::EngineL
     if (has_time_limit(limits) || has_node_limit(limits) || has_depth_limit(limits)) {
       SearchState state{make_search_budget(limits), table_, history_scores_, leaf_evaluator(),
                         position};
-      emit_diagnostics(info, state, table_);
+      emit_diagnostics(info, state, state.counters(), table_);
     }
     return {};
   }
