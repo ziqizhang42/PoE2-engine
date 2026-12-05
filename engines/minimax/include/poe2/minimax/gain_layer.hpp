@@ -28,14 +28,33 @@ using RankingFeatures = std::array<std::int16_t, kRankingFeatureCount>;
                                                const SquareGains& own, const SquareGains& opponent,
                                                const GainSummaries& summaries) noexcept;
 
-// The same values without vector instructions. Every build has these; a build for a processor
-// with 512-bit vectors uses them only for squares whose swing exceeds 255.
+// The same values without vector instructions. Every build has these; a build with vector
+// instructions uses them only for squares whose swing exceeds 255.
 [[nodiscard]] RankingFeatures ranking_features_portable(const SquareGains& own,
                                                         const SquareGains& opponent) noexcept;
 [[nodiscard]] std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
                                                         const SquareGains& own,
                                                         const SquareGains& opponent,
                                                         const GainSummaries& summaries) noexcept;
+
+// Whether ranking_features and gain_layer_residual run vector instructions in this build: 512-bit
+// where its processor has them, else 128-bit where its flags enable SSE4.1, as in the browser
+// package's vector file.
+[[nodiscard]] bool gain_layer_uses_vectors() noexcept;
+
+// The same values with 128-bit vector instructions, written as x86 SSE4.1, which Emscripten turns
+// into WebAssembly's. Every Clang build for x86-64 has them, whatever its flags, so that tests can
+// compare them with the portable code where can_run_128_bit_gain_layer() is true.
+#if defined(__SSE4_1__) || (defined(__x86_64__) && defined(__clang__))
+#define POE2_GAIN_LAYER_128_BIT
+[[nodiscard]] bool can_run_128_bit_gain_layer() noexcept;
+[[nodiscard]] RankingFeatures ranking_features_128_bit(const SquareGains& own,
+                                                       const SquareGains& opponent) noexcept;
+[[nodiscard]] std::int64_t gain_layer_residual_128_bit(const GainLayerTables& layer, int ply,
+                                                       const SquareGains& own,
+                                                       const SquareGains& opponent,
+                                                       const GainSummaries& summaries) noexcept;
+#endif
 
 }  // namespace poe2::minimax
 

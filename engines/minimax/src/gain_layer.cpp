@@ -8,11 +8,14 @@
 #include "pattern_gain_layout.hpp"
 #include "poe2/minimax/evaluation.hpp"
 
-// The vector paths need 512-bit registers with 16-bit lanes. Each computes exactly what its
-// portable twin computes.
+// Each vector path computes exactly what its portable twin computes. The 512-bit paths need
+// 512-bit registers with 16-bit lanes; the 128-bit paths need SSE4.1.
 #if defined(__AVX512BW__) && defined(__AVX512VL__)
-#define POE2_GAIN_LAYER_VECTORS
+#define POE2_GAIN_LAYER_512_BIT
 #include <immintrin.h>
+#endif
+#if defined(POE2_GAIN_LAYER_128_BIT)
+#include <smmintrin.h>
 #endif
 
 namespace poe2::minimax {
@@ -34,7 +37,7 @@ constexpr std::int64_t kResidualDivisor =
   return pattern_gain::rounded_divide(weighted_units, kResidualDivisor);
 }
 
-#if defined(POE2_GAIN_LAYER_VECTORS)
+#if defined(POE2_GAIN_LAYER_512_BIT)
 // NOLINTBEGIN(portability-simd-intrinsics): the portable twins are the portable code.
 
 // The ranking sorts 16-bit keys, eight to a 128-bit lane. A step of the sorting network brings
@@ -217,6 +220,297 @@ constexpr std::uint32_t kLargerOfHalves = 0x0F;
 // NOLINTEND(portability-simd-intrinsics)
 #endif
 
+#if defined(POE2_GAIN_LAYER_128_BIT)
+// A build whose flags do not enable SSE4.1 compiles this code only for its tests.
+#if !defined(__SSE4_1__)
+#pragma clang attribute push(__attribute__((target("sse4.1"))), apply_to = function)
+#endif
+// NOLINTBEGIN(portability-simd-intrinsics): the portable twins are the portable code.
+namespace vectors128 {
+
+// The ranking sorts 16-bit keys, eight to a register. Most of its shuffles move whole 32-bit or
+// 64-bit lanes, which V8 turns into one instruction where it may need several for other
+// shuffles: WebAssembly has one general byte shuffle, and Emscripten does not combine shuffles.
+[[nodiscard]] inline __m128i swap_halves(__m128i values) noexcept {
+  return _mm_shuffle_epi32(values, _MM_SHUFFLE(1, 0, 3, 2));
+}
+
+[[nodiscard]] inline __m128i swap_pairs(__m128i values) noexcept {
+  return _mm_shuffle_epi32(values, _MM_SHUFFLE(2, 3, 0, 1));
+}
+
+[[nodiscard]] inline __m128i reverse_pairs(__m128i values) noexcept {
+  return _mm_shuffle_epi32(values, _MM_SHUFFLE(0, 1, 2, 3));
+}
+
+// Three shuffles: one byte shuffle is slower in WebAssembly.
+[[nodiscard]] inline __m128i reverse_keys(__m128i keys) noexcept {
+  constexpr int kSwapNeighbors = _MM_SHUFFLE(2, 3, 0, 1);
+  return reverse_pairs(
+      _mm_shufflehi_epi16(_mm_shufflelo_epi16(keys, kSwapNeighbors), kSwapNeighbors));
+}
+
+[[nodiscard]] inline __m128i larger(__m128i first, __m128i second) noexcept {
+  return _mm_max_epu16(first, second);
+}
+
+[[nodiscard]] inline __m128i smaller(__m128i first, __m128i second) noexcept {
+  return _mm_min_epu16(first, second);
+}
+
+// The larger key of each lane stays in `high`, the smaller goes to `low`.
+inline void order(__m128i& high, __m128i& low) noexcept {
+  const __m128i lower = smaller(high, low);
+  high = larger(high, low);
+  low = lower;
+}
+
+// A comparison within one register: each lane meets the same lane of `partner`, a shuffle of
+// `keys`, and keeps the smaller key in the lanes set in kLowLanes and the larger in the others.
+template <int kLowLanes>
+[[nodiscard]] inline __m128i exchange(__m128i keys, __m128i partner) noexcept {
+  return _mm_blend_epi16(larger(keys, partner), smaller(keys, partner), kLowLanes);
+}
+
+// Keys of sixteen squares: the own gain in the low byte, the swing in the high byte. A swing
+// above 255 wraps to less than the own gain, which leaves a nonzero byte in `wrapped`.
+struct SixteenKeys {
+  __m128i first;
+  __m128i second;
+};
+
+[[nodiscard]] inline SixteenKeys sixteen_keys(const std::uint8_t* own, const std::uint8_t* opponent,
+                                              __m128i& wrapped) noexcept {
+  const __m128i mine = _mm_loadu_si128(reinterpret_cast<const __m128i*>(own));
+  const __m128i swing =
+      _mm_add_epi8(mine, _mm_loadu_si128(reinterpret_cast<const __m128i*>(opponent)));
+  wrapped = _mm_or_si128(wrapped, _mm_subs_epu8(mine, swing));
+  return {.first = _mm_unpacklo_epi8(mine, swing), .second = _mm_unpackhi_epi8(mine, swing)};
+}
+
+// Sorts each of the eight columns of six rows, largest in row 0, with an optimal network of
+// 12 comparisons in 5 steps, given as pairs of rows.
+inline void sort_columns(std::array<__m128i, 6>& rows) noexcept {
+  constexpr std::array<std::size_t, 24> kNetwork{0, 5, 1, 3, 2, 4, 1, 2, 3, 4, 0, 3,
+                                                 2, 5, 0, 1, 2, 3, 4, 5, 1, 2, 3, 4};
+  for (std::size_t pair = 0; pair < kNetwork.size(); pair += 2) {
+    order(rows[kNetwork[pair]], rows[kNetwork[pair + 1]]);
+  }
+}
+
+// The sorted columns are merged in three rounds, each halving the number of sorted lists. Two
+// sorted lists of eight merge like this: the larger key of each rank of one list and the mirrored
+// rank of the other (rank i against rank 7 - i) are the eight largest keys of both, in a bitonic
+// sequence, which comparing the ranks four, then two, then one apart sorts. Every round keeps each
+// key in one lane only, so that each comparison of two registers compares eight pairs of keys.
+
+// Merges column c with column c + 4, for c below 4; rows 6 and 7 are empty. Returns the four
+// merged lists, each in one lane of lanes 0-3 and the same lane of lanes 4-7, by rank:
+// [0 | 2], [1 | 3], [4 | 6], [5 | 7].
+[[nodiscard]] inline std::array<__m128i, 4> merge_columns(
+    const std::array<__m128i, 6>& rows) noexcept {
+  // Rank i of the bitonic sequence of columns c and c + 4 is in lane c of the i-th register,
+  // and its rank 7 - i in lane c + 4.
+  const std::array<__m128i, 4> bitonic{rows[0], rows[1], larger(rows[2], swap_halves(rows[5])),
+                                       larger(rows[3], swap_halves(rows[4]))};
+  // Ranks four apart, which leaves [0 | 3], [4 | 7], [1 | 2], [5 | 6].
+  __m128i ranks03 = bitonic[0];
+  __m128i ranks47 = swap_halves(bitonic[3]);
+  order(ranks03, ranks47);
+  __m128i ranks12 = bitonic[1];
+  __m128i ranks56 = swap_halves(bitonic[2]);
+  order(ranks12, ranks56);
+  // Two apart: [0 | 1], [2 | 3], [4 | 5], [6 | 7].
+  __m128i ranks01 = ranks03;
+  __m128i ranks23 = swap_halves(ranks12);
+  order(ranks01, ranks23);
+  __m128i ranks45 = ranks47;
+  __m128i ranks67 = swap_halves(ranks56);
+  order(ranks45, ranks67);
+  // One apart.
+  __m128i ranks02 = _mm_unpacklo_epi64(ranks01, ranks23);
+  __m128i ranks13 = _mm_unpackhi_epi64(ranks01, ranks23);
+  order(ranks02, ranks13);
+  __m128i ranks46 = _mm_unpacklo_epi64(ranks45, ranks67);
+  __m128i ranks57 = _mm_unpackhi_epi64(ranks45, ranks67);
+  order(ranks46, ranks57);
+  return {ranks02, ranks13, ranks46, ranks57};
+}
+
+// Merges list l with list l + 2, for l below 2, from the lists merge_columns returns. Returns
+// both merged lists, list 0 in the low and list 1 in the high half of each 32-bit lane, by rank:
+// [0, 4, 2, 6] and [1, 5, 3, 7].
+[[nodiscard]] inline std::array<__m128i, 2> merge_lists(
+    const std::array<__m128i, 4>& lists) noexcept {
+  // Reversing the order of the 32-bit lanes moves lane j to lane j ^ 6. Below, the ranks of the
+  // bitonic sequence of lists l and l + 2 are listed as held in lanes l, l + 4, l + 2, l + 6: the
+  // first register holds ranks 0, 2, 7, 5, and the second 4, 6, 3, 1.
+  __m128i first = larger(lists[0], reverse_pairs(lists[3]));
+  __m128i second = reverse_pairs(larger(lists[1], reverse_pairs(lists[2])));
+  // Ranks four apart: then 0, 2, 3, 1 and 4, 6, 7, 5.
+  order(first, second);
+  // Two apart: then 0, 4, 1, 5 and 2, 6, 3, 7.
+  __m128i even = _mm_unpacklo_epi64(first, second);
+  __m128i odd = _mm_unpackhi_epi64(first, second);
+  order(even, odd);
+  // One apart.
+  const __m128 even_pairs = _mm_castsi128_ps(even);
+  const __m128 odd_pairs = _mm_castsi128_ps(odd);
+  __m128i higher = _mm_castps_si128(_mm_shuffle_ps(even_pairs, odd_pairs, _MM_SHUFFLE(2, 0, 2, 0)));
+  __m128i lower = _mm_castps_si128(_mm_shuffle_ps(even_pairs, odd_pairs, _MM_SHUFFLE(3, 1, 3, 1)));
+  order(higher, lower);
+  return {higher, lower};
+}
+
+// Merges the two lists merge_lists returns into one, in lanes 0-7 by rank.
+[[nodiscard]] inline __m128i merge_halves(const std::array<__m128i, 2>& lists) noexcept {
+  // Lanes 0-7 hold ranks 0, 7, 4, 3, 2, 5, 6, 1 of the bitonic sequence. Ranks four apart are
+  // then in lanes j and j ^ 2, two apart in lanes j and j ^ 4, and one apart in lanes j and 7 - j.
+  __m128i keys = larger(lists[0], reverse_keys(lists[1]));
+  keys = exchange<0x66>(keys, swap_pairs(keys));
+  keys = exchange<0x5A>(keys, swap_halves(keys));
+  // One apart: lanes 0-3 of the larger keys hold ranks 0, 6, 4, 2, and of the smaller 1, 7, 5, 3.
+  const __m128i partner = reverse_keys(keys);
+  const __m128i ranks = _mm_unpacklo_epi16(larger(keys, partner), smaller(keys, partner));
+  return _mm_shuffle_epi32(ranks, _MM_SHUFFLE(1, 2, 3, 0));
+}
+
+// The ranking features as 16-bit values, two to a 32-bit lane: the six largest swings in lanes
+// 0-2 of `swings`, and the sums after 4, 6, and 8 ranks, each gain sum before its swing sum, in
+// lanes 1-3 of `sums`. Returns false if a swing does not fit in eight bits.
+[[nodiscard]] inline bool ranking_pairs(const SquareGains& own, const SquareGains& opponent,
+                                        __m128i& swings, __m128i& sums) noexcept {
+  static_assert(kCellCount == 49);
+  constexpr std::size_t kLastSquare = 48;
+  __m128i wrapped = _mm_setzero_si128();
+  const SixteenKeys first = sixteen_keys(own.data(), opponent.data(), wrapped);
+  const SixteenKeys second = sixteen_keys(own.data() + 16, opponent.data() + 16, wrapped);
+  const SixteenKeys third = sixteen_keys(own.data() + 32, opponent.data() + 32, wrapped);
+  const int last_swing = own[kLastSquare] + opponent[kLastSquare];
+  if (_mm_movemask_epi8(_mm_cmpeq_epi8(wrapped, _mm_setzero_si128())) != 0xFFFF ||
+      last_swing > 255) {
+    return false;
+  }
+  // Occupied squares have key zero, which adds nothing to any feature.
+  std::array<__m128i, 6> rows{first.first,   first.second, second.first,
+                              second.second, third.first,  third.second};
+  sort_columns(rows);
+  __m128i top = merge_halves(merge_lists(merge_columns(rows)));
+  // The last square goes in where it ranks: each rank keeps the larger of its key and the
+  // smaller of the last square's key and the key of the rank above.
+  const __m128i above =
+      _mm_or_si128(_mm_slli_si128(top, 2), _mm_setr_epi16(-1, 0, 0, 0, 0, 0, 0, 0));
+  const auto last_key = static_cast<std::int16_t>(last_swing << 8 | own[kLastSquare]);
+  top = larger(top, smaller(above, _mm_set1_epi16(last_key)));
+
+  swings = _mm_srli_epi16(top, 8);
+  const __m128i own_gains = _mm_and_si128(top, _mm_set1_epi16(255));
+  // Sums of ranks 2k and 2k + 1. Odd ranks are the opponent's: minus its gain, which is the own
+  // gain minus the swing, and minus the swing.
+  const __m128i gains =
+      _mm_add_epi32(_mm_madd_epi16(own_gains, _mm_set1_epi16(1)),
+                    _mm_madd_epi16(swings, _mm_setr_epi16(0, -1, 0, -1, 0, -1, 0, -1)));
+  const __m128i alternating = _mm_madd_epi16(swings, _mm_setr_epi16(1, -1, 1, -1, 1, -1, 1, -1));
+  // Running sums: lanes 0-3 the gain sums after 2, 4, 6, 8 ranks, lanes 4-7 the swing sums.
+  __m128i totals = _mm_packs_epi32(gains, alternating);
+  totals = _mm_add_epi16(totals, _mm_slli_epi64(totals, 16));
+  totals = _mm_add_epi16(totals, _mm_slli_epi64(totals, 32));
+  sums = _mm_unpacklo_epi16(totals, swap_halves(totals));
+  return true;
+}
+
+// Adds each unit's two weights times a pair of inputs to its sum, four units to a register.
+inline void multiply_add(std::array<__m128i, 4>& sums, const GainLayerTables::PairWeights& row,
+                         __m128i input_pair) noexcept {
+  for (std::size_t quarter = 0; quarter < sums.size(); ++quarter) {
+    const __m128i weights =
+        _mm_load_si128(reinterpret_cast<const __m128i*>(row.data() + 8 * quarter));
+    sums[quarter] = _mm_add_epi32(sums[quarter], _mm_madd_epi16(weights, input_pair));
+  }
+}
+
+// Every unit's sum, floored at zero, times its output weight, summed in 64 bits.
+[[nodiscard]] inline std::int64_t weighted_units(
+    const std::array<__m128i, 4>& sums, const GainLayerTables::UnitValues& output) noexcept {
+  __m128i total = _mm_setzero_si128();
+  for (std::size_t quarter = 0; quarter < sums.size(); ++quarter) {
+    const __m128i active = _mm_max_epi32(sums[quarter], _mm_setzero_si128());
+    const __m128i weights =
+        _mm_load_si128(reinterpret_cast<const __m128i*>(output.data() + 4 * quarter));
+    total = _mm_add_epi64(total, _mm_mul_epi32(_mm_unpacklo_epi32(active, active),
+                                               _mm_unpacklo_epi32(weights, weights)));
+    total = _mm_add_epi64(total, _mm_mul_epi32(_mm_unpackhi_epi32(active, active),
+                                               _mm_unpackhi_epi32(weights, weights)));
+  }
+  return _mm_cvtsi128_si64(total) + _mm_cvtsi128_si64(_mm_unpackhi_epi64(total, total));
+}
+
+[[nodiscard]] inline RankingFeatures ranking_features(const SquareGains& own,
+                                                      const SquareGains& opponent) noexcept {
+  __m128i swings = _mm_setzero_si128();
+  __m128i sums = _mm_setzero_si128();
+  if (!ranking_pairs(own, opponent, swings, sums)) {
+    return ranking_features_portable(own, opponent);
+  }
+  std::array<std::int16_t, 8> swing_values{};
+  std::array<std::int16_t, 8> sum_values{};
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(swing_values.data()), swings);
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(sum_values.data()), sums);
+  RankingFeatures features{};
+  std::copy_n(swing_values.begin(), kSwingFeatures, features.begin());
+  std::copy_n(sum_values.begin() + 2, features.size() - kSwingFeatures,
+              features.begin() + kSwingFeatures);
+  return features;
+}
+
+[[nodiscard]] inline std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply,
+                                                      const SquareGains& own,
+                                                      const SquareGains& opponent,
+                                                      const GainSummaries& summaries) noexcept {
+  static_assert(kRankingPairs == 6);
+  // The ranking is the longest chain of the evaluation, so it starts first.
+  __m128i swings = _mm_setzero_si128();
+  __m128i sums = _mm_setzero_si128();
+  if (!ranking_pairs(own, opponent, swings, sums)) {
+    const RankingFeatures ranking = ranking_features_portable(own, opponent);
+    swings = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ranking.data()));
+    sums = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ranking.data() + 4));
+  }
+  const auto& rows = layer.weights[static_cast<std::size_t>(ply)];
+  const auto& bias = layer.bias[static_cast<std::size_t>(ply)];
+  std::array<__m128i, 4> unit_sums{};
+  for (std::size_t quarter = 0; quarter < unit_sums.size(); ++quarter) {
+    unit_sums[quarter] =
+        _mm_load_si128(reinterpret_cast<const __m128i*>(bias.data() + 4 * quarter));
+  }
+  // The sixteen input pairs, two 16-bit inputs to a 32-bit value: ten of gain summaries, then
+  // six of ranking features.
+  alignas(16) std::array<std::int32_t, kGainPairs + kRankingPairs> pairs{};
+  for (std::size_t pair = 0; pair < kGainPairs; ++pair) {
+    const std::uint32_t first = static_cast<std::uint16_t>(summaries[2 * pair]);
+    const std::uint32_t second =
+        2 * pair + 1 < summaries.size() ? static_cast<std::uint16_t>(summaries[2 * pair + 1]) : 0;
+    pairs[pair] = static_cast<std::int32_t>(first | second << 16);
+  }
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(pairs.data() + kGainPairs), swings);
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(pairs.data() + kGainPairs + 2),
+                   _mm_blend_epi16(sums, swap_halves(swings), 0x03));
+  // Unrolled, the loop's 64 weight loads come first in WebAssembly, and a browser has to spill
+  // most of them from its registers.
+#pragma clang loop unroll(disable)
+  for (std::size_t pair = 0; pair < rows.size(); ++pair) {
+    multiply_add(unit_sums, rows[pair], _mm_set1_epi32(pairs[pair]));
+  }
+  return residual_of(weighted_units(unit_sums, layer.output));
+}
+
+}  // namespace vectors128
+// NOLINTEND(portability-simd-intrinsics)
+#if !defined(__SSE4_1__)
+#pragma clang attribute pop
+#endif
+#endif
+
 }  // namespace
 
 RankingFeatures ranking_features_portable(const SquareGains& own,
@@ -259,14 +553,18 @@ RankingFeatures ranking_features_portable(const SquareGains& own,
 }
 
 RankingFeatures ranking_features(const SquareGains& own, const SquareGains& opponent) noexcept {
-#if defined(POE2_GAIN_LAYER_VECTORS)
+#if defined(POE2_GAIN_LAYER_512_BIT)
   if (__m256i pairs; ranking_pairs(own, opponent, pairs)) {
     RankingFeatures features{};
     _mm256_mask_storeu_epi16(features.data(), 0x0FFF, pairs);
     return features;
   }
-#endif
   return ranking_features_portable(own, opponent);
+#elif defined(__SSE4_1__)
+  return vectors128::ranking_features(own, opponent);
+#else
+  return ranking_features_portable(own, opponent);
+#endif
 }
 
 std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
@@ -297,7 +595,7 @@ std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
 std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply, const SquareGains& own,
                                  const SquareGains& opponent,
                                  const GainSummaries& summaries) noexcept {
-#if defined(POE2_GAIN_LAYER_VECTORS)
+#if defined(POE2_GAIN_LAYER_512_BIT)
   // The ranking is the longest chain of the evaluation, so it starts first.
   __m256i pairs = _mm256_setzero_si256();
   if (!ranking_pairs(own, opponent, pairs)) {
@@ -312,9 +610,40 @@ std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply, const Sq
       ranking_pair_sums(rows.data() + kGainPairs, pairs));
   // NOLINTEND(portability-simd-intrinsics)
   return residual_of(weighted_units(sums, layer.output));
+#elif defined(__SSE4_1__)
+  return vectors128::gain_layer_residual(layer, ply, own, opponent, summaries);
 #else
   return gain_layer_residual_portable(layer, ply, own, opponent, summaries);
 #endif
 }
+
+bool gain_layer_uses_vectors() noexcept {
+#if defined(POE2_GAIN_LAYER_512_BIT) || defined(__SSE4_1__)
+  return true;
+#else
+  return false;
+#endif
+}
+
+#if defined(POE2_GAIN_LAYER_128_BIT)
+bool can_run_128_bit_gain_layer() noexcept {
+#if defined(__SSE4_1__)
+  return true;
+#else
+  return __builtin_cpu_supports("sse4.1");
+#endif
+}
+
+RankingFeatures ranking_features_128_bit(const SquareGains& own,
+                                         const SquareGains& opponent) noexcept {
+  return vectors128::ranking_features(own, opponent);
+}
+
+std::int64_t gain_layer_residual_128_bit(const GainLayerTables& layer, int ply,
+                                         const SquareGains& own, const SquareGains& opponent,
+                                         const GainSummaries& summaries) noexcept {
+  return vectors128::gain_layer_residual(layer, ply, own, opponent, summaries);
+}
+#endif
 
 }  // namespace poe2::minimax

@@ -147,26 +147,65 @@ struct Gains {
       poe2::minimax::kPatternGainLayerDesign, {{"name", "test/layer"}}, parameters));
 }
 
+// Every implementation of the ranking features this build has and its processor can run.
+void require_ranking(const Gains& gains, const RankingFeatures& expected) {
+  REQUIRE(poe2::minimax::ranking_features(gains.own, gains.opponent) == expected);
+  REQUIRE(poe2::minimax::ranking_features_portable(gains.own, gains.opponent) == expected);
+#if defined(POE2_GAIN_LAYER_128_BIT)
+  if (poe2::minimax::can_run_128_bit_gain_layer()) {
+    REQUIRE(poe2::minimax::ranking_features_128_bit(gains.own, gains.opponent) == expected);
+  }
+#endif
+}
+
+// Every implementation of the residual this build has and its processor can run.
+void require_residual(const poe2::minimax::GainLayerTables& layer, int ply, const Gains& gains,
+                      const GainSummaries& summaries, std::int64_t expected) {
+  REQUIRE(poe2::minimax::gain_layer_residual(layer, ply, gains.own, gains.opponent, summaries) ==
+          expected);
+  REQUIRE(poe2::minimax::gain_layer_residual_portable(layer, ply, gains.own, gains.opponent,
+                                                      summaries) == expected);
+#if defined(POE2_GAIN_LAYER_128_BIT)
+  if (poe2::minimax::can_run_128_bit_gain_layer()) {
+    REQUIRE(poe2::minimax::gain_layer_residual_128_bit(layer, ply, gains.own, gains.opponent,
+                                                       summaries) == expected);
+  }
+#endif
+}
+
 }  // namespace
 
 TEST_CASE("ranking features rank squares by swing, then by the mover's gain",
           "[minimax][gain-layer][ranking]") {
-  SquareGains own;
-  SquareGains opponent;
-  own.fill(1);
-  opponent.fill(1);
+  Gains gains;
+  gains.own.fill(1);
+  gains.opponent.fill(1);
   const std::array<std::uint8_t, 8> own_gains{2, 6, 4, 1, 9, 7, 3, 10};
   const std::array<std::uint8_t, 8> opponent_gains{3, 1, 4, 9, 2, 7, 12, 5};
-  std::ranges::copy(own_gains, own.begin() + 10);
-  std::ranges::copy(opponent_gains, opponent.begin() + 10);
-  own[30] = 0;
-  opponent[30] = 0;
+  std::ranges::copy(own_gains, gains.own.begin() + 10);
+  std::ranges::copy(opponent_gains, gains.opponent.begin() + 10);
+  gains.own[30] = 0;
+  gains.opponent[30] = 0;
 
   // Ranked (swing, own): (15, 10) (15, 3) (14, 7) (11, 9) (10, 1) (8, 4) (7, 6) (5, 2). The
   // mover takes ranks 1, 3, 5, 7 and gains 10, 7, 1, 6; the opponent gains 12, 2, 4, 3.
-  const RankingFeatures expected{15, 15, 14, 11, 10, 8, 3, 3, 0, 5, 3, 7};
-  REQUIRE(poe2::minimax::ranking_features(own, opponent) == expected);
-  REQUIRE(poe2::minimax::ranking_features_portable(own, opponent) == expected);
+  require_ranking(gains, {15, 15, 14, 11, 10, 8, 3, 3, 0, 5, 3, 7});
+}
+
+TEST_CASE("ranking features rank the last square like every other",
+          "[minimax][gain-layer][ranking]") {
+  // The 128-bit code sorts 48 squares and inserts the last one at its rank.
+  for (const int rank : {0, 3, 7, 8}) {
+    Gains gains;
+    for (std::size_t square = 0; square < 9; ++square) {
+      gains.own.at(square) = static_cast<std::uint8_t>(20 + 2 * square);
+      gains.opponent.at(square) = 10;
+    }
+    gains.own.back() = static_cast<std::uint8_t>(37 - 2 * rank);
+    gains.opponent.back() = 10;
+    CAPTURE(rank);
+    require_ranking(gains, specified_ranking(gains.own, gains.opponent));
+  }
 }
 
 TEST_CASE("ranking features equal a sort of the squares for every kind of board",
@@ -175,16 +214,17 @@ TEST_CASE("ranking features equal a sort of the squares for every kind of board"
     int legal_percent;
     int largest_gain;
   };
-  // Many ties, an ordinary middle game, fewer squares than ranks, and swings beyond eight bits.
-  const std::array<Kind, 5> kinds{{{90, 3}, {60, 40}, {8, 20}, {100, 255}, {30, 255}}};
+  // Many ties, only ties, an ordinary middle game, fewer squares than ranks, swings up to 254,
+  // swings up to 256, and swings far beyond eight bits.
+  const std::array<Kind, 8> kinds{
+      {{90, 3}, {100, 1}, {60, 40}, {8, 20}, {100, 127}, {15, 128}, {100, 255}, {30, 255}}};
   std::mt19937 generator{20261121};  // NOLINT(bugprone-random-generator-seed)
   for (const Kind kind : kinds) {
     for (int repeat = 0; repeat < 2000; ++repeat) {
       const Gains gains = random_gains(generator, kind.legal_percent, kind.largest_gain);
       const RankingFeatures expected = specified_ranking(gains.own, gains.opponent);
       CAPTURE(kind.legal_percent, kind.largest_gain, repeat);
-      REQUIRE(poe2::minimax::ranking_features(gains.own, gains.opponent) == expected);
-      REQUIRE(poe2::minimax::ranking_features_portable(gains.own, gains.opponent) == expected);
+      require_ranking(gains, expected);
       for (std::size_t feature = 0; feature < expected.size(); ++feature) {
         REQUIRE(std::abs(expected.at(feature)) <=
                 kGainLayerInputBounds.at(kPatternGainFeatureCount + feature));
@@ -219,15 +259,41 @@ TEST_CASE("the layer's residual is the specified integer arithmetic at every ply
         const std::int64_t expected = specified_residual(
             parameters, ply, summaries, specified_ranking(gains.own, gains.opponent));
         CAPTURE(size.largest_weight, ply, repeat);
-        REQUIRE(poe2::minimax::gain_layer_residual(layer, ply, gains.own, gains.opponent,
-                                                   summaries) == expected);
-        REQUIRE(poe2::minimax::gain_layer_residual_portable(layer, ply, gains.own, gains.opponent,
-                                                            summaries) == expected);
+        require_residual(layer, ply, gains, summaries, expected);
         positive = positive || expected > 0;
         negative = negative || expected < 0;
       }
     }
     REQUIRE(positive);
     REQUIRE(negative);
+  }
+}
+
+TEST_CASE("every implementation agrees at the largest inputs", "[minimax][gain-layer]") {
+  // A swing of 255 is the largest the vector code ranks itself; it passes boards with a larger
+  // swing to the portable code.
+  const std::array<std::array<std::uint8_t, 2>, 6> extremes{
+      {{255, 0}, {0, 255}, {128, 127}, {127, 128}, {0, 0}, {128, 128}}};
+  std::mt19937 generator{20261205};  // NOLINT(bugprone-random-generator-seed)
+  const GainLayerParameters parameters = random_layer(generator, 1 << 30, 32'767, 3'000);
+  const std::shared_ptr<const poe2::minimax::Net> net = net_with(parameters);
+  const poe2::minimax::GainLayerTables& layer = net->pattern_gain().layer;
+  for (int repeat = 0; repeat < 600; ++repeat) {
+    // Without the last extreme in two of three boards.
+    const std::size_t kinds = repeat % 3 == 0 ? extremes.size() : extremes.size() - 1;
+    std::uniform_int_distribution<std::size_t> pick{0, kinds - 1};
+    Gains gains;
+    for (std::size_t square = 0; square < gains.own.size(); ++square) {
+      const auto [own, opponent] = extremes.at(pick(generator));
+      gains.own.at(square) = own;
+      gains.opponent.at(square) = opponent;
+    }
+    const RankingFeatures ranking = specified_ranking(gains.own, gains.opponent);
+    const int ply = repeat % 50;
+    const GainSummaries summaries = random_summaries(generator, true);
+    CAPTURE(repeat);
+    require_ranking(gains, ranking);
+    require_residual(layer, ply, gains, summaries,
+                     specified_residual(parameters, ply, summaries, ranking));
   }
 }
