@@ -27,9 +27,10 @@ SEQUENTIAL_ALPHA ?= 0.05
 SEQUENTIAL_BETA ?= 0.05
 EXACT_STRESS_GAMES ?= 1500
 EXACT_STRESS_FIRST_EMPTIES ?= 16
+TSAN_STRESS_GAMES ?= 10
 EXACT_STRESS_THREADS ?= 1 4
 
-.PHONY: configure build test format format-check tidy tidy-fix fix check full-check exact-stress ready clean debug release release-package release-verify training-test train-plan train-validate train-status train-run train-iteration train-comparison wasm-configure wasm-build wasm-test require-clean git-configure git-build git-test require-base require-eval-engines eval-gate eval-smoke
+.PHONY: configure build test format format-check tidy tidy-fix fix check full-check exact-stress tsan-check ready clean debug release release-package release-verify training-test train-plan train-validate train-status train-run train-iteration train-comparison wasm-configure wasm-build wasm-test require-clean git-configure git-build git-test require-base require-eval-engines eval-gate eval-smoke
 
 TRAIN_CONFIG ?= training/minimax/recipes/pilot.toml
 TRAIN_ITERATION ?=
@@ -76,12 +77,20 @@ exact-stress:
 	    $$threads || exit 1; \
 	done
 
+# The tests where threads share a table, built with ThreadSanitizer, which fails a run that races.
+tsan-check:
+	cmake --preset tsan
+	cmake --build --preset tsan --target poe2_core_tests poe2_minimax_tests poe2_exact_stress
+	build/tsan/tests/poe2_core_tests "[shared]"
+	build/tsan/tests/poe2_minimax_tests "[threads]"
+	build/tsan/tests/poe2_exact_stress $(TSAN_STRESS_GAMES) $(EXACT_STRESS_FIRST_EMPTIES) 4
+
 ready:
 	$(MAKE) fix PRESET=debug
 	$(MAKE) full-check
 
 clean:
-	cmake -E rm -rf build/debug build/release build/wasm-release
+	cmake -E rm -rf build/debug build/release build/tsan build/wasm-release
 
 debug:
 	$(MAKE) check PRESET=debug

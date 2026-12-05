@@ -29,6 +29,7 @@ make fix
 make git-build PRESET=release
 make git-test PRESET=release
 make training-test
+make tsan-check
 make wasm-test
 make release-verify
 make eval-smoke BASE=<baseline-build-id> NEW_ENGINE=<name> BASE_ENGINE=<name> PRESET=release
@@ -39,6 +40,19 @@ make clean
 The WebAssembly build additionally requires the pinned Emscripten SDK described in [`wasm.md`](wasm.md). Native commands do not require or use Emscripten.
 
 `make ready` is the standard post-edit command: it fixes formatting/tidy issues, then builds, tests, and checks Debug and Release.
+
+## Thread Sanitizer
+
+`make tsan-check` builds the tests with ThreadSanitizer, in Debug at `-O1` (preset `tsan`, in
+`build/tsan`), and runs the tests of the table's shared operations, the tests of threads that
+search together, and a short exactness check on four threads
+([`tests/exact_stress.cpp`](../tests/exact_stress.cpp)). A data race fails the run. Run it after
+a change to the threaded search or to the table's shared operations.
+
+Clang needs its sanitizer runtime, which Ubuntu packages separately (`libclang-rt-22-dev`);
+without it the link fails for want of `libclang_rt.tsan`. GCC brings its own, so
+`CXX=g++ make tsan-check` works without that package. The compiler is chosen when `build/tsan`
+is first configured; remove the folder to change it.
 
 ## Release Optimization
 
