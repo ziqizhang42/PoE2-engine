@@ -4,6 +4,38 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-05: what notices a fault in threads that search together?
+
+Four faults put on purpose into the threaded search: fixed tests find two, the exactness check
+finds a third, and nothing finds the fourth, which cannot make a result wrong. `make
+exact-stress` now plays its 1,500 games on one thread and then on four.
+
+Each fault was built by itself into the Release build of the threaded search. "Tests" are the
+engine tests and the table tests; the check (`tests/exact_stress.cpp`) ran with 2 and with 4
+threads, two builds at a time, each on two cores and their hyperthreads.
+
+| Fault | Tests | 1,500 games, 2 threads | 1,500 games, 4 threads | 40 games, 2 and 4 threads |
+|---|---|---:|---:|---:|
+| A helper marks what it stores with the calling thread's mode, not its own | pass | 10 | 7 | 0 |
+| A helper ranking lines stores its restricted root | fail | 0 | 0 | 0 |
+| A shared probe does not check the bucket's sequence | fail | 0 | 0 | 0 |
+| Helpers do not stop when the calling thread's search ends | pass | 0 | 0 | 0 |
+
+- The unchanged build has no failure in any column; each 40-game check ran three times.
+- The first fault gives a helper's reduced scores the look of a full search's while the calling
+  thread searches its last depth in full, so they can reach a result called exact. It needs a
+  helper to lag behind the calling thread and a table left by many searches: on fresh engines,
+  at the 16 positions where the check failed, with 4, 16, and 64 threads and 5 to 200 ms, it
+  gave 2 wrong lines in 896 analyses. No fixed test was found for it, so it is left to the
+  check with threads.
+- The second fails "threads that search after a multi-line analysis return the position's own
+  result" every time (4 of 4 runs), and the third "threads sharing one bucket never read a mix
+  of two entries" (7 of 7, with 276 mixed reads in the first run). The check cannot find the
+  third: in a 64 MiB table two threads rarely use one bucket at once.
+- The fourth cannot make a result wrong: a helper has the calling thread's clock and depth
+  limit, and the calling thread waits for it, so it costs at most the rest of the helper's
+  depth. The checks took as long as the unchanged build's.
+
 ## 2026-12-05: what notices a search that calls a wrong result exact?
 
 Neither the tests of 0.8.0 nor a check that plays many games noticed all of nine faults put

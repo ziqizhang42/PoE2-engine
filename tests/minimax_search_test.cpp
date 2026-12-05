@@ -1233,15 +1233,20 @@ TEST_CASE(
       REQUIRE(analysis.result.completed_depth == analysis.last_depth);
       REQUIRE(analysis.result.lines == analysis.reports.back().lines);
       // A helper may finish the full search while the calling thread waits, and the calling
-      // thread may then finish it from the table. Then the result is the value of the game.
+      // thread may then finish it from the table. Then each line's score is what a search of
+      // every reply to the end of the game gives.
       if (analysis.result.exact) {
-        poe2::minimax::Search reference;
-        const poe2::minimax::AnalysisResult expected = reference.analyze(
-            position, poe2::engine::EngineLimits{.depth = analysis.last_depth}, line_count);
-        REQUIRE(expected.exact);
-        REQUIRE(analysis.result.lines.size() == expected.lines.size());
-        for (std::size_t rank = 0; rank < expected.lines.size(); ++rank) {
-          REQUIRE(analysis.result.lines[rank].score == expected.lines[rank].score);
+        for (const poe2::minimax::AnalysisLine& line : analysis.result.lines) {
+          poe2::Position after_move = position;
+          REQUIRE(after_move.play(line.move.square));
+          poe2::minimax::Search reply_search{poe2::minimax::SearchOptions{
+              .hash_bytes = 4 * poe2::minimax::kMebibyte,
+              .evaluator = poe2::minimax::Evaluator::kStatic,
+          }};
+          const poe2::engine::EngineResult reply = reply_search.run(
+              after_move, poe2::engine::EngineLimits{.depth = poe2::kCellCount}, {});
+          REQUIRE(reply.exact);
+          REQUIRE(reply.score == -line.score);
         }
       }
     }
@@ -1646,7 +1651,7 @@ TEST_CASE("a search with no table runs on one thread", "[minimax][threads][tt]")
 TEST_CASE("threads that search together reach the result of perfect play",
           "[minimax][threads][exact][reductions]") {
   const poe2::Position position = position_where_reductions_miss_the_best_move();
-  for (const int threads : {2, 4}) {
+  for (const int threads : {2, 4, poe2::minimax::kMaximumSearchThreads}) {
     for (int repeat = 0; repeat < 10; ++repeat) {
       CAPTURE(threads, repeat);
       poe2::minimax::Search search{poe2::minimax::SearchOptions{

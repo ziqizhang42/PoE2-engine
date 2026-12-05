@@ -27,6 +27,7 @@ SEQUENTIAL_ALPHA ?= 0.05
 SEQUENTIAL_BETA ?= 0.05
 EXACT_STRESS_GAMES ?= 1500
 EXACT_STRESS_FIRST_EMPTIES ?= 16
+EXACT_STRESS_THREADS ?= 1 4
 
 .PHONY: configure build test format format-check tidy tidy-fix fix check full-check exact-stress ready clean debug release release-package release-verify training-test train-plan train-validate train-status train-run train-iteration train-comparison wasm-configure wasm-build wasm-test require-clean git-configure git-build git-test require-base require-eval-engines eval-gate eval-smoke
 
@@ -67,9 +68,13 @@ full-check:
 	$(MAKE) check PRESET=debug
 	$(MAKE) check PRESET=release
 
+# Once for each number of threads: a helper storing a reduced score unmarked fails only with threads.
 exact-stress:
 	$(MAKE) build PRESET=release
-	build/release/tests/poe2_exact_stress $(EXACT_STRESS_GAMES) $(EXACT_STRESS_FIRST_EMPTIES)
+	for threads in $(EXACT_STRESS_THREADS); do \
+	  build/release/tests/poe2_exact_stress $(EXACT_STRESS_GAMES) $(EXACT_STRESS_FIRST_EMPTIES) \
+	    $$threads || exit 1; \
+	done
 
 ready:
 	$(MAKE) fix PRESET=debug

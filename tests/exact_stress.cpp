@@ -1,7 +1,9 @@
 // Plays games on one engine, as a site does, with a different limit for every position, and
 // checks every result the search calls exact. Fixed tests cannot reach two of the faults this is
 // for: a search stopped by its clock inside the full search of its last depth, and a table entry
-// left by one search answering a later one. Both need many searches with many limits.
+// left by one search answering a later one. Both need many searches with many limits. With more
+// than one thread the engine searches each position on that many, which adds the entries one
+// thread leaves for another while both search.
 #include <array>
 #include <bit>
 #include <charconv>
@@ -38,6 +40,7 @@ constexpr std::uint64_t kMostFailuresPrinted = 20;
 struct Arguments {
   int games = 0;
   int first_empties = 0;
+  int threads = 1;
 };
 
 struct Counts {
@@ -60,15 +63,17 @@ struct Counts {
 }
 
 [[nodiscard]] std::optional<Arguments> parse_arguments(int argc, char** argv) {
-  if (argc != 3) {
+  if (argc != 3 && argc != 4) {
     return std::nullopt;
   }
   const std::optional<int> games = parse_count(argv[1], 1'000'000);
   const std::optional<int> first_empties = parse_count(argv[2], poe2::kCellCount);
-  if (!games.has_value() || !first_empties.has_value()) {
+  const std::optional<int> threads =
+      argc == 4 ? parse_count(argv[3], poe2::minimax::kMaximumSearchThreads) : 1;
+  if (!games.has_value() || !first_empties.has_value() || !threads.has_value()) {
     return std::nullopt;
   }
-  return Arguments{.games = *games, .first_empties = *first_empties};
+  return Arguments{.games = *games, .first_empties = *first_empties, .threads = *threads};
 }
 
 [[nodiscard]] int below(std::mt19937_64& random, int bound) {
@@ -122,6 +127,8 @@ struct Counts {
 
 class Stress final {
  public:
+  explicit Stress(int threads) : engine_{poe2::minimax::SearchOptions{.threads = threads}} {}
+
   void play_game(int first_empties) {
     ++game_;
     moves_.clear();
@@ -225,19 +232,22 @@ class Stress final {
 int main(int argc, char** argv) {
   const std::optional<Arguments> arguments = parse_arguments(argc, argv);
   if (!arguments.has_value()) {
-    std::cerr << "usage: poe2_exact_stress <games> <empty squares at the first analysis>\n";
+    std::cerr << "usage: poe2_exact_stress <games> <empty squares at the first analysis> "
+                 "[threads]\n";
     return 2;
   }
 
-  Stress stress;
+  Stress stress{arguments->threads};
   for (int game = 0; game < arguments->games; ++game) {
     stress.play_game(arguments->first_empties);
   }
 
   const Counts& counts = stress.counts();
   std::cout << arguments->games << " games from " << arguments->first_empties
-            << " empty squares: " << counts.exact_results << " exact results, " << counts.estimates
-            << " estimates, " << counts.lines_played_out << " lines played out, " << counts.reports
-            << " reports, " << counts.failures << " failures\n";
+            << " empty squares on " << arguments->threads
+            << (arguments->threads == 1 ? " thread: " : " threads: ") << counts.exact_results
+            << " exact results, " << counts.estimates << " estimates, " << counts.lines_played_out
+            << " lines played out, " << counts.reports << " reports, " << counts.failures
+            << " failures\n";
   return counts.failures == 0 ? 0 : 1;
 }
