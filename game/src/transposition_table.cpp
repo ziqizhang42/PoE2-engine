@@ -50,9 +50,7 @@ void TranspositionTable::resize(std::size_t capacity) {
 }
 
 void TranspositionTable::resize_bytes(std::size_t byte_budget) {
-  const std::size_t maximum_bucket_count = byte_budget / sizeof(Bucket);
-  const std::size_t bucket_count =
-      maximum_bucket_count == 0 ? 0 : std::bit_floor(maximum_bucket_count);
+  const std::size_t bucket_count = storage_bytes_for(byte_budget) / sizeof(Bucket);
   buckets_ = std::vector<Bucket>(bucket_count);
   capacity_ = bucket_count * kWays;
   size_ = 0;
@@ -74,6 +72,13 @@ std::size_t TranspositionTable::size() const noexcept { return size_; }
 
 std::size_t TranspositionTable::storage_bytes() const noexcept {
   return buckets_.size() * sizeof(Bucket);
+}
+
+std::size_t TranspositionTable::storage_bytes_for(std::size_t byte_budget) noexcept {
+  const std::size_t maximum_bucket_count = byte_budget / sizeof(Bucket);
+  const std::size_t bucket_count =
+      maximum_bucket_count == 0 ? 0 : std::bit_floor(maximum_bucket_count);
+  return bucket_count * sizeof(Bucket);
 }
 
 bool TranspositionTable::empty() const noexcept { return size_ == 0; }

@@ -3,8 +3,10 @@
 #include <charconv>
 #include <filesystem>
 #include <limits>
+#include <string>
 
 #include "poe2/minimax/net.hpp"
+#include "poe2/transposition_table.hpp"
 
 namespace poe2::minimax {
 
@@ -29,6 +31,26 @@ namespace {
   }
 
   return hash_megabytes * kMebibyte;
+}
+
+[[nodiscard]] std::optional<int> parse_threads(std::string_view text, std::string& error) {
+  int threads = 0;
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  const auto result = std::from_chars(begin, end, threads);
+
+  if (text.empty() || result.ec == std::errc::invalid_argument || result.ptr != end) {
+    error = "malformed --threads value: ";
+    error += text;
+    return std::nullopt;
+  }
+  if (result.ec != std::errc{} || threads < 1 || threads > kMaximumSearchThreads) {
+    error = "--threads must be from 1 through " + std::to_string(kMaximumSearchThreads) + ": ";
+    error += text;
+    return std::nullopt;
+  }
+
+  return threads;
 }
 
 }  // namespace
@@ -91,9 +113,28 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
       options.hash_bytes = *hash_bytes;
       continue;
     }
+    if (argument == "--threads") {
+      ++index;
+      if (index == arguments.size()) {
+        error = "missing value for --threads";
+        return std::nullopt;
+      }
+
+      const std::optional<int> threads = parse_threads(arguments[index], error);
+      if (!threads.has_value()) {
+        return std::nullopt;
+      }
+      options.threads = *threads;
+      continue;
+    }
 
     error = "unknown argument: ";
     error += argument;
+    return std::nullopt;
+  }
+
+  if (options.threads > 1 && TranspositionTable::storage_bytes_for(options.hash_bytes) == 0) {
+    error = "--threads needs a table: with --hash-mb 0 the engine searches on one thread";
     return std::nullopt;
   }
 

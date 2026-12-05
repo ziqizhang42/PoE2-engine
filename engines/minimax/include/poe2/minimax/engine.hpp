@@ -1,6 +1,7 @@
 #ifndef POE2_MINIMAX_ENGINE_HPP
 #define POE2_MINIMAX_ENGINE_HPP
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,9 +14,11 @@ namespace poe2::minimax {
 
 [[nodiscard]] std::string_view engine_version() noexcept;
 
-// "version <v>", "designs <d>...", "net <name> <id> <sha256>" for the given net, and
-// "node-search <kNodeSearchVersion>".
-[[nodiscard]] std::vector<std::string> engine_identity(const Net& net);
+// "version <v>", "designs <d>...", "net <name> <id> <sha256>" for the given net,
+// "node-search <kNodeSearchVersion>", "threads <threads>", and "hash-bytes <hash_bytes>", the
+// table's storage.
+[[nodiscard]] std::vector<std::string> engine_identity(const Net& net, int threads,
+                                                       std::size_t hash_bytes);
 
 class MinimaxEngine final : public engine::Engine {
  public:

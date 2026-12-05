@@ -124,19 +124,23 @@ const bool accepted = table.store(view.key, view.hash, searched_value);
 
 The overloads taking only a key recompute its hash. The `Position` overloads use the live, non-canonical key and its already-maintained hash. `store()` reports whether the replacement policy accepted the write.
 
+Threads that search together call `store_shared()` and `probe_shared()`, which may run at the same time on one table and keep and replace entries as `store()` and `probe()` do. Each bucket has a sequence number that a writer makes odd while it writes the bucket: a probe that meets a write misses, and a store to a bucket another thread is writing is dropped (`SharedStore::kBusy`), so no thread reads half of one entry and half of another. Nothing else may use the table meanwhile, and `add_shared_insertions()` adds the entries they inserted to `size()` afterwards.
+
 ### Minimax Command Line
 
 The minimax executable enables D4 symmetry, a 64 MiB transposition table, and the `pattern-gain` evaluator by default:
 
 ```bash
 build/release/engines/minimax/poe2_minimax \
-  [--hash-mb <size>] [--no-symmetry] \
+  [--hash-mb <size>] [--threads <n>] [--no-symmetry] \
   [--evaluator static|two-ply-closure|pattern-gain] [--net <file>]
-build/release/engines/minimax/poe2_minimax --version [--net <file>]
+build/release/engines/minimax/poe2_minimax --version [--hash-mb <size>] [--threads <n>] [--net <file>]
 ```
 
 `--hash-mb 0` disables the table. `--no-symmetry` selects the separately compiled identity search path, so it does not construct or update a symmetry tracker.
 
+`--threads <n>`, from 1 through 64 and 1 by default, has that many threads search each position together. They share the table and nothing else, and the calling thread alone reports and decides the result, so a result is called exact on the same terms as with one thread. A search with a node limit runs on one thread whatever `--threads` says, so that it returns the same result every time; `nodes` in its reports counts that thread. A timed or depth-limited search on several threads can return a different move or score from one run to the next, and its `nodes` count the positions every thread searched. Threads need the table to share, so the engine refuses `--threads` above 1 with `--hash-mb 0`. The diagnostics line after each search ends with `threads <n>`, the threads that searched it. `SearchOptions::threads` is the same setting for programs that use `Search` directly; the browser package searches on one thread.
+
 `static` is the normalized board score. `two-ply-closure` minimizes over the opponent's best reply after each candidate move, then applies the static score. `pattern-gain` adds the frozen line-pattern and marginal-gain-summary residual to that closure value, keeping scale-32 fixed-point scores inside search. It remains exact at terminal positions and with at most two empty squares.
 
-`--net` loads the `pattern-gain` parameters from a net file instead of the net built into the engine; a file the engine cannot use stops it with the reason. `--version` prints the engine version, the net designs it supports, the name, ID, and SHA-256 of the net it would use, and how it searches a node budget, and the engine sends the same lines as `id` lines in its handshake. See [nets.md](nets.md).
+`--net` loads the `pattern-gain` parameters from a net file instead of the net built into the engine; a file the engine cannot use stops it with the reason. `--version` prints the engine version, the net designs it supports, the name, ID, and SHA-256 of the net it would use, how it searches a node budget, the threads it would search with (`threads <n>`), and the bytes its table would take (`hash-bytes <bytes>`: the largest power of two of 64-byte buckets within `--hash-mb`, 0 without a table). The engine sends the same lines as `id` lines in its handshake. See [nets.md](nets.md).

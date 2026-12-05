@@ -52,6 +52,8 @@ class TranspositionTable final {
   [[nodiscard]] std::size_t capacity() const noexcept;
   [[nodiscard]] std::size_t size() const noexcept;
   [[nodiscard]] std::size_t storage_bytes() const noexcept;
+  // What storage_bytes() is after resize_bytes(byte_budget).
+  [[nodiscard]] static std::size_t storage_bytes_for(std::size_t byte_budget) noexcept;
   [[nodiscard]] bool empty() const noexcept;
 
   [[nodiscard]] bool store(PositionKey key, TranspositionValue value);

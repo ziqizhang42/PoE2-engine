@@ -32,9 +32,13 @@ for the same position and net. 1 searched every move at full depth: that is ever
 through 0.4.0, none of which prints the line. 2 reduces late moves. Opening books made from
 node-limited searches are tied to the number ([evaluation.md](evaluation.md#balanced-books)).
 
+From 0.9.0 on two more lines follow: `threads <n>`, the threads that search each position
+together (`--threads`), and `hash-bytes <bytes>`, the size of the table (`--hash-mb`), as in
+[api.md](api.md#minimax-command-line).
+
 The engine sends the same facts during the protocol handshake, as `id version ...`,
-`id designs ...`, `id net ...`, and `id node-search ...` lines between `id name minimax` and
-`poe2ok`.
+`id designs ...`, `id net ...`, `id node-search ...`, `id threads ...`, and `id hash-bytes ...`
+lines between `id name minimax` and `poe2ok`.
 
 ## The built-in net
 

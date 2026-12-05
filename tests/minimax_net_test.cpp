@@ -320,19 +320,32 @@ TEST_CASE("search with a file-loaded net matches the same net built in", "[minim
 TEST_CASE("the engine reports its version, designs, and net", "[minimax][net][identity]") {
   const std::shared_ptr<const poe2::minimax::Net> file =
       poe2::minimax::load_net_file(reference_net_path());
-  const std::vector<std::string> identity = poe2::minimax::engine_identity(*file);
-  REQUIRE(identity.size() == 4);
+  const std::vector<std::string> identity = poe2::minimax::engine_identity(*file, 3, 4096);
+  REQUIRE(identity.size() == 6);
   REQUIRE(identity[0] == "version " + std::string{POE2_PROJECT_VERSION});
   REQUIRE(identity[1] == "designs pattern-gain-v1 pattern-gain-v2");
   REQUIRE(identity[2] == "net run1/g000 633309adb322 " + std::string{file->sha256()});
   REQUIRE(identity[3] == "node-search " + std::to_string(poe2::minimax::kNodeSearchVersion));
+  REQUIRE(identity[4] == "threads 3");
+  REQUIRE(identity[5] == "hash-bytes 4096");
 
-  poe2::minimax::MinimaxEngine engine{poe2::minimax::SearchOptions{.hash_bytes = 0, .net = file}};
-  std::istringstream input{"poe2\nquit\n"};
-  std::ostringstream output;
-  REQUIRE(poe2::engine_stdio::run_engine_stdio("minimax", engine, input, output) == 0);
-  REQUIRE(output.str() == "id name minimax\nid " + identity[0] + "\nid " + identity[1] + "\nid " +
-                              identity[2] + "\nid " + identity[3] + "\npoe2ok\n");
+  const std::string common_lines = "id name minimax\nid " + identity[0] + "\nid " + identity[1] +
+                                   "\nid " + identity[2] + "\nid " + identity[3] + '\n';
+  const auto handshake = [](poe2::minimax::MinimaxEngine& engine) {
+    std::istringstream input{"poe2\nquit\n"};
+    std::ostringstream output;
+    REQUIRE(poe2::engine_stdio::run_engine_stdio("minimax", engine, input, output) == 0);
+    return output.str();
+  };
+
+  poe2::minimax::MinimaxEngine without_table{
+      poe2::minimax::SearchOptions{.hash_bytes = 0, .net = file}};
+  REQUIRE(handshake(without_table) == common_lines + "id threads 1\nid hash-bytes 0\npoe2ok\n");
+
+  // The table takes the largest power of two of 64-byte buckets within the budget.
+  poe2::minimax::MinimaxEngine threaded{poe2::minimax::SearchOptions{
+      .hash_bytes = poe2::minimax::kMebibyte + 100, .net = file, .threads = 2}};
+  REQUIRE(handshake(threaded) == common_lines + "id threads 2\nid hash-bytes 1048576\npoe2ok\n");
 }
 
 TEST_CASE("the --net option loads a file or explains why it cannot", "[minimax][net][cli]") {

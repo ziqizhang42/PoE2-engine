@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <exception>
 #include <iostream>
 #include <optional>
@@ -9,6 +10,7 @@
 #include "poe2/minimax/engine.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/minimax/options.hpp"
+#include "poe2/transposition_table.hpp"
 
 namespace {
 
@@ -36,7 +38,9 @@ int run(int argc, char* argv[]) {
   if (print_version) {
     const poe2::minimax::Net& net =
         options->net != nullptr ? *options->net : *poe2::minimax::default_net();
-    for (const std::string& line : poe2::minimax::engine_identity(net)) {
+    const std::size_t hash_bytes = poe2::TranspositionTable::storage_bytes_for(options->hash_bytes);
+    for (const std::string& line :
+         poe2::minimax::engine_identity(net, options->threads, hash_bytes)) {
       std::cout << line << '\n';
     }
     return 0;

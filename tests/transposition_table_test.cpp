@@ -46,6 +46,7 @@ TEST_CASE("transposition-table byte budgets choose the largest fitting power of 
     REQUIRE(table.capacity() == expected_capacity);
     REQUIRE(table.storage_bytes() == expected_buckets * 64);
     REQUIRE(table.storage_bytes() <= budget);
+    REQUIRE(poe2::TranspositionTable::storage_bytes_for(budget) == table.storage_bytes());
     REQUIRE(table.empty());
   }
 }

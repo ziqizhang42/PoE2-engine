@@ -93,3 +93,63 @@ TEST_CASE("minimax command-line options reject missing and unknown evaluators", 
   REQUIRE_FALSE(parse({"--evaluator", "future"}, error).has_value());
   REQUIRE(error == "--evaluator must be static, two-ply-closure, or pattern-gain: future");
 }
+
+TEST_CASE("minimax command-line options take a thread count", "[minimax][cli]") {
+  std::string error;
+  const std::string most = std::to_string(poe2::minimax::kMaximumSearchThreads);
+
+  REQUIRE(parse({"--threads", "1"}, error) == poe2::minimax::SearchOptions{});
+  const poe2::minimax::SearchOptions four{.threads = 4};
+  REQUIRE(parse({"--threads", "4"}, error) == four);
+  const poe2::minimax::SearchOptions most_threads{
+      .threads = poe2::minimax::kMaximumSearchThreads,
+  };
+  REQUIRE(parse({"--threads", most}, error) == most_threads);
+  const poe2::minimax::SearchOptions one_without_table{.hash_bytes = 0};
+  REQUIRE(parse({"--hash-mb", "0", "--threads", "1"}, error) == one_without_table);
+  REQUIRE(error.empty());
+}
+
+TEST_CASE("minimax command-line options reject thread counts they cannot use", "[minimax][cli]") {
+  std::string error;
+  const std::string range =
+      "--threads must be from 1 through " + std::to_string(poe2::minimax::kMaximumSearchThreads);
+  const std::string too_many = std::to_string(poe2::minimax::kMaximumSearchThreads + 1);
+  const std::string overflow = std::to_string(std::numeric_limits<std::size_t>::max());
+
+  REQUIRE_FALSE(parse({"--threads"}, error).has_value());
+  REQUIRE(error == "missing value for --threads");
+
+  REQUIRE_FALSE(parse({"--threads", "four"}, error).has_value());
+  REQUIRE(error == "malformed --threads value: four");
+
+  REQUIRE_FALSE(parse({"--threads", "2x"}, error).has_value());
+  REQUIRE(error == "malformed --threads value: 2x");
+
+  REQUIRE_FALSE(parse({"--threads", ""}, error).has_value());
+  REQUIRE(error == "malformed --threads value: ");
+
+  REQUIRE_FALSE(parse({"--threads", "0"}, error).has_value());
+  REQUIRE(error == range + ": 0");
+
+  REQUIRE_FALSE(parse({"--threads", "-2"}, error).has_value());
+  REQUIRE(error == range + ": -2");
+
+  REQUIRE_FALSE(parse({"--threads", too_many}, error).has_value());
+  REQUIRE(error == range + ": " + too_many);
+
+  REQUIRE_FALSE(parse({"--threads", overflow}, error).has_value());
+  REQUIRE(error == range + ": " + overflow);
+}
+
+TEST_CASE("minimax command-line options refuse several threads without a table", "[minimax][cli]") {
+  std::string error;
+  const std::string_view expected =
+      "--threads needs a table: with --hash-mb 0 the engine searches on one thread";
+
+  REQUIRE_FALSE(parse({"--threads", "2", "--hash-mb", "0"}, error).has_value());
+  REQUIRE(error == expected);
+
+  REQUIRE_FALSE(parse({"--hash-mb", "0", "--threads", "2"}, error).has_value());
+  REQUIRE(error == expected);
+}
