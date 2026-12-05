@@ -51,6 +51,30 @@ namespace {
   return position;
 }
 
+struct StalledAnalysis {
+  poe2::minimax::AnalysisResult result;
+  std::vector<poe2::minimax::AnalysisResult> reports;
+  int last_depth = 0;
+};
+
+// A timed analysis whose report of the last depth takes as long as the whole limit. The time is
+// then up when the full search of that depth begins, so it stops at its first look at the clock.
+[[nodiscard]] StalledAnalysis analyze_stalling_at_last_depth(const poe2::Position& position,
+                                                             int line_count,
+                                                             std::chrono::milliseconds limit) {
+  poe2::minimax::Search search;
+  StalledAnalysis analysis{.last_depth = search.terminal_depth(position)};
+  analysis.result =
+      search.analyze(position, poe2::engine::EngineLimits{.move_time = limit}, line_count,
+                     [&analysis, limit](const poe2::minimax::AnalysisResult& report) {
+                       analysis.reports.push_back(report);
+                       if (report.completed_depth == analysis.last_depth) {
+                         std::this_thread::sleep_for(limit);
+                       }
+                     });
+  return analysis;
+}
+
 [[nodiscard]] poe2::Position position_after(const std::string& moves) {
   poe2::Position position;
   std::istringstream words{moves};
@@ -1149,6 +1173,35 @@ TEST_CASE("a timed analysis reports its last depth as an estimate and then as ex
   }
 }
 
+TEST_CASE("a timed analysis stopped inside the full search of its last depth is not called exact",
+          "[minimax][reductions][exact][analysis]") {
+  const poe2::Bitboard empty_squares =
+      poe2::square_bit({0, 0}) | poe2::square_bit({0, 1}) | poe2::square_bit({0, 4}) |
+      poe2::square_bit({0, 6}) | poe2::square_bit({1, 5}) | poe2::square_bit({1, 6}) |
+      poe2::square_bit({2, 0}) | poe2::square_bit({2, 3}) | poe2::square_bit({2, 4}) |
+      poe2::square_bit({2, 6}) | poe2::square_bit({5, 0}) | poe2::square_bit({6, 2});
+  const poe2::Position position = position_with_empty_squares(empty_squares);
+
+  for (const int line_count : {1, 3}) {
+    INFO("lines: " << line_count);
+    // A machine too slow to reach the last depth within the limit gets a longer one.
+    bool reached_last_depth = false;
+    for (std::chrono::milliseconds limit{50};
+         !reached_last_depth && limit <= std::chrono::seconds{10}; limit *= 2) {
+      const StalledAnalysis analysis = analyze_stalling_at_last_depth(position, line_count, limit);
+      reached_last_depth = !analysis.reports.empty() &&
+                           analysis.reports.back().completed_depth == analysis.last_depth;
+      if (reached_last_depth) {
+        REQUIRE_FALSE(analysis.reports.back().exact);
+        REQUIRE_FALSE(analysis.result.exact);
+        REQUIRE(analysis.result.completed_depth == analysis.last_depth);
+        REQUIRE(analysis.result.lines == analysis.reports.back().lines);
+      }
+    }
+    REQUIRE(reached_last_depth);
+  }
+}
+
 TEST_CASE("an exact result with the built-in net is the value of the game",
           "[minimax][exact][analysis]") {
   // Nine empty squares each: the net's search ends at depth 7 and resolves the last two
@@ -1444,6 +1497,30 @@ TEST_CASE("fixed-depth Multi-PV matches a root oracle and survives a warm root e
   REQUIRE(repeated.completed_depth == result.completed_depth);
   REQUIRE(repeated.lines == result.lines);
   REQUIRE(repeated.nodes <= result.nodes);
+}
+
+TEST_CASE("a search after a multi-line analysis of the same position returns its own result",
+          "[minimax][analysis][multipv][tt][exact]") {
+  const poe2::Bitboard empty_squares = poe2::square_bit({0, 4}) | poe2::square_bit({1, 1}) |
+                                       poe2::square_bit({3, 3}) | poe2::square_bit({3, 4}) |
+                                       poe2::square_bit({5, 3}) | poe2::square_bit({5, 4});
+  const poe2::Position position = position_with_empty_squares(empty_squares);
+
+  poe2::minimax::Search fresh_search;
+  const poe2::engine::EngineLimits limits{.depth = fresh_search.terminal_depth(position)};
+  const poe2::engine::EngineResult expected = fresh_search.run(position, limits, {});
+  REQUIRE(expected.exact);
+
+  poe2::minimax::Search search;
+  const poe2::minimax::AnalysisResult analysis = search.analyze(position, limits, 3);
+  REQUIRE(analysis.lines.size() == 3);
+  // Each later line is searched with the earlier lines' moves left out, so a table entry for the
+  // root from such a search would hold that line's score, not the position's.
+  REQUIRE(analysis.lines.back().score < analysis.lines.front().score);
+
+  const poe2::engine::EngineResult after = search.run(position, limits, {});
+  REQUIRE(after.exact);
+  REQUIRE(after.score == expected.score);
 }
 
 TEST_CASE("symmetric placements share ranks while equal unrelated groups remain separate",
