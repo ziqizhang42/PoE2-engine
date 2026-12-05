@@ -1,9 +1,15 @@
 #include "poe2/transposition_table.hpp"
 
+#include <array>
+#include <atomic>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <random>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -310,4 +316,155 @@ TEST_CASE("prehashed probes use the supplied hash only for bucket selection", "[
   REQUIRE(table.empty());
   REQUIRE(table.capacity() == 4);
   REQUIRE_FALSE(table.probe(key, stored_hash).has_value());
+}
+
+namespace {
+
+[[nodiscard]] poe2::TranspositionValue random_value(std::mt19937_64& random) {
+  const int move_index = static_cast<int>(random() % (poe2::kCellCount + 1));
+  return poe2::TranspositionValue{
+      .score = static_cast<poe2::Score>(random() % 2001) - 1000,
+      .depth = static_cast<int>(random() % 6),
+      .bound = static_cast<poe2::TranspositionBound>(random() % 3),
+      .best_move = move_index < poe2::kCellCount
+                       ? std::optional<poe2::Square>{poe2::square_from_index(move_index)}
+                       : std::nullopt,
+      .reduced = random() % 2 == 0,
+  };
+}
+
+void require_same_entry(const std::optional<poe2::TranspositionEntry>& shared,
+                        const std::optional<poe2::TranspositionEntry>& plain) {
+  REQUIRE(shared.has_value() == plain.has_value());
+  if (shared.has_value() && plain.has_value()) {
+    REQUIRE(shared->key == plain->key);
+    REQUIRE(shared->hash == plain->hash);
+    REQUIRE(shared->value.score == plain->value.score);
+    REQUIRE(shared->value.depth == plain->value.depth);
+    REQUIRE(shared->value.bound == plain->value.bound);
+    REQUIRE(shared->value.best_move == plain->value.best_move);
+    REQUIRE(shared->value.reduced == plain->value.reduced);
+  }
+}
+
+// Each key of the torture test always stores the same value, so a hit that does not carry its
+// key's value mixes two writes.
+struct TortureKey {
+  poe2::PositionKey key;
+  poe2::TranspositionValue value;
+};
+
+[[nodiscard]] std::array<TortureKey, 3> torture_keys() {
+  std::array<TortureKey, 3> keys{};
+  for (std::size_t index = 0; index < keys.size(); ++index) {
+    const int number = static_cast<int>(index) + 1;
+    keys[index] = TortureKey{
+        .key = key_for(number, poe2::kCellCount - number),
+        .value =
+            poe2::TranspositionValue{
+                .score = number % 2 == 0 ? -1000 * number : 1000 * number,
+                .depth = 9,
+                .bound = poe2::TranspositionBound::kExact,
+                .best_move = poe2::square_from_index(7 * number + 3),
+                .reduced = number == 2,
+            },
+    };
+  }
+  return keys;
+}
+
+}  // namespace
+
+TEST_CASE("shared stores and probes keep and replace entries as plain ones do", "[tt][shared]") {
+  for (const std::size_t capacity : {std::size_t{1}, std::size_t{8}}) {
+    INFO("capacity " << capacity);
+    poe2::TranspositionTable plain(capacity);
+    poe2::TranspositionTable shared(capacity);
+    std::mt19937_64 random{20261205};  // NOLINT(bugprone-random-generator-seed)
+    std::vector<poe2::PositionKey> keys;
+    keys.reserve(12);
+    for (int index = 0; index < 12; ++index) {
+      keys.push_back(key_for(index, poe2::kCellCount - 1 - index));
+    }
+
+    std::size_t insertions = 0;
+    for (int step = 0; step < 4000; ++step) {
+      const poe2::PositionKey key = keys[random() % keys.size()];
+      const poe2::PositionHash hash = random() % 8;
+      const poe2::TranspositionValue value = random_value(random);
+      const std::size_t plain_size = plain.size();
+      const bool stored = plain.store(key, hash, value);
+      const poe2::SharedStore outcome = shared.store_shared(key, hash, value);
+
+      REQUIRE(outcome != poe2::SharedStore::kBusy);
+      REQUIRE((outcome != poe2::SharedStore::kRejected) == stored);
+      REQUIRE((outcome == poe2::SharedStore::kInserted) == (plain.size() > plain_size));
+      if (outcome == poe2::SharedStore::kInserted) {
+        ++insertions;
+      }
+      for (const poe2::PositionKey probed : keys) {
+        require_same_entry(shared.probe_shared(probed, hash), plain.probe(probed, hash));
+        require_same_entry(shared.probe(probed, hash), plain.probe(probed, hash));
+      }
+    }
+
+    REQUIRE(shared.empty());
+    shared.add_shared_insertions(insertions);
+    REQUIRE(shared.size() == plain.size());
+  }
+}
+
+TEST_CASE("a table with no buckets rejects shared stores", "[tt][shared]") {
+  poe2::TranspositionTable table;
+  const poe2::PositionKey key = key_for(0, poe2::kCellCount - 1);
+
+  REQUIRE(table.store_shared(key, 0, {.score = 10, .depth = 2}) == poe2::SharedStore::kRejected);
+  REQUIRE_FALSE(table.probe_shared(key, 0).has_value());
+}
+
+TEST_CASE("threads sharing one bucket never read a mix of two entries", "[tt][shared][threads]") {
+  constexpr int kThreads = 4;
+  constexpr int kStepsPerThread = 100'000;
+  // One bucket of two slots, which three keys fight over.
+  poe2::TranspositionTable table;
+  table.resize_bytes(64);
+  REQUIRE(table.capacity() == 2);
+  const std::array<TortureKey, 3> keys = torture_keys();
+
+  std::atomic<std::uint64_t> hits{0};
+  std::atomic<std::uint64_t> mixed_reads{0};
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (int thread = 0; thread < kThreads; ++thread) {
+    threads.emplace_back([&table, &keys, &hits, &mixed_reads, thread] {
+      std::uint64_t thread_hits = 0;
+      std::uint64_t thread_mixed_reads = 0;
+      std::minstd_rand random{static_cast<std::minstd_rand::result_type>(thread + 1)};
+      for (int step = 0; step < kStepsPerThread; ++step) {
+        const TortureKey& stored = keys[random() % keys.size()];
+        static_cast<void>(table.store_shared(stored.key, 0, stored.value));
+
+        const TortureKey& probed = keys[random() % keys.size()];
+        const std::optional<poe2::TranspositionEntry> entry = table.probe_shared(probed.key, 0);
+        if (!entry.has_value()) {
+          continue;
+        }
+        ++thread_hits;
+        const poe2::TranspositionValue& value = entry->value;
+        if (entry->key != probed.key || value.score != probed.value.score ||
+            value.depth != probed.value.depth || value.bound != probed.value.bound ||
+            value.best_move != probed.value.best_move || value.reduced != probed.value.reduced) {
+          ++thread_mixed_reads;
+        }
+      }
+      hits += thread_hits;
+      mixed_reads += thread_mixed_reads;
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+
+  REQUIRE(hits.load() > 0);
+  REQUIRE(mixed_reads.load() == 0);
 }
