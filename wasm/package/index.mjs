@@ -3,8 +3,8 @@ import createModule from "./poe2-engine.mjs";
 const packagedWasmUrl = new URL("./poe2-engine.wasm", import.meta.url);
 const packagedTableUrl = new URL("./poe2-table-5x5.bin", import.meta.url);
 
-// A module whose one function uses a WebAssembly vector instruction, i8x16.popcnt, the last one
-// the standard added. A browser without the vector instructions does not accept it.
+// A module whose one function uses WebAssembly vector instructions, among them i8x16.popcnt, which
+// the standard added late. A browser without the finished vector instructions does not accept it.
 const vectorInstructionsProbe = Uint8Array.of(
   0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15,
   253, 98, 11,
