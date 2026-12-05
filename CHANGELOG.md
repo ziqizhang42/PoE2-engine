@@ -4,9 +4,8 @@
 
 ### Browser package
 
-- A second engine file, `poe2-engine-simd.wasm` (in the package and in its `exports`), computes the layer of `pattern-gain-v2` nets with WebAssembly's 128-bit vector instructions. Named as `simdWasmUrl` in `createEngine`, it runs where the browser has those instructions (Chrome 91, Firefox 89, Safari 16.4, and later), and the plain file runs elsewhere. Both give the same analyses, and `engine.info.simd` says which runs ([docs/wasm.md](docs/wasm.md#engine-files)).
-- With the built-in net `run2/g000`, the vector file searches 4.7 to 4.9 million positions a second where the plain file searches 2.8 to 3.1 million: 0.84 to 0.91 of what a `pattern-gain-v1` net searches instead of 0.52 to 0.55 (Chromium 151, WebKit 26.5, and Node 24 on the development machine).
-- A site that does not name the vector file downloads and gets what it did with 0.7.0, and `apiVersion` is still 1. The package is 0.15 MB larger packed.
+- The engine computes the layer of `pattern-gain-v2` nets with WebAssembly's 128-bit vector instructions. With the built-in net `run2/g000` it searches 4.7 to 4.9 million positions a second where 0.7.0 searched 2.8 to 3.1 million: 0.84 to 0.91 of what a `pattern-gain-v1` net searches instead of 0.52 to 0.56 (Chromium 151, WebKit 26.5, and Node 24 on the development machine). Analyses are unchanged, and a site changes nothing to get the speed.
+- The package now needs a browser with those instructions: Chrome 91, Firefox 89, Safari 16.4, or later (Node from 16.4). In an older browser `createEngine` rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`, before it downloads anything ([docs/wasm.md](docs/wasm.md#browser-support)). `apiVersion` is still 1.
 
 ### Engine
 

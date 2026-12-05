@@ -8,8 +8,12 @@ the question, what was measured, and the conclusion drawn from it. Release notes
 
 Fast enough that the browser loses about as much to the layer as the native build: with the
 layer written for 128-bit vectors, `run2/g000` searches 0.84 to 0.91 of the positions a second
-of a `pattern-gain-v1` net, where the plain file searches 0.52 to 0.55. The package now ships
-that code as a second engine file, `poe2-engine-simd.wasm` ([wasm.md](wasm.md#engine-files)).
+of a `pattern-gain-v1` net, where the portable code searches 0.52 to 0.55. The package's
+engine file is now built with that code ([wasm.md](wasm.md#browser-support)). It was first
+built as a second file beside one without vector instructions, and the tables below timed
+those two: `plain` and `vector` are the same sources built without and with the instructions.
+The owner then chose to ship the vector build alone, so a browser without the instructions
+gets an error where it used to get the slow engine.
 
 Positions searched in 1,000 ms, median of seven searches, each on a new engine; Node 24, and
 Chromium 151 and WebKit 26.5 in a Worker:
@@ -60,7 +64,7 @@ inputs (ranking, then the units' sums and output):
   21.7 ns against 31.0, all of it in the ranking (9.0 ns against 20.7). The release build
   still uses the 512-bit code, unchanged. Whether the 128-bit ranking would make the native
   search faster has not been measured.
-- Both engine files give the same answers as 0.7.0's file, progress reports and node counts
+- Both builds give the same answers as 0.7.0's file, progress reports and node counts
   included, on 464 requests (7x7 searches to a fixed depth, errors, and 5x5 positions) with
   each of four nets in Node, and on 40 fixed-depth searches in Chromium, WebKit, and Firefox.
 

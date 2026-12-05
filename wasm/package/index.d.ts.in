@@ -140,11 +140,6 @@ export interface EngineInfo {
   readonly net: NetInfo;
   /** The board sizes this engine was created with, in increasing order. */
   readonly boardSizes: readonly BoardSize[];
-  /**
-   * Whether the engine runs `poe2-engine-simd.wasm`, the file with WebAssembly's vector
-   * instructions, rather than `poe2-engine.wasm`. Both files give the same analyses.
-   */
-  readonly simd: boolean;
 }
 
 export interface Engine {
@@ -156,13 +151,6 @@ export interface Engine {
 export interface CreateEngineOptions {
   /** Override the packaged WASM URL, for example with a Vite `?url` import. */
   readonly wasmUrl?: string | URL;
-  /**
-   * Where `poe2-engine-simd.wasm` is, for example from a Vite `?url` import. Where the browser has
-   * WebAssembly's vector instructions (Chrome 91, Firefox 89, Safari 16.4, and later), the engine
-   * loads this file instead of `wasmUrl`'s, and searches faster with a `pattern-gain-v2` net.
-   * Without it the engine loads `wasmUrl`'s file, or the packaged plain file.
-   */
-  readonly simdWasmUrl?: string | URL;
   /** The bytes of a net file to analyze with instead of the built-in net. */
   readonly net?: ArrayBuffer | ArrayBufferView;
   /**
@@ -172,6 +160,16 @@ export interface CreateEngineOptions {
   readonly boardSizes?: readonly BoardSize[];
   /** Override the packaged 5x5 table URL, for example with a Vite `?url` import. */
   readonly tableUrl?: string | URL;
+}
+
+/**
+ * Rejects `createEngine` where the engine cannot run: in a browser without WebAssembly's 128-bit
+ * vector instructions, which Chrome 91, Firefox 89, Safari 16.4, and Node 16.4 added.
+ */
+export class EngineLoadError extends Error {
+  readonly name: "EngineLoadError";
+  readonly code: "unsupported_browser";
+  readonly reason: string;
 }
 
 /** Rejects `createEngine` when `net` is not a net file this engine can use. */
@@ -190,8 +188,9 @@ export class TableLoadError extends Error {
 }
 
 /**
- * Rejects with `NetLoadError` for an unusable net file, with `TableLoadError` when the 5x5 table
- * cannot be loaded, and with `TypeError` when `net` is not binary data or `boardSizes` is not a
- * non-empty array of supported sizes.
+ * Rejects with `EngineLoadError` in a browser that cannot run the engine, with `NetLoadError` for
+ * an unusable net file, with `TableLoadError` when the 5x5 table cannot be loaded, and with
+ * `TypeError` when `net` is not binary data or `boardSizes` is not a non-empty array of supported
+ * sizes.
  */
 export default function createEngine(options?: CreateEngineOptions): Promise<Engine>;

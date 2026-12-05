@@ -11,8 +11,6 @@ const [
   defaultNetPath,
   layerNetPath,
   tablePath,
-  simdWasmPath,
-  firstDesignNetPath,
 ] = process.argv.slice(2);
 assert(loaderPath, "loader path is required");
 assert(packagePath, "package path is required");
@@ -21,16 +19,13 @@ assert(expectedVersion, "expected version is required");
 assert(defaultNetPath, "default net path is required");
 assert(layerNetPath, "path of a net with a layer is required");
 assert(tablePath, "5x5 table path is required");
-assert(simdWasmPath, "path of the engine file with vector instructions is required");
-assert(firstDesignNetPath, "path of a pattern-gain-v1 net is required");
 
 const packageMetadata = JSON.parse(await readFile(packagePath, "utf8"));
 assert.equal(packageMetadata.name, "@poe2/engine-wasm");
 assert.equal(packageMetadata.version, expectedVersion);
 assert((await stat(wasmPath)).size > 0, "WASM asset must not be empty");
-assert((await stat(simdWasmPath)).size > 0, "WASM asset must not be empty");
 
-const { default: createEngine } = await import(pathToFileURL(loaderPath).href);
+const { default: createEngine, EngineLoadError } = await import(pathToFileURL(loaderPath).href);
 const packagedEngine = await createEngine();
 assert.equal(packagedEngine.analyze({ moves: "a1", searchTimeMs: 10 }).error.code, "invalid_history");
 
@@ -534,150 +529,34 @@ for (const [tableUrl, code, reason] of [
 const withoutTable = await createEngine({ wasmUrl: wasmPath, tableUrl: `${tablePath}.missing` });
 assert.deepEqual(withoutTable.info.boardSizes, [7]);
 
-// The engine file with vector instructions: chosen only when its location is given and the
-// WebAssembly implementation has the instructions, and giving every answer the plain file gives.
-assert.equal(packageMetadata.exports["./poe2-engine-simd.wasm"], "./poe2-engine-simd.wasm");
-assert(packageMetadata.files.includes("poe2-engine-simd.wasm"));
-assert.equal(packagedEngine.info.simd, false);
-assert.equal(engine.info.simd, false);
-
+// Where WebAssembly has no vector instructions, as in a browser older than the engine file needs,
+// createEngine says so before it reads the engine file or the table.
 const validate = WebAssembly.validate;
-const createWithValidate = async (validateStandIn, options) => {
-  WebAssembly.validate = validateStandIn;
-  try {
-    return await createEngine(options);
-  } finally {
-    WebAssembly.validate = validate;
-  }
-};
-const untouched = () => {
-  throw new Error("a caller that does not name the vector file must not test for it");
-};
-assert.equal((await createWithValidate(untouched, {})).info.simd, false);
-assert.equal((await createWithValidate(untouched, { wasmUrl: wasmPath })).info.simd, false);
-assert.equal(
-  (await createWithValidate(untouched, { wasmUrl: wasmPath, simdWasmUrl: undefined })).info.simd,
-  false,
-);
-
 const probes = [];
-const recordingValidate = (bytes) => {
+WebAssembly.validate = (bytes) => {
   probes.push(Uint8Array.from(bytes));
-  return validate(bytes);
+  return false;
 };
-const simdEngine = await createWithValidate(recordingValidate, {
-  wasmUrl: wasmPath,
-  simdWasmUrl: simdWasmPath,
-});
-assert.equal(probes.length, 1);
-assert.deepEqual(simdEngine.info, { ...engine.info, simd: true });
-assert(Object.isFrozen(simdEngine.info));
-assert.equal((await createEngine({ simdWasmUrl: pathToFileURL(simdWasmPath) })).info.simd, true);
-
-// Where the probe fails, as in a browser without the vector instructions, the plain file loads:
-// the one given as `wasmUrl`, else the packaged one.
-const withoutVectors = () => false;
-for (const options of [
-  { wasmUrl: wasmPath, simdWasmUrl: simdWasmPath },
-  { simdWasmUrl: simdWasmPath },
-  { wasmUrl: wasmPath, simdWasmUrl: simdWasmPath, boardSizes: [5], tableUrl: tablePath },
-]) {
-  const fallback = await createWithValidate(withoutVectors, options);
-  assert.equal(fallback.info.simd, false);
-  assert.deepEqual(fallback.info, { ...engine.info, boardSizes: fallback.info.boardSizes });
-}
-
-// Deterministic games: each move takes the empty square a linear congruential generator picks.
-const gameMoves = (seed) => {
-  const empty = [];
-  for (let row = 1; row <= 7; row += 1) {
-    for (const column of "abcdefg") {
-      empty.push(`${column}${row}`);
-    }
-  }
-  let state = seed;
-  const played = [];
-  while (empty.length > 0) {
-    state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-    played.push(...empty.splice((state >>> 8) % empty.length, 1));
-  }
-  return played;
-};
-// Positions from the empty board to three empty squares, where fewer squares than the layer
-// ranks are left, searched to a fixed depth so that both files must count the same nodes.
-const fixedDepthRequests = [];
-for (const seed of [1, 2, 3]) {
-  const game = gameMoves(seed);
-  for (const ply of [0, 5, 12, 19, 24, 31, 36, 40, 42, 44, 46]) {
-    fixedDepthRequests.push({
-      moves: game.slice(0, ply),
-      searchTimeMs: 600000,
-      maxDepth: ply < 30 ? 4 : 6,
-      multiPv: 1 + (ply % 3),
+try {
+  for (const options of [
+    {},
+    { wasmUrl: `${wasmPath}.missing` },
+    { wasmUrl: `${wasmPath}.missing`, boardSizes: [5], tableUrl: `${tablePath}.missing` },
+  ]) {
+    await assert.rejects(createEngine(options), (error) => {
+      assert(error instanceof EngineLoadError);
+      assert.equal(error.name, "EngineLoadError");
+      assert.equal(error.code, "unsupported_browser");
+      assert.match(error.reason, /128-bit vector instructions/);
+      assert.equal(error.message, `could not load the engine: ${error.reason}`);
+      return true;
     });
   }
+  // A wrong option is the caller's mistake in every browser.
+  await assert.rejects(createEngine({ boardSizes: [] }), TypeError);
+} finally {
+  WebAssembly.validate = validate;
 }
-const analyzeAll = (fresh) =>
-  fixedDepthRequests.map((fixedDepthRequest) => {
-    const progress = [];
-    const result = fresh.analyze(fixedDepthRequest, {
-      onProgress(update) {
-        progress.push(update);
-      },
-    });
-    assert.equal(result.ok, true);
-    return { result, progress };
-  });
-for (const netPath of [undefined, firstDesignNetPath, layerNetPath]) {
-  const net = netPath === undefined ? undefined : new Uint8Array(await readFile(netPath));
-  const plain = await createEngine({ wasmUrl: wasmPath, net });
-  const vectors = await createEngine({ wasmUrl: wasmPath, simdWasmUrl: simdWasmPath, net });
-  assert.equal(plain.info.simd, false);
-  assert.equal(vectors.info.simd, true);
-  assert.deepEqual(vectors.info.net, plain.info.net);
-  if (netPath === firstDesignNetPath) {
-    assert.equal(plain.info.net.design, "pattern-gain-v1");
-  }
-  assert.deepEqual(analyzeAll(vectors), analyzeAll(plain));
-}
-
-const layerVectors = await createEngine({
-  simdWasmUrl: simdWasmPath,
-  net: new Uint8Array(await readFile(layerNetPath)),
-});
-assert.equal(layerVectors.info.simd, true);
-assert.deepEqual(
-  layerVectors.analyze({
-    moves: "b6 c2 a3 b5 g4 a6 d4 d3 c4 e4 f5 c5 d5 e6 e5 c3 d2 f4 b3 d6".split(" "),
-    searchTimeMs: 60000,
-    maxDepth: 4,
-  }),
-  layerResult,
-);
-
-// The 5x5 board, with the requests the plain file answered above, in the same order.
-const solvedVectors = await createEngine({
-  simdWasmUrl: simdWasmPath,
-  boardSizes: [5],
-  tableUrl: tablePath,
-});
-assert.equal(solvedVectors.info.simd, true);
-assert.deepEqual(solvedVectors.info.boardSizes, [5]);
-assert.deepEqual(
-  solvedVectors.analyze({
-    moves: [],
-    searchTimeMs: 1,
-    boardSize: 5,
-    multiPv: 25,
-    handicapHalfPoints: 0,
-  }),
-  empty5x5,
-);
-assert.deepEqual(
-  solvedVectors.analyze({ moves: [], searchTimeMs: 1, maxDepth: 1, boardSize: 5 }),
-  standard5x5,
-);
-assert.deepEqual(
-  solvedVectors.analyze({ moves: tenStones, searchTimeMs: 1, boardSize: 5, multiPv: 25 }),
-  searched,
-);
+// What createEngine asks about is a module this WebAssembly accepts, or no engine above loaded.
+assert.equal(probes.length, 3);
+assert(probes.every((probe) => validate(probe)));

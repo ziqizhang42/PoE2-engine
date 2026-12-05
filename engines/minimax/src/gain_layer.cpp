@@ -617,14 +617,6 @@ std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply, const Sq
 #endif
 }
 
-bool gain_layer_uses_vectors() noexcept {
-#if defined(POE2_GAIN_LAYER_512_BIT) || defined(__SSE4_1__)
-  return true;
-#else
-  return false;
-#endif
-}
-
 #if defined(POE2_GAIN_LAYER_128_BIT)
 bool can_run_128_bit_gain_layer() noexcept {
 #if defined(__SSE4_1__)

@@ -3,6 +3,7 @@ add_library(poe2_minimax_engine STATIC
   src/evaluation.cpp
   src/evaluation_inputs.cpp
   src/evaluation_pattern_gain.cpp
+  src/gain_layer.cpp
   src/net.cpp
   src/net_file.cpp
   src/options.cpp
@@ -10,10 +11,11 @@ add_library(poe2_minimax_engine STATIC
   src/sha256.cpp
 )
 
-# The browser package compiles the gain layer into each of its two engine files, once without
-# and once with vector instructions (wasm/CMakeLists.txt).
-if(NOT POE2_BUILD_WASM)
-  target_sources(poe2_minimax_engine PRIVATE src/gain_layer.cpp)
+# The browser package computes the gain layer with WebAssembly's 128-bit vector instructions,
+# which Emscripten makes from the layer's SSE4.1 code. No other file is compiled for them, so
+# the rest of the engine is the code it was before the package had vector instructions.
+if(POE2_BUILD_WASM)
+  set_source_files_properties(src/gain_layer.cpp PROPERTIES COMPILE_OPTIONS "-msimd128;-msse4.1")
 endif()
 
 add_library(poe2::minimax_engine ALIAS poe2_minimax_engine)

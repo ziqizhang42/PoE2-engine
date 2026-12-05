@@ -28,19 +28,16 @@ using RankingFeatures = std::array<std::int16_t, kRankingFeatureCount>;
                                                const SquareGains& own, const SquareGains& opponent,
                                                const GainSummaries& summaries) noexcept;
 
-// The same values without vector instructions. Every build has these; a build with vector
-// instructions uses them only for squares whose swing exceeds 255.
+// The same values without vector instructions. Every build has these. ranking_features and
+// gain_layer_residual run 512-bit vector instructions where the build's flags enable AVX-512, else
+// 128-bit ones where they enable SSE4.1, as the browser package's do, and then use these only for
+// squares whose swing exceeds 255.
 [[nodiscard]] RankingFeatures ranking_features_portable(const SquareGains& own,
                                                         const SquareGains& opponent) noexcept;
 [[nodiscard]] std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
                                                         const SquareGains& own,
                                                         const SquareGains& opponent,
                                                         const GainSummaries& summaries) noexcept;
-
-// Whether ranking_features and gain_layer_residual run vector instructions in this build: 512-bit
-// where its processor has them, else 128-bit where its flags enable SSE4.1, as in the browser
-// package's vector file.
-[[nodiscard]] bool gain_layer_uses_vectors() noexcept;
 
 // The same values with 128-bit vector instructions, written as x86 SSE4.1, which Emscripten turns
 // into WebAssembly's. Every Clang build for x86-64 has them, whatever its flags, so that tests can
