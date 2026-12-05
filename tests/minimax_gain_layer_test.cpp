@@ -156,6 +156,9 @@ void require_ranking(const Gains& gains, const RankingFeatures& expected) {
     REQUIRE(poe2::minimax::ranking_features_128_bit(gains.own, gains.opponent) == expected);
   }
 #endif
+#if defined(POE2_GAIN_LAYER_512_BIT)
+  REQUIRE(poe2::minimax::ranking_features_512_bit(gains.own, gains.opponent) == expected);
+#endif
 }
 
 // Every implementation of the residual this build has and its processor can run.

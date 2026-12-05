@@ -28,10 +28,10 @@ using RankingFeatures = std::array<std::int16_t, kRankingFeatureCount>;
                                                const SquareGains& own, const SquareGains& opponent,
                                                const GainSummaries& summaries) noexcept;
 
-// The same values without vector instructions. Every build has these. ranking_features and
-// gain_layer_residual run 512-bit vector instructions where the build's flags enable AVX-512, else
-// 128-bit ones where they enable SSE4.1, as the browser package's do, and then use these only for
-// squares whose swing exceeds 255.
+// The same values without vector instructions. Every build has these. Where a build's flags enable
+// SSE4.1, as the browser package's do, ranking_features and gain_layer_residual run the 128-bit
+// code below, and where they enable AVX-512 the units' sums run 512-bit code instead; these are
+// then used only for squares whose swing exceeds 255.
 [[nodiscard]] RankingFeatures ranking_features_portable(const SquareGains& own,
                                                         const SquareGains& opponent) noexcept;
 [[nodiscard]] std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
@@ -51,6 +51,16 @@ using RankingFeatures = std::array<std::int16_t, kRankingFeatureCount>;
                                                        const SquareGains& own,
                                                        const SquareGains& opponent,
                                                        const GainSummaries& summaries) noexcept;
+#endif
+
+// The ranking with 512-bit vector instructions, for tests. No search runs it: on the processor it
+// was measured on, a Ryzen 7 7700, which executes 512-bit instructions at half width, the 128-bit
+// ranking is faster (docs/research-log.md, 2026-12-05). It is kept for a processor on which it
+// measures faster.
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+#define POE2_GAIN_LAYER_512_BIT
+[[nodiscard]] RankingFeatures ranking_features_512_bit(const SquareGains& own,
+                                                       const SquareGains& opponent) noexcept;
 #endif
 
 }  // namespace poe2::minimax

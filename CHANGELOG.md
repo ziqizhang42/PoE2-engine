@@ -9,7 +9,8 @@
 
 ### Engine
 
-- The layer of `pattern-gain-v2` has a third implementation, with 128-bit vector instructions, which gives the same values as the other two. A native build uses it where its flags enable SSE4.1 but not AVX-512; the release build on a processor with AVX-512 searches as in 0.7.0.
+- The layer of `pattern-gain-v2` has a third implementation, with 128-bit vector instructions, which gives the same values as the other two. A native build uses it where its flags enable SSE4.1.
+- A build whose flags enable AVX-512 ranks with the 128-bit code and keeps the 512-bit code for the units' sums. On the development machine (Ryzen 7 7700) the release build searches 2.6 to 3.2% more positions a second with `run2/g000` than 0.7.0 did, with the same results at a fixed node count ([research log](docs/research-log.md)). The 512-bit ranking is kept and tested, and no search runs it.
 
 ## 0.7.0 - 2026-12-04 · net run2/g000
 

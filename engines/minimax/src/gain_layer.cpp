@@ -10,8 +10,7 @@
 
 // Each vector path computes exactly what its portable twin computes. The 512-bit paths need
 // 512-bit registers with 16-bit lanes; the 128-bit paths need SSE4.1.
-#if defined(__AVX512BW__) && defined(__AVX512VL__)
-#define POE2_GAIN_LAYER_512_BIT
+#if defined(POE2_GAIN_LAYER_512_BIT)
 #include <immintrin.h>
 #endif
 #if defined(POE2_GAIN_LAYER_128_BIT)
@@ -511,6 +510,23 @@ inline void multiply_add(std::array<__m128i, 4>& sums, const GainLayerTables::Pa
 #endif
 #endif
 
+#if defined(POE2_GAIN_LAYER_512_BIT)
+// The six pairs of ranking features, two 16-bit values to a 32-bit lane, for ranking_pair_sums.
+// They come from the 128-bit ranking, which is the faster one where this was measured.
+[[nodiscard]] inline __m256i ranking_pairs_for_sums(const SquareGains& own,
+                                                    const SquareGains& opponent) noexcept {
+  __m128i swings = _mm_setzero_si128();
+  __m128i sums = _mm_setzero_si128();
+  if (!vectors128::ranking_pairs(own, opponent, swings, sums)) {
+    const RankingFeatures ranking = ranking_features_portable(own, opponent);
+    return _mm256_maskz_loadu_epi16(0x0FFF, ranking.data());
+  }
+  // Lanes 0-2 of the swings and lane 1 of the sums, then lanes 2-3 of the sums.
+  const __m128i first = _mm_blend_epi16(swings, _mm_slli_si128(sums, 8), 0xC0);
+  return _mm256_inserti128_si256(_mm256_castsi128_si256(first), _mm_srli_si128(sums, 8), 1);
+}
+#endif
+
 }  // namespace
 
 RankingFeatures ranking_features_portable(const SquareGains& own,
@@ -553,14 +569,7 @@ RankingFeatures ranking_features_portable(const SquareGains& own,
 }
 
 RankingFeatures ranking_features(const SquareGains& own, const SquareGains& opponent) noexcept {
-#if defined(POE2_GAIN_LAYER_512_BIT)
-  if (__m256i pairs; ranking_pairs(own, opponent, pairs)) {
-    RankingFeatures features{};
-    _mm256_mask_storeu_epi16(features.data(), 0x0FFF, pairs);
-    return features;
-  }
-  return ranking_features_portable(own, opponent);
-#elif defined(__SSE4_1__)
+#if defined(__SSE4_1__)
   return vectors128::ranking_features(own, opponent);
 #else
   return ranking_features_portable(own, opponent);
@@ -597,11 +606,7 @@ std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply, const Sq
                                  const GainSummaries& summaries) noexcept {
 #if defined(POE2_GAIN_LAYER_512_BIT)
   // The ranking is the longest chain of the evaluation, so it starts first.
-  __m256i pairs = _mm256_setzero_si256();
-  if (!ranking_pairs(own, opponent, pairs)) {
-    const RankingFeatures ranking = ranking_features_portable(own, opponent);
-    pairs = _mm256_maskz_loadu_epi16(0x0FFF, ranking.data());
-  }
+  const __m256i pairs = ranking_pairs_for_sums(own, opponent);
   const auto& rows = layer.weights[static_cast<std::size_t>(ply)];
   // NOLINTBEGIN(portability-simd-intrinsics)
   const __m512i sums = _mm512_add_epi32(
@@ -616,6 +621,18 @@ std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply, const Sq
   return gain_layer_residual_portable(layer, ply, own, opponent, summaries);
 #endif
 }
+
+#if defined(POE2_GAIN_LAYER_512_BIT)
+RankingFeatures ranking_features_512_bit(const SquareGains& own,
+                                         const SquareGains& opponent) noexcept {
+  if (__m256i pairs; ranking_pairs(own, opponent, pairs)) {
+    RankingFeatures features{};
+    _mm256_mask_storeu_epi16(features.data(), 0x0FFF, pairs);
+    return features;
+  }
+  return ranking_features_portable(own, opponent);
+}
+#endif
 
 #if defined(POE2_GAIN_LAYER_128_BIT)
 bool can_run_128_bit_gain_layer() noexcept {

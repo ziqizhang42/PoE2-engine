@@ -82,24 +82,28 @@ design's first engine computed them, for `pattern-gain-v2` as the training tools
 arithmetic computes them. The test suite requires every supported design to have such a
 fixture and to reproduce every value exactly.
 
-A net with a layer costs search speed: on one build, `pattern-gain-v2` searched about 0.90 of
-the positions a second that `pattern-gain-v1` did. In the browser package it searches 0.84 to
-0.91 of them, depending on the browser; through 0.7.0, whose engine file had no vector
-instructions, it searched 0.52 to 0.56 ([wasm.md](wasm.md#browser-support)). A net without a
-layer searches as it did before the layer existed: the same results at a fixed node count, at
-the same speed.
+A net with a layer costs search speed: in the release build on the development machine,
+`pattern-gain-v2` searches 0.88 to 0.94 of the positions a second that `pattern-gain-v1` does,
+depending on the position ([research-log.md](research-log.md), 2026-12-05). In the browser
+package it searches 0.84 to 0.91 of them, depending on the browser; through 0.7.0, whose
+engine file had no vector instructions, it searched 0.52 to 0.56
+([wasm.md](wasm.md#browser-support)). A net without a layer searches as it did before the
+layer existed: the same results at a fixed node count, at the same speed.
 
 ### The layer of `pattern-gain-v2`
 
 Every value below is an integer, and every engine computes the same ones. There are three
-implementations in `engines/minimax/src/gain_layer.cpp`: 512-bit vector code, which a build
-uses where its flags enable AVX-512 (as the native release build's do on the development
-machine); 128-bit vector code, written as SSE4.1, which a build uses where its flags enable
-SSE4.1 but not AVX-512, as the browser package's do; and portable code, which every other
-build uses, as the debug build does. Each vector implementation hands a board with a swing
-above 255 to the portable code. The tests compare every implementation a build can run with
-this specification; every Clang build for x86-64 compiles the 128-bit code for them, so the
-debug build tests it too.
+implementations in `engines/minimax/src/gain_layer.cpp`: 128-bit vector code, written as
+SSE4.1, which a build uses where its flags enable SSE4.1, as the browser package's do; 512-bit
+vector code, which computes the units' sums in a build whose flags enable AVX-512, as the
+native release build's do on the development machine; and portable code, which every other
+build uses, as the debug build does. The 512-bit code also has a ranking, which no search
+runs, because the 128-bit ranking measured faster on the development machine
+([research-log.md](research-log.md), 2026-12-05); it is kept, and tested, for a processor on
+which it measures faster. Each vector implementation hands a board with a swing above 255 to
+the portable code. The tests compare every implementation a build can run with this
+specification; every Clang build for x86-64 compiles the 128-bit code for them, so the debug
+build tests it too.
 
 The layer's 31 inputs are taken as the side to move sees them: the 19 gain features, then 12
 ranking features. To rank, each empty square has a swing, the sum of both sides' gains

@@ -4,6 +4,35 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-05: is the 128-bit ranking faster than the 512-bit one in native search?
+
+Yes, on the development machine: with `run2/g000` the release build searches 2.6 to 3.2% more
+positions a second when the layer ranks with the 128-bit code and keeps the 512-bit code for
+the units' sums. The release build now does that. The 512-bit ranking stays in the source and
+in the tests, run by no search (the owner's choice), for a processor on which it measures
+faster.
+
+Positions searched in 1,000 ms by three release builds of one source, median of 40 searches in
+alternating rounds, on a Ryzen 7 7700:
+
+| Layer code | After `d4 c3` | 10 stones |
+|---|---:|---:|
+| 512-bit ranking and sums, as in 0.7.0 | 6.52M | 6.60M |
+| 128-bit ranking and sums | 6.66M (1.020) | 6.79M (1.028) |
+| 128-bit ranking, 512-bit sums | 6.69M (1.026) | 6.81M (1.032) |
+
+- The 10 stones are those of the entry below. With `run1/g002`, which has no layer, the three
+  builds are within 0.6% of each other (7.63M and 7.23M, 15 searches), so the chosen build
+  searches 0.88 and 0.94 of what a `pattern-gain-v1` net does, where 0.7.0 searched 0.85 and
+  0.91.
+- All three print the same output at a fixed node count: 60 openings of `holdout-v2` at
+  150,000 nodes with each of four nets.
+- The repository's build after the change searches 1.025 and 1.034 of the first row
+  (20 searches).
+- This processor executes a 512-bit instruction as two 256-bit halves, which may be why the
+  512-bit ranking loses here: 20.7 ns against 9.0 in the layer benchmark below. No processor
+  with full-width 512-bit execution was measured.
+
 ## 2026-12-05: how fast is the layer with WebAssembly's vector instructions?
 
 Fast enough that the browser loses about as much to the layer as the native build: with the
@@ -61,9 +90,8 @@ inputs (ranking, then the units' sums and output):
   12.6 ns instead of 11.6). Emscripten emits each shuffle as written and does not combine
   them, so shuffles of whole 32-bit lanes are the cheap ones.
 - Unexpected: natively the 128-bit code is faster than the 512-bit code on this machine,
-  21.7 ns against 31.0, all of it in the ranking (9.0 ns against 20.7). The release build
-  still uses the 512-bit code, unchanged. Whether the 128-bit ranking would make the native
-  search faster has not been measured.
+  21.7 ns against 31.0, all of it in the ranking (9.0 ns against 20.7). The entry above
+  measures what the 128-bit ranking does for the native search.
 - Both builds give the same answers as 0.7.0's file, progress reports and node counts
   included, on 464 requests (7x7 searches to a fixed depth, errors, and 5x5 positions) with
   each of four nets in Node, and on 40 fixed-depth searches in Chromium, WebKit, and Firefox.
