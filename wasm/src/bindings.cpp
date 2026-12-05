@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "poe2/minimax/gain_layer.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/wasm/adapter.hpp"
 
@@ -120,6 +121,8 @@ val BrowserAnalyzer::info() const {
   val response = val::object();
   set_versions(response);
   response.set("designs", designs);
+  // Only the gain layer differs between the package's two engine files.
+  response.set("simd", minimax::gain_layer_uses_vectors());
   if (analyzer_.has_value()) {
     const minimax::Net& net = analyzer_->net();
     val net_value = val::object();

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Browser package
+
+- A second engine file, `poe2-engine-simd.wasm` (in the package and in its `exports`), computes the layer of `pattern-gain-v2` nets with WebAssembly's 128-bit vector instructions. Named as `simdWasmUrl` in `createEngine`, it runs where the browser has those instructions (Chrome 91, Firefox 89, Safari 16.4, and later), and the plain file runs elsewhere. Both give the same analyses, and `engine.info.simd` says which runs ([docs/wasm.md](docs/wasm.md#engine-files)).
+- With the built-in net `run2/g000`, the vector file searches 4.7 to 4.9 million positions a second where the plain file searches 2.8 to 3.1 million: 0.84 to 0.91 of what a `pattern-gain-v1` net searches instead of 0.52 to 0.55 (Chromium 151, WebKit 26.5, and Node 24 on the development machine).
+- A site that does not name the vector file downloads and gets what it did with 0.7.0, and `apiVersion` is still 1. The package is 0.15 MB larger packed.
+
+### Engine
+
+- The layer of `pattern-gain-v2` has a third implementation, with 128-bit vector instructions, which gives the same values as the other two. A native build uses it where its flags enable SSE4.1 but not AVX-512; the release build on a processor with AVX-512 searches as in 0.7.0.
+
 ## 0.7.0 - 2026-12-04 · net run2/g000
 
 The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and the engine plays 7x7 as in 0.6.1. The browser package also analyzes the 5x5 board, which is solved, takes a handicap, and says which evaluations are exact.

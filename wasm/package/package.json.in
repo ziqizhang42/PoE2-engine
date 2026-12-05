@@ -12,6 +12,7 @@
       "default": "./index.mjs"
     },
     "./poe2-engine.wasm": "./poe2-engine.wasm",
+    "./poe2-engine-simd.wasm": "./poe2-engine-simd.wasm",
     "./poe2-table-5x5.bin": "./poe2-table-5x5.bin",
     "./package.json": "./package.json"
   },
@@ -21,6 +22,7 @@
     "index.mjs",
     "poe2-engine.mjs",
     "poe2-engine.wasm",
+    "poe2-engine-simd.wasm",
     "poe2-table-5x5.bin"
   ],
   "license": "UNLICENSED",

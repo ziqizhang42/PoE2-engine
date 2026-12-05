@@ -3,13 +3,18 @@ add_library(poe2_minimax_engine STATIC
   src/evaluation.cpp
   src/evaluation_inputs.cpp
   src/evaluation_pattern_gain.cpp
-  src/gain_layer.cpp
   src/net.cpp
   src/net_file.cpp
   src/options.cpp
   src/search.cpp
   src/sha256.cpp
 )
+
+# The browser package compiles the gain layer into each of its two engine files, once without
+# and once with vector instructions (wasm/CMakeLists.txt).
+if(NOT POE2_BUILD_WASM)
+  target_sources(poe2_minimax_engine PRIVATE src/gain_layer.cpp)
+endif()
 
 add_library(poe2::minimax_engine ALIAS poe2_minimax_engine)
 

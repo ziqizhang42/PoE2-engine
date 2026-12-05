@@ -3,6 +3,13 @@ import createModule from "./poe2-engine.mjs";
 const packagedWasmUrl = new URL("./poe2-engine.wasm", import.meta.url);
 const packagedTableUrl = new URL("./poe2-table-5x5.bin", import.meta.url);
 
+// A module whose one function uses a WebAssembly vector instruction, i8x16.popcnt, the last one
+// the standard added. A browser without the vector instructions does not accept it.
+const vectorInstructionsProbe = Uint8Array.of(
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15,
+  253, 98, 11,
+);
+
 export const supportedBoardSizes = Object.freeze([5, 7]);
 
 export class NetLoadError extends Error {
@@ -95,8 +102,18 @@ function frozenInfo(info) {
   });
 }
 
+// The vector file is loaded only when the caller says where it is, so that a site that does not
+// name it fetches what it fetched before the file existed.
+function engineFileUrl(options) {
+  const simdWasmUrl = options.simdWasmUrl ?? undefined;
+  if (simdWasmUrl !== undefined && WebAssembly.validate(vectorInstructionsProbe)) {
+    return simdWasmUrl;
+  }
+  return options.wasmUrl ?? packagedWasmUrl;
+}
+
 export default async function createEngine(options = {}) {
-  const wasmUrl = options.wasmUrl ?? packagedWasmUrl;
+  const wasmUrl = engineFileUrl(options);
   const net = options.net === undefined ? undefined : netBytes(options.net);
   const boardSizes = requestedBoardSizes(options.boardSizes);
   const [module, table] = await Promise.all([

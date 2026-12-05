@@ -140,6 +140,11 @@ export interface EngineInfo {
   readonly net: NetInfo;
   /** The board sizes this engine was created with, in increasing order. */
   readonly boardSizes: readonly BoardSize[];
+  /**
+   * Whether the engine runs `poe2-engine-simd.wasm`, the file with WebAssembly's vector
+   * instructions, rather than `poe2-engine.wasm`. Both files give the same analyses.
+   */
+  readonly simd: boolean;
 }
 
 export interface Engine {
@@ -151,6 +156,13 @@ export interface Engine {
 export interface CreateEngineOptions {
   /** Override the packaged WASM URL, for example with a Vite `?url` import. */
   readonly wasmUrl?: string | URL;
+  /**
+   * Where `poe2-engine-simd.wasm` is, for example from a Vite `?url` import. Where the browser has
+   * WebAssembly's vector instructions (Chrome 91, Firefox 89, Safari 16.4, and later), the engine
+   * loads this file instead of `wasmUrl`'s, and searches faster with a `pattern-gain-v2` net.
+   * Without it the engine loads `wasmUrl`'s file, or the packaged plain file.
+   */
+  readonly simdWasmUrl?: string | URL;
   /** The bytes of a net file to analyze with instead of the built-in net. */
   readonly net?: ArrayBuffer | ArrayBufferView;
   /**

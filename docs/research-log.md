@@ -4,6 +4,66 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-05: how fast is the layer with WebAssembly's vector instructions?
+
+Fast enough that the browser loses about as much to the layer as the native build: with the
+layer written for 128-bit vectors, `run2/g000` searches 0.84 to 0.91 of the positions a second
+of a `pattern-gain-v1` net, where the plain file searches 0.52 to 0.55. The package now ships
+that code as a second engine file, `poe2-engine-simd.wasm` ([wasm.md](wasm.md#engine-files)).
+
+Positions searched in 1,000 ms, median of seven searches, each on a new engine; Node 24, and
+Chromium 151 and WebKit 26.5 in a Worker:
+
+| Engine file | Net | Position | Node | Chromium | WebKit |
+|---|---|---|---:|---:|---:|
+| 0.4.0 | built-in `run1/g002` | after `d4 c3` | 5.40M | 5.51M | 5.88M |
+| 0.7.0 | built-in `run2/g000` | after `d4 c3` | 2.85M (0.53) | 3.09M (0.56) | 3.09M (0.53) |
+| plain | built-in `run2/g000` | after `d4 c3` | 2.87M (0.53) | 3.05M (0.55) | 3.10M (0.53) |
+| vector | built-in `run2/g000` | after `d4 c3` | 4.78M (0.89) | 4.91M (0.89) | 4.94M (0.84) |
+| vector | `run1/g002` as `net` | after `d4 c3` | 5.43M (1.01) | 5.56M (1.01) | 5.80M (0.99) |
+| 0.4.0 | built-in `run1/g002` | 10 stones | 5.30M | 5.40M | 5.80M |
+| 0.7.0 | built-in `run2/g000` | 10 stones | 2.83M (0.53) | 3.01M (0.56) | 3.02M (0.52) |
+| plain | built-in `run2/g000` | 10 stones | 2.80M (0.53) | 2.98M (0.55) | 3.03M (0.52) |
+| vector | built-in `run2/g000` | 10 stones | 4.74M (0.89) | 4.91M (0.91) | 4.94M (0.85) |
+| vector | `run1/g002` as `net` | 10 stones | 5.29M (1.00) | 5.42M (1.00) | 5.65M (0.97) |
+
+The 10 stones are `a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`. One layer evaluation, average over random
+inputs (ranking, then the units' sums and output):
+
+| Build | Code | Ranking | Sums and output | Whole |
+|---|---|---:|---:|---:|
+| WebAssembly in Node | portable | 136 ns | 131 ns | 267 ns |
+| WebAssembly in Node | 128-bit | 11.6 ns | 17.9 ns | 29.4 ns |
+| native, no flags | portable | 93 ns | 116 ns | 209 ns |
+| native, `-msse4.1` | 128-bit | 8.8 ns | 15.2 ns | 24.0 ns |
+| native, `-march=native` | 512-bit | 20.7 ns | 10.2 ns | 31.0 ns |
+| native, `-march=native` | 128-bit | 9.0 ns | 12.8 ns | 21.7 ns |
+
+- The ranking needs the 8 largest of 49 keys. The 128-bit code puts 48 squares in six vectors
+  of eight 16-bit keys (swing above own gain), sorts each of the eight columns with a network
+  of 12 comparisons, merges the columns in three bitonic rounds that keep each comparison
+  eight keys wide, and inserts the last square at its rank. A swing above 255 does not fit
+  the key; such a board goes to the portable code, as in the 512-bit code.
+- Compiling the portable code with `-msimd128` changes nothing: 264 ns, measured before this
+  work.
+- The first 128-bit version took 41 ns in WebAssembly. Emscripten's code loaded all 64 weight
+  vectors before the first multiply, and V8's machine code for it held about 180 moves to and
+  from the stack. Storing the 16 input pairs in an array and keeping the loop over them rolled
+  brought the layer to 29 ns.
+- No gain, or a loss, in WebAssembly: the weighted sum of the units in double precision
+  (30.2 ns), the loop unrolled by two (29.6 ns), multiplying 32-bit values by shifts instead
+  of `_mm_mul_epi32`, which Emscripten turns into two shuffles and a widening multiply
+  (30.7 ns), and reversing keys with one byte shuffle instead of three lane shuffles (ranking
+  12.6 ns instead of 11.6). Emscripten emits each shuffle as written and does not combine
+  them, so shuffles of whole 32-bit lanes are the cheap ones.
+- Unexpected: natively the 128-bit code is faster than the 512-bit code on this machine,
+  21.7 ns against 31.0, all of it in the ranking (9.0 ns against 20.7). The release build
+  still uses the 512-bit code, unchanged. Whether the 128-bit ranking would make the native
+  search faster has not been measured.
+- Both engine files give the same answers as 0.7.0's file, progress reports and node counts
+  included, on 464 requests (7x7 searches to a fixed depth, errors, and 5x5 positions) with
+  each of four nets in Node, and on 40 fixed-depth searches in Chromium, WebKit, and Firefox.
+
 ## 2026-12-04: how fast is the layer of `pattern-gain-v2` in a browser?
 
 About half the speed of a net without it: 0.54 of the positions a second, where the native
