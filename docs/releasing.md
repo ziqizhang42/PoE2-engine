@@ -10,12 +10,12 @@
    - When the release holds more than one gated change, play and record one comparison against the previous release ([evaluation.md](evaluation.md#release-comparison)) and quote it in the release section.
    - A section describes the difference from the previous release. Edit and merge its entries as work lands instead of appending dated ones, and drop an entry when what it describes is removed again. How things work belongs in `docs/`, results in `eval/results.csv` and `models/`, and experiment findings in [research-log.md](research-log.md).
 
-2. Run the native Debug and Release checks and build the packaged WebAssembly artifact:
+2. Run the native Debug and Release checks, the exactness check, and build the packaged WebAssembly artifact:
    ```bash
    make release-verify
    ```
 
-   The native build uses the host toolchain, and the isolated training-tool tests use its frozen uv environment. The package build uses the Emscripten version pinned by `.emscripten-version` inside Docker, runs the WebAssembly smoke test, and exports:
+   The native build uses the host toolchain, and the isolated training-tool tests use its frozen uv environment. The exactness check (`make exact-stress`, about 3 minutes) plays 1,500 games on one engine of the Release build, with a different time, depth, and number of lines for every position, and compares every result the search calls exact with a full play-out ([`tests/exact_stress.cpp`](../tests/exact_stress.cpp)). It finds what the fixed tests cannot reach, such as a search stopped by its clock inside the full search of its last depth. The package build uses the Emscripten version pinned by `.emscripten-version` inside Docker, runs the WebAssembly smoke test, and exports:
 
    ```text
    build/dist/v<version>/poe2-engine-wasm-<version>.tgz

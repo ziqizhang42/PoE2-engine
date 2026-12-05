@@ -4,6 +4,43 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-05: what notices a search that calls a wrong result exact?
+
+Neither the tests of 0.8.0 nor a check that plays many games noticed all of nine faults put
+into the search on purpose: the tests missed two and the check one. Each of the nine now fails
+a fixed test, and the check is in the repository as `make exact-stress`.
+
+Each fault is a one-line change, built into the 0.8.0 engine by itself. The check
+(`tests/exact_stress.cpp`) plays games on one engine from 16 empty squares, with a time of 1
+to 200 ms, 1 to 5 lines, and sometimes a depth limit for every position, and counts a failure
+for every result called exact that a full play-out contradicts, that is not from the last
+depth, or that is not the last one reported.
+
+| Fault | Tests of 0.8.0 | Failures in 1,500 games | In 40 games |
+|---|---|---:|---:|
+| A reduced last depth is called exact | fail | 12,532 | 375 |
+| Every search reduces late moves, the full search of the last depth too | fail | 1,319 | 53 |
+| The full search takes scores from reduced searches | fail | 329 | 0 to 1 |
+| Reduced scores are stored unmarked | fail | 358 | 0 to 2 |
+| The table answers from an entry one ply too shallow | fail | 16,253 | 484 to 488 |
+| The net evaluates a leaf with two empty squares | fail | 31,410 | 937 to 942 |
+| The leaf with one empty square is one half-point off | fail | 2,696 | 70 |
+| `exact` is decided after the search instead of when a depth finishes | pass | 599 | 11 to 12 |
+| A multi-line analysis stores its restricted root in the table | pass | 0 | 0 |
+
+- "Pass" is all 235 tests in the debug and the release build. The unchanged engine has no
+  failure in any column; the 40 games were played three times.
+- The eighth fault shows only when the clock stops a timed search inside the full search of
+  its last depth, and no limit can be chosen to end there. Its fixed test makes the report of
+  the last depth take as long as the whole limit. Comparing scores with play-outs alone found
+  it 22 times in 1,500 games; requiring the result to be the last report finds it 599 times.
+- The ninth needs a second search of one position on the same engine, which a game never
+  makes. With it, a search after a three-line analysis returned -1 for a position worth 3 and
+  called it exact. Only its fixed test finds it.
+- Two faults in what the table may answer are rare enough that 40 games, which the test suite
+  plays, usually miss them. Several threads sharing one table would change exactly that code,
+  so such a change needs the 1,500 games.
+
 ## 2026-12-05: is the 128-bit ranking faster than the 512-bit one in native search?
 
 Yes, on the development machine: with `run2/g000` the release build searches 2.6 to 3.2% more

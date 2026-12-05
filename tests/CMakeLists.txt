@@ -63,6 +63,15 @@ target_compile_definitions(poe2_minimax_tests
     POE2_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
 
+add_executable(poe2_exact_stress
+  exact_stress.cpp
+)
+
+target_link_libraries(poe2_exact_stress
+  PRIVATE
+    poe2::minimax_engine
+)
+
 add_executable(poe2_solved_tests
   solved_analysis_test.cpp
   solved_database_test.cpp
@@ -109,6 +118,10 @@ catch_discover_tests(poe2_engine_stdio_tests)
 catch_discover_tests(poe2_minimax_tests)
 catch_discover_tests(poe2_match_runner_tests)
 catch_discover_tests(poe2_solved_tests)
+
+# Forty games find most faults the program is for. Only `make exact-stress`, with 1,500, finds a
+# table entry that answers wrongly once in hundreds of searches.
+add_test(NAME exact_stress_short COMMAND poe2_exact_stress 40 16)
 
 # The check unpacks the table, which verifies its checksum, and compares every position below
 # the last ply with its best move.

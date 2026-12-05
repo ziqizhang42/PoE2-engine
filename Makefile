@@ -25,8 +25,10 @@ SEQUENTIAL_NULL ?= 0
 SEQUENTIAL_ALT ?= 20
 SEQUENTIAL_ALPHA ?= 0.05
 SEQUENTIAL_BETA ?= 0.05
+EXACT_STRESS_GAMES ?= 1500
+EXACT_STRESS_FIRST_EMPTIES ?= 16
 
-.PHONY: configure build test format format-check tidy tidy-fix fix check full-check ready clean debug release release-package release-verify training-test train-plan train-validate train-status train-run train-iteration train-comparison wasm-configure wasm-build wasm-test require-clean git-configure git-build git-test require-base require-eval-engines eval-gate eval-smoke
+.PHONY: configure build test format format-check tidy tidy-fix fix check full-check exact-stress ready clean debug release release-package release-verify training-test train-plan train-validate train-status train-run train-iteration train-comparison wasm-configure wasm-build wasm-test require-clean git-configure git-build git-test require-base require-eval-engines eval-gate eval-smoke
 
 TRAIN_CONFIG ?= training/minimax/recipes/pilot.toml
 TRAIN_ITERATION ?=
@@ -65,6 +67,10 @@ full-check:
 	$(MAKE) check PRESET=debug
 	$(MAKE) check PRESET=release
 
+exact-stress:
+	$(MAKE) build PRESET=release
+	build/release/tests/poe2_exact_stress $(EXACT_STRESS_GAMES) $(EXACT_STRESS_FIRST_EMPTIES)
+
 ready:
 	$(MAKE) fix PRESET=debug
 	$(MAKE) full-check
@@ -90,6 +96,7 @@ release-package:
 
 release-verify:
 	$(MAKE) full-check
+	$(MAKE) exact-stress
 	$(MAKE) training-test
 	$(MAKE) release-package
 
