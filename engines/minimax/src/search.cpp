@@ -1519,6 +1519,29 @@ void start_helpers(SearchHelpers<Search>& helpers, const SearchResources& resour
   }
 }
 
+// Runs `search_depth(depth)` for each depth on the calling thread, and calls `start_helpers()`
+// once the first depth is done. That depth takes microseconds, while starting the helpers can
+// take longer than a very short search, which would then finish no depth.
+template <typename Search, typename StartHelpers, typename SearchDepth>
+void deepen_with_helpers(Search& search, int maximum_depth, const StartHelpers& start_helpers,
+                         const SearchDepth& search_depth) {
+  if constexpr (Search::kShared) {
+    bool helpers_started = false;
+    deepen(search.state(), maximum_depth, [&](int depth) {
+      if (!search_depth(depth)) {
+        return false;
+      }
+      if (!helpers_started) {
+        helpers_started = true;
+        start_helpers();
+      }
+      return true;
+    });
+  } else {
+    deepen(search.state(), maximum_depth, search_depth);
+  }
+}
+
 // Stops the helpers and returns what every thread counted. The table then counts the entries the
 // threads added.
 template <typename Search>
@@ -1539,10 +1562,12 @@ template <typename Search>
   Search search(budget, resources.table, resources.history_scores, resources.evaluator, position,
                 helpers.calling_link());
   auto& state = search.state();
-  start_helpers(helpers, resources, budget, position, maximum_depth,
-                [](Search& helper, int depth) { return helper.search(depth).has_value(); });
+  const auto start = [&] {
+    start_helpers(helpers, resources, budget, position, maximum_depth,
+                  [](Search& helper, int depth) { return helper.search(depth).has_value(); });
+  };
 
-  deepen(state, maximum_depth, [&](int depth) {
+  deepen_with_helpers(search, maximum_depth, start, [&](int depth) {
     const std::optional<NodeResult> iteration = search.search(depth);
     if (!iteration.has_value()) {
       return false;
@@ -1570,10 +1595,12 @@ template <typename Search>
   Search search(budget, resources.table, resources.history_scores, resources.evaluator, position,
                 helpers.calling_link());
   auto& state = search.state();
-  start_helpers(helpers, resources, budget, position, maximum_depth,
-                [](Search& helper, int depth) { return helper.search(depth).has_value(); });
+  const auto start = [&] {
+    start_helpers(helpers, resources, budget, position, maximum_depth,
+                  [](Search& helper, int depth) { return helper.search(depth).has_value(); });
+  };
 
-  deepen(state, maximum_depth, [&](int depth) {
+  deepen_with_helpers(search, maximum_depth, start, [&](int depth) {
     const std::optional<NodeResult> iteration = search.search(depth);
     if (!iteration.has_value()) {
       return false;
@@ -1609,15 +1636,17 @@ template <typename Search>
 
   // A helper ranks the lines too, so that its table entries serve the same searches, and makes
   // no line of them.
-  start_helpers(helpers, resources, budget, position, maximum_depth,
-                [line_count, all_representatives, &groups](Search& helper, int depth) {
-                  return search_ranked_groups(helper, depth, line_count, all_representatives,
-                                              groups,
-                                              [](int, Move, Score, const RootMoveGroup&) {});
-                });
+  const auto start = [&] {
+    start_helpers(helpers, resources, budget, position, maximum_depth,
+                  [line_count, all_representatives, &groups](Search& helper, int depth) {
+                    return search_ranked_groups(helper, depth, line_count, all_representatives,
+                                                groups,
+                                                [](int, Move, Score, const RootMoveGroup&) {});
+                  });
+  };
 
   AnalysisResult result;
-  deepen(state, maximum_depth, [&](int depth) {
+  deepen_with_helpers(search, maximum_depth, start, [&](int depth) {
     std::vector<AnalysisLine> iteration_lines;
     iteration_lines.reserve(line_count);
     const bool iteration_complete = search_ranked_groups(

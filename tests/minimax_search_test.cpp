@@ -1679,6 +1679,35 @@ TEST_CASE("threads that search together reach the result of perfect play",
   }
 }
 
+TEST_CASE("threads that search together start after the calling thread's first depth",
+          "[minimax][threads][analysis]") {
+  // Starting the other threads can take longer than a very short search, so the calling thread
+  // searches its first depth alone. On a fresh engine that depth is then the one-thread search's,
+  // and its report counts no other thread's positions.
+  const poe2::Position position = position_after("d4 c3 e5 b2 f6 a1");
+  const auto first_depth_nodes = [&position](int threads, int line_count) {
+    poe2::minimax::Search search{poe2::minimax::SearchOptions{
+        .evaluator = poe2::minimax::Evaluator::kStatic, .threads = threads}};
+    std::uint64_t nodes = 0;
+    static_cast<void>(search.analyze(position, poe2::engine::EngineLimits{.depth = 3}, line_count,
+                                     [&nodes](const poe2::minimax::AnalysisResult& report) {
+                                       if (report.completed_depth == 1) {
+                                         nodes = report.nodes;
+                                       }
+                                     }));
+    return nodes;
+  };
+
+  for (const int line_count : {1, 3}) {
+    const std::uint64_t one_thread = first_depth_nodes(1, line_count);
+    REQUIRE(one_thread > 0);
+    for (int repeat = 0; repeat < 10; ++repeat) {
+      CAPTURE(line_count, repeat);
+      REQUIRE(first_depth_nodes(poe2::minimax::kMaximumSearchThreads, line_count) == one_thread);
+    }
+  }
+}
+
 TEST_CASE("an analysis by threads that search together reports from the calling thread",
           "[minimax][threads][exact][analysis]") {
   // Nine empty squares each: with the built-in net the last depth is 7.
