@@ -107,6 +107,8 @@ from .workflow_adapters import (
     verified_checkout,
 )
 from .workflow_config import (
+    DEFAULT_ENGINE_HASH_MB,
+    DEFAULT_ENGINE_THREADS,
     MODEL_ARCHIVE_DIRECTORY,
     ComparisonConfig,
     ImportedDatasetConfig,
@@ -363,6 +365,38 @@ def resolved_label_concurrency(config: WorkflowConfig,
         (item.labels.workers for item in config.datasets
          if isinstance(item, ManagedDatasetConfig)), default=1)
     return max(1, ((os.cpu_count() or 1) - 1) // workers)
+
+
+def _matches(iterations: Sequence[IterationConfig],
+             comparisons: Sequence[ComparisonConfig]) -> list[tuple[str, MatchConfig]]:
+    return [*((f"iteration {item.name}'s engine gate", item.engine_gate) for item in iterations
+              if item.engine_gate is not None),
+            *((f"comparison {item.name}", item) for item in comparisons)]
+
+
+def check_match_resources(iterations: Sequence[IterationConfig],
+                          comparisons: Sequence[ComparisonConfig]) -> None:
+    """Refuse matches whose engines need more processors or memory than the workflow has.
+
+    Each worker plays games between two engines, which keep their tables between moves but take
+    turns to search, so a match searches on workers x engine_threads threads at once.
+    """
+    processors = os.cpu_count() or 1
+    limit = command_memory_limit()
+    for label, settings in _matches(iterations, comparisons):
+        threads = settings.workers * settings.engine_threads
+        if threads > processors:
+            raise WorkflowError(
+                f"{label} searches on {threads} threads at once ({settings.workers} workers x "
+                f"engine_threads {settings.engine_threads}), but this machine has {processors} "
+                "logical processors; lower workers or engine_threads")
+        tables = 2 * settings.workers * (settings.engine_hash_mb << 20)
+        if limit is not None and tables > limit:
+            raise WorkflowError(
+                f"{label} keeps {tables / GIB:.1f} GiB of tables (2 engines x "
+                f"{settings.workers} workers x engine_hash_mb {settings.engine_hash_mb}), more "
+                f"than the workflow's memory limit of {limit / GIB:.1f} GiB; lower workers or "
+                "engine_hash_mb")
 
 
 def _git_status(config: WorkflowConfig) -> tuple[str, str]:
@@ -907,6 +941,7 @@ def print_plan(config: WorkflowConfig) -> None:
                     "its net on the gate's build")
             print(f"  engine gate: {iteration.gate_directory} new=the candidate's net on one "
                   f"build of the run's commit base={base}")
+            _print_engine_settings(gate)
     blocked_matches = blocked_comparisons(config, blocked)
     for comparison in config.comparisons:
         print(paint(f"comparison {comparison.name}: {comparison.root}", "bold", "magenta"))
@@ -915,6 +950,15 @@ def print_plan(config: WorkflowConfig) -> None:
         for side, name in (("new", comparison.new), ("base", comparison.base)):
             print(f"  {side}: {_describe_model(config, config.model(name), accepted=False)}")
         print("  both nets play on one build of the run's commit")
+        _print_engine_settings(comparison)
+
+
+def _print_engine_settings(settings: MatchConfig) -> None:
+    """Print a match's engine threads and table size, unless both are the engine's defaults."""
+    if (settings.engine_threads, settings.engine_hash_mb) != (DEFAULT_ENGINE_THREADS,
+                                                              DEFAULT_ENGINE_HASH_MB):
+        print(f"  engines: {settings.engine_threads} threads and a {settings.engine_hash_mb} MiB "
+              "table each")
 
 
 def _describe_model(config: WorkflowConfig, model: ModelReference, *,
@@ -1045,6 +1089,7 @@ def validate_existing(config: WorkflowConfig) -> dict[str, Any]:
     """
     state = RunState(config)
     state.validate_evolution()
+    check_match_resources(config.iterations, config.comparisons)
     leftovers = frozenset(crash_leftovers(config, state))
 
     def state_of(path: Path) -> str:
@@ -2109,6 +2154,7 @@ def run_workflow(config: WorkflowConfig, *, iteration_name: str | None = None,
     """
     selected, comparisons = _selected_work(
         config, iteration_name, comparison_name, with_dependencies)
+    check_match_resources(selected, comparisons)
     command = ("comparison" if comparison_name else "iteration" if iteration_name else "run")
     commit = require_clean_committed(config)
     with _recovered_run_lock(config) as (lock_descriptor, state):

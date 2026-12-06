@@ -21,6 +21,14 @@ SCHEMA_VERSION = 1
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 CANDIDATE_ENGINE = "minimax/poe2_minimax"
 CANDIDATE_ENGINE_ARGS = "--evaluator pattern-gain"
+# The engine's own thread count and table size. A match passes either to its engines only when it
+# differs, so matches that keep both run, record, and fingerprint as before they could be set.
+DEFAULT_ENGINE_THREADS = 1
+DEFAULT_ENGINE_HASH_MB = 64
+MAXIMUM_ENGINE_THREADS = 64
+ENGINE_SETTINGS = frozenset({"engine_threads", "engine_hash_mb"})
+# The engine's table is the largest power of two of these buckets within --hash-mb.
+TABLE_BUCKET_BYTES = 64
 MODEL_ARCHIVE_DIRECTORY = Path("models")
 MODEL_ID_PATTERN = re.compile(r"^candidate-sha256-([0-9a-f]{64})$")
 
@@ -229,8 +237,39 @@ class MatchConfig:
     sequential_alpha: float = 0.05
     sequential_beta: float = 0.05
 
+    # The engine arguments carry the thread count and table size, which both sides share, so
+    # they add no field to the recorded settings and fingerprints.
+    @property
+    def engine_threads(self) -> int:
+        return _engine_option(self.new_engine_args, "--threads", DEFAULT_ENGINE_THREADS)
+
+    @property
+    def engine_hash_mb(self) -> int:
+        return _engine_option(self.new_engine_args, "--hash-mb", DEFAULT_ENGINE_HASH_MB)
+
 
 MATCH_FIELDS = frozenset(item.name for item in fields(MatchConfig))
+
+
+def _engine_option(arguments: str, option: str, default: int) -> int:
+    words = arguments.split()
+    return int(words[words.index(option) + 1]) if option in words else default
+
+
+def with_engine_settings(arguments: str, threads: int, hash_mb: int) -> str:
+    """Return arguments followed by the thread count and table size unless they are the defaults."""
+    options = []
+    if threads != DEFAULT_ENGINE_THREADS:
+        options += ["--threads", str(threads)]
+    if hash_mb != DEFAULT_ENGINE_HASH_MB:
+        options += ["--hash-mb", str(hash_mb)]
+    return " ".join(part for part in (arguments, *options) if part)
+
+
+def table_bytes(hash_mb: int) -> int:
+    """Return the hash-bytes an engine reports for --hash-mb hash_mb."""
+    buckets = hash_mb * (1 << 20) // TABLE_BUCKET_BYTES
+    return 0 if buckets == 0 else TABLE_BUCKET_BYTES << (buckets.bit_length() - 1)
 
 
 def match_settings(settings: MatchConfig) -> dict[str, Any]:
@@ -662,7 +701,10 @@ def _parse_candidate(repository: Path, value: Any, field: str) -> CandidateValid
 
 def _parse_match(repository: Path, output: Path, table: dict[str, Any],
                  field: str) -> dict[str, Any]:
-    """Return validated MatchConfig settings; the new side always runs the pattern-gain engine."""
+    """Return validated MatchConfig settings; the new side always runs the pattern-gain engine.
+
+    engine_threads and engine_hash_mb become arguments of both engines.
+    """
     seed = table.get("opening_seed")
     if seed is not None:
         _require(isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0,
@@ -693,15 +735,23 @@ def _parse_match(repository: Path, output: Path, table: dict[str, Any],
     _require(new_engine_args == CANDIDATE_ENGINE_ARGS,
              f"{field}.new_engine_args must be {CANDIDATE_ENGINE_ARGS!r} so the gate "
              "runs the candidate evaluator")
+    base_engine_args = _string(table, "base_engine_args", field, CANDIDATE_ENGINE_ARGS,
+                               nonempty=False)
+    for option, setting in (("--threads", "engine_threads"), ("--hash-mb", "engine_hash_mb")):
+        _require(option not in base_engine_args.split(),
+                 f"{field}.base_engine_args cannot pass {option}; set {setting}, which "
+                 "applies to both sides")
+    threads = _integer(table, "engine_threads", field, DEFAULT_ENGINE_THREADS, minimum=1,
+                       maximum=MAXIMUM_ENGINE_THREADS)
+    hash_mb = _integer(table, "engine_hash_mb", field, DEFAULT_ENGINE_HASH_MB, minimum=1)
     games = _integer(table, "games", field, 2000, minimum=2)
     _require(games % 2 == 0, f"{field}.games must be even")
     return {
         "new_engine": new_engine,
         "base_engine": _binary_name(
             _string(table, "base_engine", field, CANDIDATE_ENGINE), f"{field}.base_engine"),
-        "new_engine_args": new_engine_args,
-        "base_engine_args": _string(table, "base_engine_args", field, CANDIDATE_ENGINE_ARGS,
-                                    nonempty=False),
+        "new_engine_args": with_engine_settings(new_engine_args, threads, hash_mb),
+        "base_engine_args": with_engine_settings(base_engine_args, threads, hash_mb),
         "opening_book": opening_book,
         "games": games,
         "workers": _integer(table, "workers", field, 1, minimum=1),
@@ -718,7 +768,7 @@ def _parse_match(repository: Path, output: Path, table: dict[str, Any],
 def _parse_gate(repository: Path, output: Path, value: Any, field: str,
                 models: dict[str, ModelReference]) -> EngineGateConfig:
     table = _table(value, field)
-    _unknown(table, {"base", "base_model", *MATCH_FIELDS}, field)
+    _unknown(table, {"base", "base_model", *MATCH_FIELDS, *ENGINE_SETTINGS}, field)
     _require(("base" in table) != ("base_model" in table),
              f"{field} must set exactly one of base and base_model")
     base_model = base_iteration = None
@@ -738,7 +788,7 @@ def _parse_gate(repository: Path, output: Path, value: Any, field: str,
 def _parse_comparison(repository: Path, output: Path, value: Any, field: str,
                       models: dict[str, ModelReference]) -> ComparisonConfig:
     table = _table(value, field)
-    _unknown(table, {"name", "new", "base", *MATCH_FIELDS}, field)
+    _unknown(table, {"name", "new", "base", *MATCH_FIELDS, *ENGINE_SETTINGS}, field)
     new, base = (_string(table, side, field) for side in ("new", "base"))
     for side, model in (("new", new), ("base", base)):
         _require(model in models, f"{field}.{side} must name an entry in config.models: {model}")

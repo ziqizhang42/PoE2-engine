@@ -1203,11 +1203,13 @@ class WorkflowPromotionTest(unittest.TestCase):
     def _write_match_run(self, root: Path, settings, *, kind: str, new_id: str, base_id: str,
                          new_engine_path: Path, base_engine_path: str, run_id: str,
                          decision: str, ledger_overrides: dict[str, str] | None = None,
-                         nets: dict[str, Path | None] | None = None):
+                         nets: dict[str, Path | None] | None = None,
+                         reported: dict[str, object] | None = None):
         """Write one evaluator run under root/runs/one, as the native runner records it.
 
         nets maps each side to the net file it loaded; without it, the run is one recorded
-        before engines reported their nets, with the ledger columns of that time.
+        before engines reported their nets, with the ledger columns of that time. reported adds
+        the threads and table bytes engines report from 0.9.0 on.
         """
         master = REPOSITORY / "eval" / "results.csv"
         with master.open(newline="", encoding="utf-8") as source:
@@ -1263,6 +1265,7 @@ class WorkflowPromotionTest(unittest.TestCase):
             "betting_log_evidence_above_even": 3.0,
             "betting_log_evidence_below_even": -3.0,
             "sequential_decision": decision,
+            **(reported or {}),
         }
         summary = {
             "analysis_version": 2, "valid": True, "invalid_reason": None,
@@ -1330,7 +1333,8 @@ class WorkflowPromotionTest(unittest.TestCase):
     def _gate(self, *, manifest_base_path: str | None = None,
               run_id: str = "workflow-promotion-test-run",
               ledger_overrides: dict[str, str] | None = None,
-              decision: str = "accept_alt") -> tuple[list[str], list[str]]:
+              decision: str = "accept_alt",
+              reported: dict[str, object] | None = None) -> tuple[list[str], list[str]]:
         """Write a gate as _run_gate does: one engine build playing the candidate's net."""
         root = self.iteration.gate_directory
         candidate = authenticate_candidate(self.config, self.iteration)
@@ -1360,7 +1364,7 @@ class WorkflowPromotionTest(unittest.TestCase):
             new_engine_path=new_engine_binary,
             base_engine_path=manifest_base_path or self._named(base_engine), run_id=run_id,
             decision=decision, ledger_overrides=ledger_overrides,
-            nets={"new": new_net, "base": base_net})
+            nets={"new": new_net, "base": base_net}, reported=reported)
         complete_json_report(root, GATE_SCHEMA, {
             "schema": GATE_SCHEMA, "schema_version": GATE_SCHEMA_VERSION,
             "git_commit": "2" * 40,
@@ -1617,7 +1621,37 @@ class WorkflowPromotionTest(unittest.TestCase):
                          candidate_net_path(self.iteration).relative_to(REPOSITORY).as_posix())
         self.assertEqual(evaluate[evaluate.index("--base") + 1], str(self.root / "base-engine"))
         self.assertNotIn("--base-net", evaluate)
+        for flag in ("--new-engine-args", "--base-engine-args"):
+            self.assertEqual(evaluate[evaluate.index(flag) + 1], "--evaluator pattern-gain")
         self.assertEqual(sha256_file(tracked), tracked_digest)
+
+    def test_engine_gate_passes_its_threads_and_table_size_to_both_engines(self) -> None:
+        self.config = self._config(gate_extra="engine_threads = 2\nengine_hash_mb = 128")
+        self.iteration = self.config.iteration("candidate")
+        self._candidate()
+        evaluate = self._gate_commands()["evaluate"]
+        for flag in ("--new-engine-args", "--base-engine-args"):
+            self.assertEqual(evaluate[evaluate.index(flag) + 1],
+                             "--evaluator pattern-gain --threads 2 --hash-mb 128")
+
+    def test_gate_authentication_checks_the_threads_and_table_the_engines_reported(self) -> None:
+        # 100 MiB holds 1,638,400 buckets of 64 bytes; the engine takes 2^20 of them, 64 MiB.
+        self.config = self._config(gate_extra="engine_threads = 2\nengine_hash_mb = 100")
+        self.iteration = self.config.iteration("candidate")
+        self._candidate()
+        recipe = {"new_threads": 2, "new_hash_bytes": 64 << 20,
+                  "base_threads": None, "base_hash_bytes": None}
+        self._gate(reported=recipe)
+        authenticate_gate(self.config, self.iteration)
+        for name, value, message in (
+                ("new_threads", 1, "new engine reported threads 1, but the recipe asks for 2"),
+                ("base_hash_bytes", 100 << 20,
+                 "base engine reported hash_bytes 104857600, but the recipe asks for 67108864")):
+            with self.subTest(name=name):
+                shutil.rmtree(self.iteration.gate_directory)
+                self._gate(reported={**recipe, name: value})
+                with self.assertRaisesRegex(AdapterError, message):
+                    authenticate_gate(self.config, self.iteration)
 
     def test_engine_gate_rejects_a_changed_candidate_net(self) -> None:
         self._candidate()

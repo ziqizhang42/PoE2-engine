@@ -33,6 +33,7 @@ from .workflow_config import (
     WorkflowConfig,
     match_settings,
     recorded_gate_settings,
+    table_bytes,
 )
 
 
@@ -1175,6 +1176,7 @@ def _authenticate_match_run(config: WorkflowConfig, root: Path, report: dict[str
         if net is not None:
             _require(manifest.get(f"{side}_net_sha256") == sha256_file(net),
                      f"{label} {side} side reported a different net")
+    _require_reported_engine_settings(manifest, settings, label)
     decision = manifest.get("sequential_decision")
     _require(isinstance(decision, str) and bool(decision),
              f"{label} manifest has no sequential decision")
@@ -1184,6 +1186,22 @@ def _authenticate_match_run(config: WorkflowConfig, root: Path, report: dict[str
         "manifest": manifest, "summary": summary,
         "ledger_row": str(run_path / "ledger-row.csv"),
     }
+
+
+def _require_reported_engine_settings(manifest: dict[str, Any], settings: MatchConfig,
+                                      label: str) -> None:
+    """Require each engine that reported its threads and table size to have used the recipe's.
+
+    Engines from before 0.9.0, and evaluators from before engines reported them, record none.
+    """
+    expected = {"threads": settings.engine_threads,
+                "hash_bytes": table_bytes(settings.engine_hash_mb)}
+    for side in ("new", "base"):
+        for name, value in expected.items():
+            reported = manifest.get(f"{side}_{name}")
+            _require(reported is None or reported == value,
+                     f"{label} {side} engine reported {name} {reported}, but the recipe asks "
+                     f"for {value}")
 
 
 def authenticate_gate(config: WorkflowConfig, iteration: IterationConfig, *,

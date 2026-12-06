@@ -11,6 +11,10 @@
 
 - `poe2_runner eval` records the threads and table size each engine reports in the run's manifest, as `new_threads`, `new_hash_bytes`, `base_threads`, and `base_hash_bytes`; they are `null` for an engine from before 0.9.0. The ledger is unchanged: `new_engine_args` and `base_engine_args` already hold each side's `--threads` and `--hash-mb` ([docs/runner.md](docs/runner.md#eval-mode)).
 
+### Training
+
+- Engine gates and comparisons take `engine_threads` (1 to 64) and `engine_hash_mb`, which set the threads and table size of both engines. They default to the engine's one thread and 64 MiB, and only a setting that differs is passed to the engines, after `--evaluator pattern-gain`, so a recipe that names neither plays, records, and fingerprints its matches as before. `validate` and `run` refuse a match that would search on more threads (`workers` × `engine_threads`) than the machine has logical processors or hold more tables (2 × `workers` × `engine_hash_mb`) than the workflow's memory limit, and authentication checks the threads and table size each engine reported against the recipe ([docs/training-workflow.md](docs/training-workflow.md#threads-and-table-size)).
+
 ## 0.8.0 - 2026-12-05 · net run2/g000
 
 The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and a search to a fixed depth or node count gives what it gave in 0.7.0. The net's layer is computed faster: the browser package searches about 1.6 times as many positions a second, and the native release build about 3% more. The browser package now needs a browser with WebAssembly's vector instructions.

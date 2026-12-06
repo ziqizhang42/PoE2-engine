@@ -90,6 +90,21 @@ make eval-gate \
 
 The new build is always the current `HEAD` build, not the newest directory under `build/by-commit/`. Choose `BASE` explicitly; both engine names are required. `GAMES` must be even and cannot exceed twice the number of opening records. `OPENING_SEED=<n>` overrides the derived sampling seed when exact manual control is needed.
 
+`poe2_minimax` searches on one thread with a 64 MiB table unless it is told otherwise. `eval-gate` and `eval-smoke` pass `NEW_ENGINE_ARGS` and `BASE_ENGINE_ARGS` to each side's engine, so give both sides the same `--threads` and `--hash-mb` unless they are what the match compares:
+
+```bash
+make eval-gate \
+  BASE=<baseline-build-id> \
+  NEW_ENGINE=minimax/poe2_minimax \
+  BASE_ENGINE=minimax/poe2_minimax \
+  PRESET=release \
+  WORKERS=2 \
+  NEW_ENGINE_ARGS='--threads 4 --hash-mb 256' \
+  BASE_ENGINE_ARGS='--threads 4 --hash-mb 256'
+```
+
+Each worker runs two engines that take turns to search, so this match searches on 8 threads at once and holds four 256 MiB tables; keep `WORKERS` times the threads within the machine's physical cores. An engine from before 0.9.0 has no `--threads`. The ledger records the arguments in `new_engine_args` and `base_engine_args`, and the manifest what each engine reported. In the training workflow, `engine_threads` and `engine_hash_mb` set both sides of a gate or comparison at once ([training-workflow.md](training-workflow.md#threads-and-table-size)).
+
 ## Release Comparison
 
 When a release holds more than one gated change, each gate compares one step with the step before it and none compares the release with the previous release. One fixed-length match does, recorded in the ledger with kind `comparison`:

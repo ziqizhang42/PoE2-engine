@@ -369,7 +369,7 @@ base = "g000"
 games = 4000
 ```
 
-`name` defaults to `NEW-vs-BASE`. An entry takes the engine gate's match settings: `opening_book`, `games`, `workers`, `timeout_ms`, `go_movetime_ms`, `opening_seed`, and the `sequential_*` bounds. In a compact recipe it starts from `[defaults.engine_gate]` and overrides it key by key, which expands into the same long-form entry; in a long-form recipe, unset settings take the gate's defaults. Both sides always run `minimax/poe2_minimax --evaluator pattern-gain`, so the four engine fields may be given only with those values. Comparing a model with itself, by name or by model ID, is rejected.
+`name` defaults to `NEW-vs-BASE`. An entry takes the engine gate's match settings: `opening_book`, `games`, `workers`, `timeout_ms`, `go_movetime_ms`, `opening_seed`, the `sequential_*` bounds, and the engines' [threads and table size](#threads-and-table-size). In a compact recipe it starts from `[defaults.engine_gate]` and overrides it key by key, which expands into the same long-form entry; in a long-form recipe, unset settings take the gate's defaults. Both sides always run `minimax/poe2_minimax --evaluator pattern-gain`, so the four engine fields may be given only with those values. Comparing a model with itself, by name or by model ID, is rejected.
 
 A side trained by the recipe needs only its iteration's authenticated, promotable candidate. Its own gate does not have to accept it, because comparing a generation that lost is a fair question. The result goes under `<run>/comparisons/<name>/` and is laid out like a gate: the run's commit is built once under `builds/<engine build ID>/`, both nets play on that one engine, the evaluator run is under `runs/`, and the result is create-only, authenticated before reuse, and discarded if a pause interrupts it. Comparison builds skip the test suite, which each candidate's gate already ran.
 
@@ -426,6 +426,8 @@ sequential_null = 0
 sequential_alt = 20
 sequential_alpha = 0.05
 sequential_beta = 0.05
+engine_threads = 1
+engine_hash_mb = 64
 ```
 
 The candidate side is fixed to `minimax/poe2_minimax --evaluator pattern-gain`. The gate requires a promotable candidate. It builds the run's commit once under `engine-gate/builds/<engine build ID>/`, runs the full test suite, and plays the match with the candidate's net file (`--new-net`). The engine build ID is `<commit count>-<short SHA>`, as `make git-build` names builds; it is the ledger row's `new_id`, and the ledger also records each side's net. The base engine and arguments remain configurable.
@@ -439,6 +441,21 @@ When `label_concurrency` is omitted, label processes are sized as:
 ```text
 max(1, floor((logical CPUs - 1) / workers per label shard))
 ```
+
+#### Threads and table size
+
+`engine_threads`, from 1 through 64, and `engine_hash_mb`, at least 1, set the threads that search each position and the table size, in MiB, of both engines of a gate or a comparison. Their defaults, 1 and 64, are the engine's own ([api.md](api.md#minimax-command-line)). A setting that differs from its default is passed to both engines after their other arguments, as `--threads <n>` and `--hash-mb <size>`, so it is part of the recorded `new_engine_args` and `base_engine_args`, of the ledger row, and of the stage's fingerprint. A recipe that sets neither, or sets both to their defaults, runs, records, and fingerprints its matches exactly as before the settings existed. `base_engine_args` cannot pass either option itself. An engine from before 0.9.0 does not know `--threads`, so a gate whose `base` is such a build keeps `engine_threads` at 1.
+
+```toml
+[defaults.engine_gate]
+workers = 2
+engine_threads = 4
+engine_hash_mb = 256
+```
+
+Each worker plays its games between two engines, which keep their tables for the whole match and take turns to search, so a match searches on `workers` × `engine_threads` threads at once and holds 2 × `workers` × `engine_hash_mb` MiB of tables. `validate` refuses a recipe with a gate or comparison that needs more threads than the machine has logical processors, or more table memory than the hard memory limit of each workflow command (physical memory less 4 GiB, or `POE2_TRAINING_MEMORY_LIMIT`; see [training data](#training-data)), and names the numbers; `run`, `iteration`, and `comparison` refuse the same for the matches they would play, before they start any work. Timed matches are fairest with no more threads than physical cores (8 on the development machine): two threads that share a core each search more slowly.
+
+The runner records in each manifest the threads and table bytes each engine reported (`new_threads`, `new_hash_bytes`, `base_threads`, `base_hash_bytes`, [runner.md](runner.md#eval-mode)). Authentication requires every reported value to match the recipe: `engine_threads`, and the table the engine makes from `engine_hash_mb`, the largest power of two of 64-byte buckets within it (64 MiB from 100). Engines from before 0.9.0, and matches recorded before the runner read these lines, record neither, and nothing is checked for them.
 
 ## State and recovery
 

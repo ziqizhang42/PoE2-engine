@@ -6,6 +6,8 @@ Workflow recipes live in `recipes/`. `run1.toml` is a compact recipe: shared `[d
 
 A recipe can also list `[[comparisons]]`: matches between any two of its models, such as the newest generation against `g000`, played as soon as both models exist and recorded separately with `record-comparison`. A comparison never decides whether a chain continues. See [comparisons](../../docs/training-workflow.md#comparisons).
 
+Gates and comparisons play on one thread with the engine's 64 MiB table unless `engine_threads` (1 to 64) or `engine_hash_mb` says otherwise; either applies to both engines and becomes part of their engine arguments and the stage's fingerprint, while a recipe that names neither plays exactly as before. `validate` and `run` refuse `workers` × `engine_threads` above the machine's logical processors and 2 × `workers` × `engine_hash_mb` above the memory limit. See [threads and table size](../../docs/training-workflow.md#threads-and-table-size).
+
 This isolated uv project authenticates and memory-maps the deterministic minimax feature artifact. Python 3.14 is the primary interpreter, and PyTorch 2.12.1 is pinned to the ROCm 7.2 package index.
 
 ## Manual environment setup
