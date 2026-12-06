@@ -48,6 +48,9 @@ constexpr Score kMaximumMoveScoreGain = 224;
 constexpr int kFullDepthMoves = 4;
 constexpr int kLateMoveReduction = 2;
 constexpr int kReductionMinimumDepth = kLateMoveReduction + 1;
+// Threads that search together share out the moves of a node only from this depth up; below it a
+// subtree is too small to be worth it. Depths 2 to 5 measured the same.
+constexpr int kDeferralMinimumDepth = 3;
 static_assert(std::has_single_bit(kChildKeySetCapacity));
 static_assert(kChildKeySetCapacity > static_cast<std::size_t>(kCellCount));
 static_assert(std::has_single_bit(kDeadlineCheckInterval));
@@ -142,9 +145,68 @@ struct SearchCounters {
   }
 };
 
-// How a thread that searches beside the calling thread is told to stop, and where it shows how
-// many positions it has searched.
-struct HelperLink {
+// The positions that threads searching together are searching right now, so that a thread can
+// put off a move whose position another thread is already searching. Only a hint: a mark that is
+// lost, overwritten or matched by another position changes the order of moves, never a result.
+class BusyPositions final {
+ public:
+  [[nodiscard]] bool contains(PositionHash hash) const noexcept {
+    const std::uint32_t tag = tag_of(hash);
+    return std::ranges::any_of(set_of(hash), [tag](const std::atomic<std::uint32_t>& way) {
+      return way.load(std::memory_order_relaxed) == tag;
+    });
+  }
+
+  void add(PositionHash hash) noexcept {
+    const std::uint32_t tag = tag_of(hash);
+    Set& ways = set_of(hash);
+    for (std::atomic<std::uint32_t>& way : ways) {
+      std::uint32_t expected = kEmpty;
+      if (way.compare_exchange_strong(expected, tag, std::memory_order_relaxed) ||
+          expected == tag) {
+        return;
+      }
+    }
+    ways[0].store(tag, std::memory_order_relaxed);
+  }
+
+  void remove(PositionHash hash) noexcept {
+    const std::uint32_t tag = tag_of(hash);
+    for (std::atomic<std::uint32_t>& way : set_of(hash)) {
+      std::uint32_t expected = tag;
+      if (way.compare_exchange_strong(expected, kEmpty, std::memory_order_relaxed)) {
+        return;
+      }
+    }
+  }
+
+ private:
+  static constexpr std::size_t kSets = 4'096;
+  static constexpr std::size_t kWays = 4;
+  static constexpr std::uint32_t kEmpty = 0;
+  static_assert(std::has_single_bit(kSets));
+  using Set = std::array<std::atomic<std::uint32_t>, kWays>;
+
+  // The set comes from the low bits of the hash and the tag from the high ones, which is never
+  // kEmpty.
+  [[nodiscard]] static std::uint32_t tag_of(PositionHash hash) noexcept {
+    return static_cast<std::uint32_t>(hash >> 32U) | 1U;
+  }
+  [[nodiscard]] Set& set_of(PositionHash hash) noexcept {
+    return sets_[static_cast<std::size_t>(hash) & (kSets - 1)];
+  }
+  [[nodiscard]] const Set& set_of(PositionHash hash) const noexcept {
+    return sets_[static_cast<std::size_t>(hash) & (kSets - 1)];
+  }
+
+  std::array<Set, kSets> sets_{};
+};
+
+// What a thread that searches with others shares with them besides the table: the positions they
+// are all searching, and for a helper, how it is told to stop and where it shows how many
+// positions it has searched.
+struct ThreadLink {
+  BusyPositions* busy_positions = nullptr;
   std::stop_token stop;
   std::atomic<std::uint64_t>* published_nodes = nullptr;
 };
@@ -156,7 +218,7 @@ template <bool Shared>
 class SearchState final {
  public:
   SearchState(SearchBudget budget, TranspositionTable& table, HistoryScores& history_scores,
-              LeafEvaluator evaluator, const Position& root, HelperLink link = {})
+              LeafEvaluator evaluator, const Position& root, ThreadLink link = {})
       : deadline_(budget.deadline),
         node_limit_(budget.node_limit),
         reduce_late_moves_(budget.reduce_late_moves),
@@ -168,7 +230,12 @@ class SearchState final {
         tables_(evaluator.tables),
         link_(std::move(link)) {
     inputs_[0].reset(root);
+    assert(!Shared || link_.busy_positions != nullptr);
   }
+
+  static constexpr bool kShared = Shared;
+
+  [[nodiscard]] BusyPositions& busy_positions() const noexcept { return *link_.busy_positions; }
 
   template <bool CheckTime, bool CheckNodes>
   [[nodiscard]] bool enter_node() noexcept {
@@ -394,7 +461,7 @@ class SearchState final {
   std::array<std::array<Move, kCellCount>, kPlyCount> principal_variations_{};
   std::array<std::uint8_t, kPlyCount> principal_variation_lengths_{};
   SearchCounters counters_;
-  HelperLink link_;
+  ThreadLink link_;
 };
 
 class ChildKeySet final {
@@ -727,6 +794,25 @@ void deepen(State& state, int maximum_depth, const SearchDepth& search_depth) {
   }
 }
 
+// The moves a node put off because another thread was searching their positions, in the order
+// they were put off, and every move of their symmetry groups. Once the node returns to them it
+// puts off nothing more.
+struct DeferredMoves {
+  std::array<std::uint8_t, kCellCount> moves{};
+  std::size_t count = 0;
+  Bitboard groups = 0;
+  bool returned = false;
+
+  void put_off(int move_index, Bitboard group) noexcept {
+    assert(count < moves.size());
+    moves[count++] = static_cast<std::uint8_t>(move_index);
+    groups |= group;
+  }
+};
+
+// A search on one thread puts off no moves.
+struct NoDeferredMoves {};
+
 template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime, bool CheckNodes,
           typename State>
 [[nodiscard]] std::optional<NodeResult> negamax(Position& position, int depth, int ply, Score alpha,
@@ -831,6 +917,15 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
   int previously_searched_move = -1;
   int searched_moves = 0;
   const bool reduces_late_moves = state.reduces_late_moves() && depth >= kReductionMinimumDepth;
+  // Threads that search together put off a move whose position another thread is searching, and
+  // come back to it after the other moves, when its score is likely in the table (simplified
+  // ABDADA; Weill, "The ABDADA Distributed Minimax Search Algorithm", 1996). The first move is
+  // never put off, so that each thread has a bound before the moves are shared out.
+  [[maybe_unused]] std::conditional_t<State::kShared, DeferredMoves, NoDeferredMoves> deferred;
+  [[maybe_unused]] bool shares_moves = false;
+  if constexpr (State::kShared) {
+    shares_moves = depth >= kDeferralMinimumDepth;
+  }
 
   const auto search_move = [&](int move_index) -> bool {
     const Bitboard move_bit = Bitboard{1} << move_index;
@@ -842,6 +937,13 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
       child_view = policy.preview_move(view, move_index);
     }
 
+    if constexpr (State::kShared) {
+      if (shares_moves && found_move && !deferred.returned &&
+          state.busy_positions().contains(child_view.hash)) {
+        deferred.put_off(move_index, equivalent_moves);
+        return true;
+      }
+    }
     if constexpr (Policy::kUsesSymmetry) {
       if (!policy.remember_child(ply, child_view)) {
         state.record_symmetry_prunes(std::popcount(equivalent_moves));
@@ -862,6 +964,11 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
           position, child_depth, ply + 1, child_alpha, -alpha, state, policy, child_view,
           move_index, changed_gains);
     };
+    if constexpr (State::kShared) {
+      if (shares_moves) {
+        state.busy_positions().add(child_view.hash);
+      }
+    }
     // The ordering puts the moves most likely to be best first. A later move is first asked, at
     // reduced depth and with the narrowest window, only whether it beats the best so far. When
     // it does, it is searched again in full, so no move is accepted on the shallower search.
@@ -875,6 +982,11 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
       child = search_child(depth - 1, -beta);
     }
     ++searched_moves;
+    if constexpr (State::kShared) {
+      if (shares_moves) {
+        state.busy_positions().remove(child_view.hash);
+      }
+    }
 
     position.unmake_move(undo);
     if (!child.has_value()) {
@@ -911,6 +1023,16 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     assert(move_index.has_value());
     if (!move_index.has_value() || !search_move(*move_index)) {
       return finish_node(std::nullopt);
+    }
+  }
+  if constexpr (State::kShared) {
+    deferred.returned = true;
+    for (std::size_t index = 0; index < deferred.count && alpha < beta; ++index) {
+      const int move_index = deferred.moves[index];
+      remaining_moves |= deferred.groups & policy.move_orbit(ply, move_index);
+      if (!search_move(move_index)) {
+        return finish_node(std::nullopt);
+      }
     }
   }
 
@@ -1008,7 +1130,7 @@ class RootSearch final {
   static_assert(!Shared || UseTable, "threads search together only through a table");
 
   RootSearch(SearchBudget budget, TranspositionTable& table, HistoryScores& history_scores,
-             LeafEvaluator evaluator, const Position& root, HelperLink link = {})
+             LeafEvaluator evaluator, const Position& root, ThreadLink link = {})
       : state_(budget, table, history_scores, evaluator, root, std::move(link)),
         position_(root),
         policy_(position_) {
@@ -1052,17 +1174,26 @@ class SearchHelpers final {
   // threads_ is destroyed after this runs, which joins the threads before their searches go.
   ~SearchHelpers() { stop_.request_stop(); }
 
+  // The calling thread's link to the helpers, made before its search.
+  [[nodiscard]] ThreadLink calling_link() {
+    if constexpr (Search::kShared) {
+      busy_positions_ = std::make_unique<BusyPositions>();
+    }
+    return ThreadLink{.busy_positions = busy_positions_.get()};
+  }
+
   // `search_depth(search, depth)` searches one depth and says whether it finished.
   template <typename SearchDepth>
   void start(int count, SearchBudget budget, TranspositionTable& table,
              const HistoryScores& history_scores, LeafEvaluator evaluator, const Position& root,
              int maximum_depth, const SearchDepth& search_depth) {
+    assert(busy_positions_ != nullptr);
     stop_ = std::stop_source{};
     helpers_.reserve(static_cast<std::size_t>(count));
     threads_.reserve(static_cast<std::size_t>(count));
     for (int index = 0; index < count; ++index) {
       helpers_.push_back(std::make_unique<Helper>(budget, table, history_scores, evaluator, root,
-                                                  stop_.get_token()));
+                                                  stop_.get_token(), *busy_positions_));
       Helper& helper = *helpers_.back();
       try {
         threads_.emplace_back([&helper, maximum_depth, search_depth] {
@@ -1102,10 +1233,13 @@ class SearchHelpers final {
  private:
   struct Helper {
     Helper(SearchBudget budget, TranspositionTable& table, const HistoryScores& history,
-           LeafEvaluator evaluator, const Position& root, std::stop_token stop)
+           LeafEvaluator evaluator, const Position& root, std::stop_token stop,
+           BusyPositions& busy_positions)
         : history_scores(history),
           search(budget, table, history_scores, evaluator, root,
-                 HelperLink{.stop = std::move(stop), .published_nodes = &published_nodes}) {}
+                 ThreadLink{.busy_positions = &busy_positions,
+                            .stop = std::move(stop),
+                            .published_nodes = &published_nodes}) {}
 
     HistoryScores history_scores;
     // Written by the helper and read by the calling thread, so kept off the helper's busy lines.
@@ -1114,6 +1248,8 @@ class SearchHelpers final {
   };
 
   std::stop_source stop_{std::nostopstate};
+  // Declared before the threads, so that it outlives them.
+  std::unique_ptr<BusyPositions> busy_positions_;
   std::vector<std::unique_ptr<Helper>> helpers_;
   std::vector<std::jthread> threads_;
 };
@@ -1399,9 +1535,10 @@ template <typename Search>
                                               int maximum_depth, const engine::InfoSink& info,
                                               const SearchResources& resources,
                                               engine::EngineResult result) {
-  Search search{budget, resources.table, resources.history_scores, resources.evaluator, position};
-  auto& state = search.state();
   SearchHelpers<Search> helpers;
+  Search search(budget, resources.table, resources.history_scores, resources.evaluator, position,
+                helpers.calling_link());
+  auto& state = search.state();
   start_helpers(helpers, resources, budget, position, maximum_depth,
                 [](Search& helper, int depth) { return helper.search(depth).has_value(); });
 
@@ -1429,9 +1566,10 @@ template <typename Search>
                                                  const SearchResources& resources,
                                                  const std::vector<RootMoveGroup>& groups,
                                                  engine::EngineResult result) {
-  Search search{budget, resources.table, resources.history_scores, resources.evaluator, position};
-  auto& state = search.state();
   SearchHelpers<Search> helpers;
+  Search search(budget, resources.table, resources.history_scores, resources.evaluator, position,
+                helpers.calling_link());
+  auto& state = search.state();
   start_helpers(helpers, resources, budget, position, maximum_depth,
                 [](Search& helper, int depth) { return helper.search(depth).has_value(); });
 
@@ -1459,7 +1597,9 @@ template <typename Search>
                                                 const AnalysisProgressSink& progress,
                                                 const SearchResources& resources,
                                                 const std::vector<RootMoveGroup>& groups) {
-  Search search{budget, resources.table, resources.history_scores, resources.evaluator, position};
+  SearchHelpers<Search> helpers;
+  Search search(budget, resources.table, resources.history_scores, resources.evaluator, position,
+                helpers.calling_link());
   auto& state = search.state();
 
   Bitboard all_representatives = 0;
@@ -1469,7 +1609,6 @@ template <typename Search>
 
   // A helper ranks the lines too, so that its table entries serve the same searches, and makes
   // no line of them.
-  SearchHelpers<Search> helpers;
   start_helpers(helpers, resources, budget, position, maximum_depth,
                 [line_count, all_representatives, &groups](Search& helper, int depth) {
                   return search_ranked_groups(helper, depth, line_count, all_representatives,
