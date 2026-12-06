@@ -137,6 +137,8 @@ Every eval run supplies both `--new-engine <name>` and `--base-engine <name>`. U
 
 `--new-net <file>` and `--base-net <file>` give a side a net file ([nets.md](nets.md)), passed to its engine as `--net`, so one engine build can play two nets. Before the first game, eval asks each engine for its identity in the protocol handshake and records it in the manifest and the ledger: its version and the name, ID, and SHA-256 of the net it plays. A side given a net must report that it loaded one, or eval stops before playing. A side without one plays its built-in net and records what it reports; an engine from before nets were files reports nothing, which leaves those fields empty.
 
+The manifest also records the threads each engine searches with and the size of its table in bytes, as the engine reports them (`id threads` and `id hash-bytes`, [nets.md](nets.md)): `new_threads`, `new_hash_bytes`, `base_threads`, and `base_hash_bytes`. They are `null` for an engine from before 0.9.0, which reports neither. The ledger has no columns for them; its `new_engine_args` and `base_engine_args` hold the `--threads` and `--hash-mb` each side was given.
+
 Eval mode requires an even game budget, alternating sides, a shuffled opening book, and enough unique openings. If `--opening-seed` is omitted, eval derives it from both build IDs, the opening-book digest, and the eval kind, and from the SHA-256 of each net file given. Any abnormal game invalidates the run immediately, writes partial artifacts, excludes that game from inference, and returns status `3`.
 
 ## Opening Generation

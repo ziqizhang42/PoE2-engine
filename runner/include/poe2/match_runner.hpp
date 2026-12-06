@@ -156,6 +156,10 @@ struct EngineIdentity {
   std::string net_sha256;
   // How the engine searches a node budget. Engines that report none search it the first way.
   int node_search = 1;
+  // The threads that search each position and the bytes of the table, which engines report from
+  // 0.9.0 on. Earlier engines report neither.
+  std::optional<int> threads;
+  std::optional<std::uint64_t> hash_bytes;
 };
 
 struct GsprtAnalysis {

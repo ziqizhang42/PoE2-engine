@@ -2,6 +2,8 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -71,6 +73,12 @@ void add_pair(poe2::match_runner::SeriesResult& result, TestOutcome first, TestO
     hash *= 1099511628211ULL;
   }
   return hash;
+}
+
+// A shell command that answers the handshake with the given lines and then reads until it is
+// stopped, so the runner's later writes never meet a closed pipe.
+[[nodiscard]] std::string scripted_handshake(std::string_view id_lines) {
+  return "read command; printf '" + std::string{id_lines} + "poe2ok\\n'; cat >/dev/null";
 }
 
 }  // namespace
@@ -341,4 +349,27 @@ TEST_CASE("fixed-side series retain game-level statistical samples", "[match_run
   REQUIRE(result.statistical_score_counts[2] == 1);
   REQUIRE(result.statistical_score_counts[4] == 1);
   REQUIRE(result.engine_one_result_rate == Catch::Approx(0.5));
+}
+
+TEST_CASE("engine identity has the threads and table size the engine reports", "[match_runner]") {
+  using poe2::match_runner::query_engine_identity;
+  constexpr std::chrono::milliseconds kTimeout{5000};
+
+  const poe2::match_runner::EngineIdentity reported = query_engine_identity(
+      scripted_handshake("id name scripted\\nid threads 4\\nid hash-bytes 1048576\\n"), kTimeout);
+  REQUIRE(reported.threads == 4);
+  REQUIRE(reported.hash_bytes == 1048576);
+
+  const poe2::match_runner::EngineIdentity earlier =
+      query_engine_identity(scripted_handshake("id name scripted\\nid version 0.8.0\\n"), kTimeout);
+  REQUIRE(earlier.version == "0.8.0");
+  REQUIRE_FALSE(earlier.threads.has_value());
+  REQUIRE_FALSE(earlier.hash_bytes.has_value());
+
+  for (const std::string_view malformed :
+       {"id threads 0\\n", "id threads two\\n", "id hash-bytes -1\\n", "id hash-bytes 64 MiB\\n"}) {
+    CAPTURE(malformed);
+    REQUIRE_THROWS_WITH(query_engine_identity(scripted_handshake(malformed), kTimeout),
+                        Catch::Matchers::ContainsSubstring("malformed identity line"));
+  }
 }

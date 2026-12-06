@@ -722,8 +722,18 @@ void write_optional_string(std::ostream& output, std::string_view text) {
   }
 }
 
+template <typename Number>
+void write_optional_number(std::ostream& output, const std::optional<Number>& value) {
+  if (value.has_value()) {
+    output << *value;
+  } else {
+    output << "null";
+  }
+}
+
 // Each side's net file, if one was given, and what its engine reported: empty strings when an
-// engine from before net files reports nothing.
+// engine from before net files reports nothing, and null threads and table bytes when an engine
+// from before 0.9.0 reports neither.
 void write_side_json(std::ostream& output, std::string_view side, std::string_view net,
                      const match_runner::EngineIdentity& identity) {
   output << "  \"" << side << "_net\": ";
@@ -732,7 +742,13 @@ void write_side_json(std::ostream& output, std::string_view side, std::string_vi
          << "  \"" << side << "_engine_version\": \"" << json_escape(identity.version) << "\",\n"
          << "  \"" << side << "_net_name\": \"" << json_escape(identity.net_name) << "\",\n"
          << "  \"" << side << "_net_id\": \"" << json_escape(identity.net_id) << "\",\n"
-         << "  \"" << side << "_net_sha256\": \"" << json_escape(identity.net_sha256) << "\",\n";
+         << "  \"" << side << "_net_sha256\": \"" << json_escape(identity.net_sha256) << "\",\n"
+         << "  \"" << side << "_threads\": ";
+  write_optional_number(output, identity.threads);
+  output << ",\n"
+         << "  \"" << side << "_hash_bytes\": ";
+  write_optional_number(output, identity.hash_bytes);
+  output << ",\n";
 }
 
 void write_manifest_json(const fs::path& path, const EvalOptions& options,

@@ -7,6 +7,10 @@
 - `--threads <n>`, from 1 through 64, has that many threads search each position together, sharing the table and dividing the moves of each node among them. On the development machine, 2, 4, and 8 threads reach a depth of a timed search about 1.5, 2.2, and 3.2 times as fast as one, and an exact result about 1.7, 2.9, and 4.8 times as fast. The calling thread searches the first depth before it starts the others, so a very short search on many threads still finishes a depth. One thread is the default and searches as 0.8.0 did. A search with a node limit runs on one thread whatever `--threads` says, so its result is the same every time, and the engine refuses `--threads` above 1 with `--hash-mb 0` ([docs/api.md](docs/api.md#minimax-command-line)).
 - `--version` and the handshake add two lines, `threads <n>` and `hash-bytes <bytes>` (the table's size), and the diagnostics line after each search ends with `threads <n> deferredmoves <n>`, the threads that searched and the moves they put off for one another. A runner that does not know the lines ignores them.
 
+### Evaluation
+
+- `poe2_runner eval` records the threads and table size each engine reports in the run's manifest, as `new_threads`, `new_hash_bytes`, `base_threads`, and `base_hash_bytes`; they are `null` for an engine from before 0.9.0. The ledger is unchanged: `new_engine_args` and `base_engine_args` already hold each side's `--threads` and `--hash-mb` ([docs/runner.md](docs/runner.md#eval-mode)).
+
 ## 0.8.0 - 2026-12-05 · net run2/g000
 
 The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and a search to a fixed depth or node count gives what it gave in 0.7.0. The net's layer is computed faster: the browser package searches about 1.6 times as many positions a second, and the native release build about 3% more. The browser package now needs a browser with WebAssembly's vector instructions.

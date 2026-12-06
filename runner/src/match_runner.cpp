@@ -111,22 +111,38 @@ struct BestMoveResult {
   return false;
 }
 
+template <typename Number>
+[[nodiscard]] Number parse_identity_number(std::string_view line, std::string_view prefix,
+                                           Number minimum) {
+  const std::string_view text = line.substr(prefix.size());
+  Number value{};
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (error != std::errc{} || end != text.data() + text.size() || value < minimum) {
+    throw std::runtime_error{"engine reported a malformed identity line: " + std::string{line}};
+  }
+  return value;
+}
+
 void read_identity_line(std::string_view line, EngineIdentity& identity) {
   constexpr std::string_view kVersion = "id version ";
   constexpr std::string_view kNet = "id net ";
   constexpr std::string_view kNodeSearch = "id node-search ";
+  constexpr std::string_view kThreads = "id threads ";
+  constexpr std::string_view kHashBytes = "id hash-bytes ";
   if (line.starts_with(kVersion)) {
     identity.version = std::string{line.substr(kVersion.size())};
     return;
   }
   if (line.starts_with(kNodeSearch)) {
-    const std::string_view text = line.substr(kNodeSearch.size());
-    const auto [end, error] =
-        std::from_chars(text.data(), text.data() + text.size(), identity.node_search);
-    if (error != std::errc{} || end != text.data() + text.size() || identity.node_search < 1) {
-      throw std::runtime_error{"engine reported a malformed node-search line: " +
-                               std::string{line}};
-    }
+    identity.node_search = parse_identity_number(line, kNodeSearch, 1);
+    return;
+  }
+  if (line.starts_with(kThreads)) {
+    identity.threads = parse_identity_number(line, kThreads, 1);
+    return;
+  }
+  if (line.starts_with(kHashBytes)) {
+    identity.hash_bytes = parse_identity_number(line, kHashBytes, std::uint64_t{0});
     return;
   }
   if (!line.starts_with(kNet)) {

@@ -13,7 +13,7 @@ function(run_net_eval label)
             --base "${BUILD_DIR}"
             --new-engine minimax/poe2_minimax
             --base-engine minimax/poe2_minimax
-            --new-engine-args "--hash-mb 1"
+            --new-engine-args "--hash-mb 1 --threads 2"
             --base-engine-args "--hash-mb 1"
             ${ARGN}
             --games 2
@@ -59,6 +59,14 @@ foreach(side new base)
     message(FATAL_ERROR "manifest lacks the ${side} net hash:\n${manifest_text}")
   endif()
 endforeach()
+# A node-limited search runs on one thread, but the engine reports the threads it was given.
+foreach(expected "\"new_threads\": 2," "\"base_threads\": 1," "\"new_hash_bytes\": 1048576,"
+                 "\"base_hash_bytes\": 1048576,")
+  string(FIND "${manifest_text}" "${expected}" position)
+  if(position EQUAL -1)
+    message(FATAL_ERROR "manifest lacks ${expected}:\n${manifest_text}")
+  endif()
+endforeach()
 string(REGEX MATCH "\"run_id\": \"([^\"]+)\"" run_match "${manifest_text}")
 set(run_id "${CMAKE_MATCH_1}")
 string(LENGTH "${run_id}" run_id_length)
@@ -84,3 +92,40 @@ string(FIND "${missing_error}" "missing.poe2net" missing_named)
 if(missing_named EQUAL -1)
   message(FATAL_ERROR "eval did not name the missing net file:\n${missing_error}")
 endif()
+
+execute_process(
+  COMMAND "${RUNNER}" eval
+          --new-build "${BUILD_DIR}"
+          --base "${BUILD_DIR}"
+          --new-engine poe2_greedy
+          --base-engine poe2_greedy
+          --games 2
+          --timeout-ms 5000
+          --go-depth 1
+          --opening-book "${SOURCE_DIR}/eval/openings/development.txt"
+          --shuffle-openings
+          --run-root "${TEST_ROOT}/unreported"
+          --kind smoke
+          --no-ledger
+  RESULT_VARIABLE unreported_result
+  OUTPUT_VARIABLE unreported_output
+  ERROR_VARIABLE unreported_error
+)
+if(NOT unreported_result EQUAL 0)
+  message(FATAL_ERROR
+    "eval of engines that report no identity returned ${unreported_result}\n"
+    "${unreported_output}\n${unreported_error}")
+endif()
+file(GLOB unreported_manifests "${TEST_ROOT}/unreported/*/manifest.json")
+list(GET unreported_manifests 0 unreported_manifest)
+file(READ "${unreported_manifest}" unreported_text)
+foreach(side new base)
+  foreach(expected "\"${side}_net\": null," "\"${side}_net_sha256\": \"\","
+                   "\"${side}_threads\": null," "\"${side}_hash_bytes\": null,")
+    string(FIND "${unreported_text}" "${expected}" position)
+    if(position EQUAL -1)
+      message(FATAL_ERROR "manifest of engines that report nothing lacks ${expected}:\n"
+                          "${unreported_text}")
+    endif()
+  endforeach()
+endforeach()
