@@ -4,6 +4,95 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-06: what makes threads that search together reach a depth sooner?
+
+A thread that puts off a move whose position another thread is searching (a simplified ABDADA)
+makes 2, 4, and 8 threads reach a depth of a timed search about 1.5, 2.2, and 3.2 times as fast
+as one, where sharing the table alone gave 1.1 to 1.3, 1.3 to 1.6, and 1.6 to 2.0. Four threads
+against one at 100 ms a move then score 54.8% instead of 51.7% on the development book.
+Nothing else tried came close, and nothing added to it.
+
+The 0.8.0 search with the threads of 986dbea shared only the table: four threads searched 3.9
+times as many positions a second as one and won nothing in games (50.5%, +5 normalized Elo, at
+100 ms on the holdout book). Each variant was timed in a scratch harness on 30 positions from
+`eval/openings/development-v2.txt`: 10 book lines as they are (2 to 14 stones), 10 played on to
+22 stones and 10 to 31 stones by one thread at 20,000 nodes a move. Every position got a fresh
+engine and one timed analysis, which recorded when each depth was reported. For each position
+the target is the deepest depth one thread reported, and the speedup is one thread's time to it
+over the threaded time to it (a search that never reached it is credited with its whole time).
+The tables give the geometric mean over positions; at 100 ms the 30 positions ran four times
+(120 searches). One thread solves the 10 late positions in 0.16 to 0.41 s, which gives the last
+column. Release build, Ryzen 7 7700 (8 cores, 16 threads), unpinned, machine otherwise idle.
+
+| Threads 2 / 4 / 8 | 100 ms | 2 s | Exact result |
+|---|---|---|---|
+| Table only (986dbea) | 1.06 / 1.29 / 1.55 | 1.31 / 1.55 / 1.95 | 1.18 / 1.34 / 1.67 |
+| Helpers start after the first depth | 1.06 / 1.27 / 1.56 | 1.30 / 1.63 / 1.97 | 1.15 / 1.31 / 1.65 |
+| Helpers skip depths (the skip-size and skip-phase tables of chess engines) | 1.42 / 1.98 / 2.62 | 1.49 / 2.34 / 3.05 | 1.32 / 1.59 / 2.21 |
+| Odd helpers one depth ahead of the calling thread | 1.14 / 1.37 / 1.74 | 1.35 / 1.77 / 2.27 | 1.14 / 1.34 / 1.82 |
+| A helper starts its root at a different move | 1.19 / 1.50 / 1.78 | 1.17 / 1.45 / 1.70 | 1.17 / 1.49 / 1.83 |
+| Noise of ±2,000 in a helper's history | 1.29 / 1.69 / 2.12 | 1.35 / 1.76 / 2.17 | 1.03 / 1.27 / 1.60 |
+| Put off moves being searched, from depth 2 | 1.48 / 2.16 / 3.12 | 1.57 / 2.25 / 3.37 | 1.76 / 3.00 / 4.95 |
+| The same from depth 3 | 1.58 / 2.24 / 3.21 | 1.61 / 2.35 / 3.37 | 1.73 / 2.99 / 4.94 |
+| The same from depth 4 | 1.53 / 2.24 / 3.06 | 1.61 / 2.38 / 3.44 | 1.77 / 2.93 / 5.10 |
+| The same from depth 5 | 1.57 / 2.24 / 3.15 | | |
+| From depth 3, with skipped depths | 1.40 / 2.08 / 2.98 | 1.62 / 2.35 / 3.22 | 1.84 / 3.13 / 5.06 |
+| Committed: from depth 3, helpers after the first depth | 1.51 / 2.23 / 3.12 | 1.45 / 2.37 / 3.23 | 1.71 / 2.89 / 4.76 |
+
+- The spread is wide: for the committed search at 100 ms the 10th and 90th percentiles are 1.29
+  and 1.75 with 2 threads, 1.88 and 2.69 with 4, and 2.59 and 3.77 with 8. Two runs of the
+  committed search at 2 s gave 1.45 and 1.68 with 2 threads, so rows that differ by less than
+  about 0.2 there are the same. One thread of the committed search measured 1.00 against one
+  thread of 986dbea at both times. At fixed node counts and depths it prints what 0.8.0 prints
+  but for the fields the threads added (60 openings, four nets), and it searches 1.036 times as
+  many positions a second as 0.8.0 (two positions, 1 s, 15 rounds).
+- What held the table-only threads back was repeated work, not speed: the threads searched 1.9,
+  3.8, and 7.1 times as many positions a second as one, but needed 1.8, 3.0, and 4.7 times as
+  many positions to reach the depth at 100 ms. Putting off moves cuts that to 1.25, 1.67, and
+  2.26.
+- Putting off a move: at a node with at least the minimum depth left, each thread marks the
+  position it is about to search in a shared set of 16,384 hashes and removes the mark after.
+  Another thread at that node puts off a move whose position is marked, searches the node's
+  other moves, and comes back to the moves it put off, whose scores are by then often in the
+  table. The first move of a node is never put off. Minimum depths 2 to 5 measured the same; 3
+  is kept.
+- Skipped depths, the next best, add nothing to putting off moves: lower at 100 ms, the same at
+  2 s. A different root move or noise in the history gives each helper a different order, but
+  less than half of what putting off moves gives.
+- The table's size does not limit the threads: with 512 MiB instead of 64 MiB, one thread is
+  1.00 times as fast and 8 threads that put off moves 3.17 times (3.37 with 64 MiB) at 2 s.
+- Starting the helpers after the calling thread's first depth changes nothing at 100 ms or 2 s.
+  It matters at a few milliseconds: with 16 threads and 1 ms a move, 986dbea finished no depth in
+  1 of 100 searches here (2 of 100 at 2 ms in an earlier run), and the committed search finished
+  depth 5 or more in all of them. Starting 15 helpers takes about 0.5 ms.
+- Games: 600 games, 300 opening pairs of `development-v2.txt`, 100 ms a move, one engine with
+  four threads against the same engine with one. The committed search scored 54.8% (95%
+  interval 50.6 to 59.4; pairs 49 won, 231 even, 20 lost; +51 normalized Elo, `accept_alt` at
+  20). 986dbea on the same games scored 51.7% (47.3 to 56.1; 38 won, 234 even, 28 lost; +18).
+  One thread given twice the time scored 55.6% (+60) against one thread on the holdout book, so
+  four threads now play roughly like one thread with twice the time.
+- The exactness check (`poe2_exact_stress 1500 16`) found no failure on 2, 4, or 8 threads, and
+  `make tsan-check` reported nothing. Faults put in on purpose, as in the entry below, each in
+  its own Release build (40-game checks three times, 1,500-game checks once, on 2 and on 4
+  threads):
+
+  | Fault | Tests | 40 games | 1,500 games, 2 / 4 threads |
+  |---|---|---:|---:|
+  | A node never comes back to the moves it put off | 2 fail | 57 to 101 | 1,621 / 2,483 |
+  | A node comes back to all but the last move it put off | 1 fails | 43 to 70 | 1,428 / 1,778 |
+  | The helpers start before the calling thread's first depth | 1 fails | 0 | 0 / 0 |
+
+  The first two fail "threads that search together reach the result of perfect play". The third
+  cannot make a result wrong, and fails "threads that search together start after the calling
+  thread's first depth" in 100 of 100 runs, with the machine idle and with it busy: at the first
+  report the helpers had already counted about a thousand positions. That test compares the
+  first depth's positions with one thread's instead of asking a 1 ms search on 64 threads for a
+  depth: that form failed once in 300 runs of the debug build while the test suite ran beside
+  it, and the comparison passed all 300 runs under the same load. Of the three faults of the
+  entry below that can make a result wrong, the helper that stores with the calling thread's
+  mode was again found only by the 1,500-game checks (17 and 22 failures), and the other two by
+  the same tests as before.
+
 ## 2026-12-05: what notices a fault in threads that search together?
 
 Four faults put on purpose into the threaded search: fixed tests find two, the exactness check
