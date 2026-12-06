@@ -9,8 +9,9 @@ the question, what was measured, and the conclusion drawn from it. Release notes
 A thread that puts off a move whose position another thread is searching (a simplified ABDADA)
 makes 2, 4, and 8 threads reach a depth of a timed search about 1.5, 2.2, and 3.2 times as fast
 as one, where sharing the table alone gave 1.1 to 1.3, 1.3 to 1.6, and 1.6 to 2.0. Four threads
-against one at 100 ms a move then score 54.8% instead of 51.7% on the development book.
-Nothing else tried came close, and nothing added to it.
+against one at 100 ms a move then score 55.0% instead of 50.5% on the holdout book, which is
+close to what one thread gets from twice the time (55.6%). Nothing else tried came close, and
+nothing added to it.
 
 The 0.8.0 search with the threads of 986dbea shared only the table: four threads searched 3.9
 times as many positions a second as one and won nothing in games (50.5%, +5 normalized Elo, at
@@ -69,8 +70,15 @@ column. Release build, Ryzen 7 7700 (8 cores, 16 threads), unpinned, machine oth
   four threads against the same engine with one. The committed search scored 54.8% (95%
   interval 50.6 to 59.4; pairs 49 won, 231 even, 20 lost; +51 normalized Elo, `accept_alt` at
   20). 986dbea on the same games scored 51.7% (47.3 to 56.1; 38 won, 234 even, 28 lost; +18).
-  One thread given twice the time scored 55.6% (+60) against one thread on the holdout book, so
-  four threads now play roughly like one thread with twice the time.
+- The same match on the holdout book, 2,000 games on the same 1,000 openings for both, each a
+  row of `eval/results.csv`: the committed search scored 55.0% (52.5 to 57.6; pairs 169 won,
+  762 even, 69 lost; +51 normalized Elo, `accept_alt` at 20) and 986dbea 50.5% (48.0 to 53.0;
+  116 won, 778 even, 106 lost; +5).
+- What more search is worth at 100 ms a move: one thread given twice the time scored 55.6%
+  against one thread (52.3 to 59.1, +60) and given four times the time 57.0% (54.0 to 60.4,
+  +78), 1,000 games each on the holdout book (`poe2_runner series`, so not in the ledger). Four
+  threads therefore play roughly like one thread with twice the time, and the table-only
+  threads had turned almost none of their extra positions into strength.
 - The exactness check (`poe2_exact_stress 1500 16`) found no failure on 2, 4, or 8 threads, and
   `make tsan-check` reported nothing. Faults put in on purpose, as in the entry below, each in
   its own Release build (40-game checks three times, 1,500-game checks once, on 2 and on 4
