@@ -123,6 +123,7 @@ struct SearchCounters {
   std::uint64_t history_maluses = 0;
   // Entries a shared search put in empty slots, which the table counts only when told.
   std::uint64_t shared_insertions = 0;
+  std::uint64_t deferred_moves = 0;
 
   SearchCounters& operator+=(const SearchCounters& other) noexcept {
     nodes += other.nodes;
@@ -141,6 +142,7 @@ struct SearchCounters {
     history_updates += other.history_updates;
     history_maluses += other.history_maluses;
     shared_insertions += other.shared_insertions;
+    deferred_moves += other.deferred_moves;
     return *this;
   }
 };
@@ -365,6 +367,7 @@ class SearchState final {
   }
 
   void record_symmetry_prunes(std::uint64_t count) noexcept { counters_.symmetry_prunes += count; }
+  void record_deferred_move() noexcept { ++counters_.deferred_moves; }
 
   void clear_principal_variation(int ply) noexcept {
     principal_variation_lengths_[static_cast<std::size_t>(ply)] = 0;
@@ -941,6 +944,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
       if (shares_moves && found_move && !deferred.returned &&
           state.busy_positions().contains(child_view.hash)) {
         deferred.put_off(move_index, equivalent_moves);
+        state.record_deferred_move();
         return true;
       }
     }
@@ -1495,7 +1499,8 @@ void emit_diagnostics(const engine::InfoSink& info, const State& state,
               << " historyupdates " << counters.history_updates << " historymaluses "
               << counters.history_maluses << " historymax " << state.maximum_history_score()
               << " hashentries " << table.size() << " hashcapacity " << table.capacity()
-              << " hashbytes " << table.storage_bytes() << " threads " << threads;
+              << " hashbytes " << table.storage_bytes() << " threads " << threads
+              << " deferredmoves " << counters.deferred_moves;
   info(diagnostics.str());
 }
 

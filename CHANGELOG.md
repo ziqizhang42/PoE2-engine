@@ -5,7 +5,7 @@
 ### Engine
 
 - `--threads <n>`, from 1 through 64, has that many threads search each position together, sharing the table and dividing the moves of each node among them. On the development machine, 2, 4, and 8 threads reach a depth of a timed search about 1.5, 2.2, and 3.2 times as fast as one, and an exact result about 1.7, 2.9, and 4.8 times as fast. The calling thread searches the first depth before it starts the others, so a very short search on many threads still finishes a depth. One thread is the default and searches as 0.8.0 did. A search with a node limit runs on one thread whatever `--threads` says, so its result is the same every time, and the engine refuses `--threads` above 1 with `--hash-mb 0` ([docs/api.md](docs/api.md#minimax-command-line)).
-- `--version` and the handshake add two lines, `threads <n>` and `hash-bytes <bytes>` (the table's size), and the diagnostics line after each search ends with `threads <n>`. A runner that does not know the lines ignores them.
+- `--version` and the handshake add two lines, `threads <n>` and `hash-bytes <bytes>` (the table's size), and the diagnostics line after each search ends with `threads <n> deferredmoves <n>`, the threads that searched and the moves they put off for one another. A runner that does not know the lines ignores them.
 
 ## 0.8.0 - 2026-12-05 · net run2/g000
 

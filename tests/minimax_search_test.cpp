@@ -120,6 +120,7 @@ struct SearchDiagnostics {
   std::uint64_t hash_capacity = 0;
   std::uint64_t hash_bytes = 0;
   std::uint64_t threads = 0;
+  std::uint64_t deferred_moves = 0;
 };
 
 [[nodiscard]] SearchDiagnostics parse_diagnostics(std::string_view text) {
@@ -164,6 +165,8 @@ struct SearchDiagnostics {
       diagnostics.hash_bytes = value;
     } else if (name == "threads") {
       diagnostics.threads = value;
+    } else if (name == "deferredmoves") {
+      diagnostics.deferred_moves = value;
     }
   }
   return diagnostics;
@@ -1675,6 +1678,28 @@ TEST_CASE("threads that search together reach the result of perfect play",
           search.run(position, poe2::engine::EngineLimits{.depth = 9}, {});
       REQUIRE(full.exact);
       REQUIRE(full.score == 15);
+    }
+  }
+}
+
+TEST_CASE("threads that search together share out the moves of a node", "[minimax][threads]") {
+  // A full search to depth 6 has thousands of nodes deep enough to share out, which the threads
+  // reach together, so some thread finds a move another is searching even on one processor.
+  const poe2::Position position = position_after("d4 c3 e5 b2 f6 a1");
+  const poe2::engine::EngineLimits limits{.depth = 6};
+  for (const int threads : {1, 2, 4}) {
+    CAPTURE(threads);
+    poe2::minimax::Search search{poe2::minimax::SearchOptions{
+        .evaluator = poe2::minimax::Evaluator::kStatic, .threads = threads}};
+    std::string text;
+    static_cast<void>(
+        search.run(position, limits, [&text](std::string_view line) { text = line; }));
+    const SearchDiagnostics diagnostics = parse_diagnostics(text);
+    REQUIRE(diagnostics.threads == static_cast<std::uint64_t>(threads));
+    if (threads == 1) {
+      REQUIRE(diagnostics.deferred_moves == 0);
+    } else {
+      REQUIRE(diagnostics.deferred_moves > 0);
     }
   }
 }
