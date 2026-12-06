@@ -4,6 +4,28 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-06: do threads speed up an analysis of several lines as much as of one?
+
+To a depth, yes; to the exact result, a little less. The root of a multi-line analysis shares out
+no moves (`search_root_groups` neither marks its moves nor puts them off), but every node below
+it does, and that is enough. Nothing was changed.
+
+Measured as in the next entry, on its 30 positions and machine, with `analyze` asked for 1, 3,
+or 5 lines; each speedup is against one thread asked for the same number of lines. Threads 2 /
+4 / 8:
+
+| Lines | 100 ms | 2 s | Exact result |
+|---:|---|---|---|
+| 1 | 1.51 / 2.23 / 3.12 | 1.45 / 2.37 / 3.23 | 1.71 / 2.89 / 4.76 |
+| 3 | 1.50 / 2.31 / 3.19 | 1.56 / 2.53 / 3.77 | 1.58 / 2.74 / 4.17 |
+| 5 | 1.53 / 2.31 / 3.19 | 1.59 / 2.45 / 3.55 | 1.61 / 2.62 / 3.99 |
+
+- To a depth, 3 and 5 lines gain as much as one line or more; the differences are within the
+  spread of repeated runs (0.2 at 2 s with 2 threads).
+- To the exact result, 3 and 5 lines gain 0.84 to 0.95 of what one line gains. Sharing out the
+  root's moves might recover that; on the measured positions it would save at most about a sixth
+  of the time to the exact result on 8 threads.
+
 ## 2026-12-06: what makes threads that search together reach a depth sooner?
 
 A thread that puts off a move whose position another thread is searching (a simplified ABDADA)
