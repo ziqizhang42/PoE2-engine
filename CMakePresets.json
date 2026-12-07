@@ -56,7 +56,7 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "POE2_BUILD_NATIVE_APPS": "OFF",
         "POE2_BUILD_WASM": "ON",
-        "POE2_ENABLE_IPO": "OFF",
+        "POE2_ENABLE_IPO": "ON",
         "POE2_ENABLE_NATIVE_ARCH": "OFF"
       }
     }
