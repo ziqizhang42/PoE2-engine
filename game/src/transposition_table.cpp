@@ -34,6 +34,19 @@ namespace {
 
 static_assert(std::atomic_ref<std::uint64_t>::is_always_lock_free);
 
+// Stores a word that the threads sharing the table read. Every atomic store of WebAssembly is
+// sequentially consistent, which Firefox compiles for x86-64 as a move and an mfence, and an
+// exchange as one instruction; Chromium and WebKit are as fast with either. Natively a release
+// store is a move, which an exchange is not (research log, 2026-12-07).
+template <typename Word>
+void store_shared_word(Word& word, Word value) noexcept {
+#if defined(__wasm__)
+  static_cast<void>(std::atomic_ref<Word>{word}.exchange(value));
+#else
+  std::atomic_ref<Word>{word}.store(value, std::memory_order_release);
+#endif
+}
+
 }  // namespace
 
 TranspositionTable::TranspositionTable(std::size_t capacity) { resize(capacity); }
@@ -150,12 +163,12 @@ bool TranspositionTable::store(PositionKey key, PositionHash hash, Transposition
 // A writer makes the bucket's sequence odd, writes an entry's words, and makes the sequence even
 // again, two above where it started, so the sequence never repeats. A reader keeps what it read
 // only if it read the same even sequence before and after the words. That excludes every mix of
-// two writes. Word stores are releases and word loads acquires, so once a reader loads a word a
-// writer stored, the writer's odd store, made before its words, happens before the reader's
-// second sequence load, which then reads that odd value or a later one. A reader whose first load
-// saw a writer's final even value synchronizes with it and sees all of its words. A writer takes
-// the bucket with an acquire, so it sees every earlier writer's words. Every access to the
-// buckets during shared use is atomic, so none is a data race.
+// two writes. Word stores are releases or stronger and word loads acquires, so once a reader
+// loads a word a writer stored, the writer's odd store, made before its words, happens before the
+// reader's second sequence load, which then reads that odd value or a later one. A reader whose
+// first load saw a writer's final even value synchronizes with it and sees all of its words. A
+// writer takes the bucket with an acquire, so it sees every earlier writer's words. Every access
+// to the buckets during shared use is atomic, so none is a data race.
 SharedStore TranspositionTable::store_shared(PositionKey key, PositionHash hash,
                                              TranspositionValue value) noexcept {
   if (buckets_.empty()) {
@@ -186,7 +199,7 @@ SharedStore TranspositionTable::store_shared(PositionKey key, PositionHash hash,
   if (slot != kNoSlot) {
     write_shared(bucket.slots[slot], packed(key, value));
   }
-  sequence.store(unlocked + 2, std::memory_order_release);
+  store_shared_word(bucket.sequence, unlocked + 2);
 
   if (slot == kNoSlot) {
     return SharedStore::kRejected;
@@ -485,9 +498,9 @@ TranspositionTable::PackedEntry TranspositionTable::load_shared(PackedEntry& ent
 
 void TranspositionTable::write_shared(PackedEntry& entry,
                                       const PackedEntry& packed_entry) noexcept {
-  std::atomic_ref<Bitboard>{entry.key.low}.store(packed_entry.key.low, std::memory_order_release);
-  std::atomic_ref<Bitboard>{entry.key.high}.store(packed_entry.key.high, std::memory_order_release);
-  std::atomic_ref<PackedData>{entry.data}.store(packed_entry.data, std::memory_order_release);
+  store_shared_word(entry.key.low, packed_entry.key.low);
+  store_shared_word(entry.key.high, packed_entry.key.high);
+  store_shared_word(entry.data, packed_entry.data);
 }
 
 TranspositionTable::Bucket& TranspositionTable::shared_bucket(PositionHash hash) const noexcept {

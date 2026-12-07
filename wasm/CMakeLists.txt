@@ -140,15 +140,15 @@ if(BUILD_TESTING)
       ${POE2_WASM_PACKAGE_DIR}/poe2-table-5x5.bin
   )
 
-  # Both kinds of layer code give the same analyses, so only the engine file's instructions show
-  # that the vector code was compiled in.
+  # Both kinds of layer code give the same analyses, and so do the shared table's stores whether
+  # they are stores or exchanges, so only the engine file's instructions show what was compiled in.
   find_program(POE2_WASM_OBJDUMP NAMES llvm-objdump HINTS "${EMSCRIPTEN_ROOT_PATH}/../bin" REQUIRED)
   add_test(
-    NAME wasm_vector_instructions
+    NAME wasm_engine_instructions
     COMMAND
       ${CMAKE_COMMAND}
       -DOBJDUMP=${POE2_WASM_OBJDUMP}
       -DWASM=${POE2_WASM_PACKAGE_DIR}/poe2-engine.wasm
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/vector_instructions.cmake
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_instructions.cmake
   )
 endif()
