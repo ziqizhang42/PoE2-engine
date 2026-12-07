@@ -134,8 +134,8 @@ A thread that puts off a move whose position another thread is searching (a simp
 makes 2, 4, and 8 threads reach a depth of a timed search about 1.5, 2.2, and 3.2 times as fast
 as one, where sharing the table alone gave 1.1 to 1.3, 1.3 to 1.6, and 1.6 to 2.0. Four threads
 against one at 100 ms a move then score 55.0% instead of 50.5% on the holdout book, which is
-close to what one thread gets from twice the time (55.6%). Nothing else tried came close, and
-nothing added to it.
+close to what one thread gets from twice the time (55.6%), and 53.5% at 1 s a move. Nothing else
+tried came close, and nothing added to it.
 
 The 0.8.0 search with the threads of 986dbea shared only the table: four threads searched 3.9
 times as many positions a second as one and won nothing in games (50.5%, +5 normalized Elo, at
@@ -198,6 +198,12 @@ column. Release build, Ryzen 7 7700 (8 cores, 16 threads), unpinned, machine oth
   row of `eval/results.csv`: the committed search scored 55.0% (52.5 to 57.6; pairs 169 won,
   762 even, 69 lost; +51 normalized Elo, `accept_alt` at 20) and 986dbea 50.5% (48.0 to 53.0;
   116 won, 778 even, 106 lost; +5).
+- At 1 s a move the committed search with four threads scored 53.5% against one thread (49.5 to
+  57.7; pairs 40 won, 241 even, 19 lost; +39 normalized Elo, undecided at 20): 600 games on the
+  first 300 of those openings, a row of `eval/results.csv` (build 000204-53e78a2dfe71, whose
+  search is the committed one). On the same 300 openings the 100 ms match gave four threads
+  54.5%, so ten times the time takes little or nothing from the gain. The table-only threads
+  were not played at 1 s.
 - What more search is worth at 100 ms a move: one thread given twice the time scored 55.6%
   against one thread (52.3 to 59.1, +60) and given four times the time 57.0% (54.0 to 60.4,
   +78), 1,000 games each on the holdout book (`poe2_runner series`, so not in the ledger). Four
