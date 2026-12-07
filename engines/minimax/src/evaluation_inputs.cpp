@@ -95,9 +95,10 @@ void MoveGains::advance(const MoveGains& parent, const Position& position, int m
   }
   reaching_[1 - mover_index] = without(parent.reaching_[1 - mover_index], move);
 
-  std::array<Bitboard, kGainThresholds.size()> reaching =
-      without(parent.reaching_[mover_index], move);
   changed &= position.legal_moves();
+  // With the changed squares cleared first, each gain sets its square without a branch.
+  std::array<Bitboard, kGainThresholds.size()> reaching =
+      without(parent.reaching_[mover_index], move | changed);
   while (changed != 0) {
     const int changed_index = std::countr_zero(changed);
     const Bitboard square = Bitboard{1} << changed_index;
@@ -106,8 +107,7 @@ void MoveGains::advance(const MoveGains& parent, const Position& position, int m
     assert(gain > 0 && gain <= std::numeric_limits<std::uint8_t>::max());
     gains_[mover_index][static_cast<std::size_t>(changed_index)] = static_cast<std::uint8_t>(gain);
     for (std::size_t threshold = 0; threshold < kGainThresholds.size(); ++threshold) {
-      reaching[threshold] = gain >= kGainThresholds[threshold] ? reaching[threshold] | square
-                                                               : reaching[threshold] & ~square;
+      reaching[threshold] |= gain >= kGainThresholds[threshold] ? square : 0;
     }
   }
   reaching_[mover_index] = reaching;
