@@ -157,16 +157,37 @@ export interface EngineInfo {
 export interface Engine {
   readonly info: EngineInfo;
   /**
-   * Synchronous and CPU-bound; call from a Web Worker. An engine with more than one thread
-   * analyzes one position at a time: called from `onProgress`, it returns the error
-   * `invalid_request`.
+   * Synchronous and CPU-bound; call from a Web Worker. The engine keeps what it searched for the
+   * next request, so a request can return something other than on a new engine, positions
+   * searched included; see `reset`. An engine with more than one thread analyzes one position at a
+   * time: called from `onProgress`, it returns the error `invalid_request`, as it does once the
+   * engine is disposed.
    */
   analyze(request: AnalysisRequest, options?: AnalyzeOptions): AnalysisResponse;
+  /**
+   * Forgets what earlier requests searched, on both boards: the next request returns what it
+   * returns on a new engine with the same options. Called from `onProgress`, it waits until
+   * `analyze` returns. Throws once the engine is disposed.
+   */
+  reset(): void;
+  /**
+   * Frees the engine's memory and ends the Workers of its threads; `analyze` then returns the
+   * error `invalid_request`, and `reset` throws. Called from `onProgress`, it waits until `analyze`
+   * returns; called again, it does nothing. To change the threads or the table size, dispose of
+   * the engine and create another.
+   */
+  dispose(): void;
 }
 
 export interface CreateEngineOptions {
   /** Override the packaged WASM URL, for example with a Vite `?url` import. */
   readonly wasmUrl?: string | URL;
+  /**
+   * Override the packaged URL of `poe2-engine.mjs`, which `createEngine` imports and each of the
+   * engine's threads runs as a Worker, for example with a Vite `?url` import. For threads it must
+   * have the page's origin.
+   */
+  readonly scriptUrl?: string | URL;
   /** The bytes of a net file to analyze with instead of the built-in net. */
   readonly net?: ArrayBuffer | ArrayBufferView;
   /**
@@ -183,24 +204,14 @@ export interface CreateEngineOptions {
   readonly hashMb?: number;
   /**
    * The threads that search each 7x7 position: an integer from 1, 1 by default. More than
-   * `threadSupport().maxThreads` gives `maxThreads`. With more than one, the engine loads the
-   * engine file that searches on threads, `poe2-engine-threads.mjs` and its `.wasm`, which needs
-   * a cross-origin isolated page.
+   * `threadSupport().maxThreads` gives `maxThreads`. Each thread after the first is a Worker, which
+   * needs a cross-origin isolated page.
    */
   readonly threads?: number;
-  /**
-   * Override the packaged URL of `poe2-engine-threads.mjs`, which `createEngine` imports and each
-   * of the engine's threads runs as a Worker, for example with a Vite `?url` import. It must have
-   * the page's origin.
-   */
-  readonly threadsScriptUrl?: string | URL;
-  /** Override the packaged URL of `poe2-engine-threads.wasm`, as `wasmUrl` does for the other file. */
-  readonly threadsWasmUrl?: string | URL;
 }
 
 /** Why an engine created here would search on one thread. */
 export type NoThreadsCode =
-  | "no_threaded_file"
   | "not_cross_origin_isolated"
   | "no_shared_memory"
   | "no_webassembly_threads"
@@ -221,14 +232,15 @@ export function threadSupport(): ThreadSupport;
 /**
  * Rejects `createEngine` where the engine cannot run. Its `code` is `"unsupported_browser"` in a
  * browser without WebAssembly's 128-bit vector instructions, which Chrome 91, Firefox 89, Safari
- * 16.4, and Node 16.4 added, `"out_of_memory"` when the browser does not give the engine the
- * memory for its tables, and `"threads_failed"` when an engine with threads could not load the
- * engine file that searches on threads or start its Workers, for example because the file is not
- * served with the header `Cross-Origin-Embedder-Policy`; an engine with one thread may still load.
+ * 16.4, and Node 16.4 added, or without a shared WebAssembly memory; `"out_of_memory"` when the
+ * browser does not give the engine the memory its options need; `"engine_unavailable"` when
+ * `poe2-engine.mjs` cannot be imported; and `"threads_failed"` when the Workers of an engine with
+ * threads do not start, for example because `poe2-engine.mjs` is not served with the header
+ * `Cross-Origin-Embedder-Policy`: an engine with one thread may still load.
  */
 export class EngineLoadError extends Error {
   readonly name: "EngineLoadError";
-  readonly code: "unsupported_browser" | "out_of_memory" | "threads_failed";
+  readonly code: "unsupported_browser" | "out_of_memory" | "engine_unavailable" | "threads_failed";
   readonly reason: string;
 }
 

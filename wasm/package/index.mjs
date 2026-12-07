@@ -1,9 +1,6 @@
-import createModule from "./poe2-engine.mjs";
-
+const packagedScriptUrl = new URL("./poe2-engine.mjs", import.meta.url);
 const packagedWasmUrl = new URL("./poe2-engine.wasm", import.meta.url);
 const packagedTableUrl = new URL("./poe2-table-5x5.bin", import.meta.url);
-// The engine file that searches on several threads, which the package may be built without.
-const threadedEngineFiles = @POE2_WASM_THREADED_ENGINE_FILES@;
 
 // A module whose one function uses WebAssembly vector instructions, among them i8x16.popcnt, which
 // the standard added late. A browser without the finished vector instructions does not accept it,
@@ -23,6 +20,20 @@ const threadsProbe = Uint8Array.of(
 // Each thread is a Worker with its own instance of the engine, and the search gains less from
 // each thread it adds.
 const largestThreads = 16;
+
+const mebibyte = 2 ** 20;
+const wasmPageBytes = 2 ** 16;
+const defaultHashMb = 16;
+// The 5x5 board's search table (AnalyzerOptions::solved_search_bytes).
+const solvedSearchMb = 32;
+// The memory the engine's options need besides its search tables, with room to spare: the engine's
+// data, the calling thread's 1 MiB stack, a net, and what searches allocate (3 MiB measured); with
+// the 5x5 board, its table unpacked (12 MB) and the copies of the file it is unpacked from (26 MiB
+// measured); and for each helper thread, its 1 MiB stack and what its search allocates (1.07 MiB
+// measured over 15 helpers).
+const baseMemoryBytes = 16 * mebibyte;
+const solvedBoardMemoryBytes = 32 * mebibyte;
+const helperThreadMemoryBytes = 2 * mebibyte;
 
 export const supportedBoardSizes = Object.freeze([5, 7]);
 
@@ -109,10 +120,12 @@ function noThreads(code, reason) {
   return Object.freeze({ maxThreads: 1, code, reason });
 }
 
-function canCreateSharedMemory() {
+// Whether WebAssembly makes a shared memory here. Its buffer is a SharedArrayBuffer even where the
+// page cannot name that class, and a WebAssembly without threads ignores `shared`.
+function makesSharedMemory() {
   try {
-    return new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer instanceof
-      SharedArrayBuffer;
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    return Object.prototype.toString.call(memory.buffer) === "[object SharedArrayBuffer]";
   } catch {
     return false;
   }
@@ -122,16 +135,13 @@ function canCreateSharedMemory() {
  * How many threads an engine created here can search with, and when it is one, why.
  */
 export function threadSupport() {
-  if (threadedEngineFiles === undefined) {
-    return noThreads("no_threaded_file", "this package was built without the engine file that searches on threads");
-  }
   if (globalThis.crossOriginIsolated === false) {
     return noThreads(
       "not_cross_origin_isolated",
       "the page is not cross-origin isolated: it and its workers need the response headers Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp",
     );
   }
-  if (typeof SharedArrayBuffer !== "function" || !canCreateSharedMemory()) {
+  if (typeof SharedArrayBuffer !== "function" || !makesSharedMemory()) {
     return noThreads("no_shared_memory", "this browser does not share memory between workers (SharedArrayBuffer)");
   }
   if (!WebAssembly.validate(threadsProbe)) {
@@ -202,6 +212,42 @@ function requireVectorInstructions() {
   }
 }
 
+// The search tables, which the engine reports when the memory cannot hold them.
+function searchTablesMb(boardSizes, hashMb) {
+  const fullBoardMb = boardSizes.includes(7) ? 2 ** Math.floor(Math.log2(hashMb ?? defaultHashMb)) : 0;
+  return fullBoardMb + (boardSizes.includes(5) ? solvedSearchMb : 0);
+}
+
+function outOfMemory(tablesMb) {
+  return new EngineLoadError(
+    `the engine's tables need ${tablesMb} MiB, more memory than it could get`,
+    "out_of_memory",
+  );
+}
+
+// A shared memory cannot move, so a browser sets aside its largest size when it is made: the
+// memory is made as large as these options need, not as large as the engine file allows. It starts
+// at that size and never grows, because Emscripten grows a memory by at least 5% of its size, room
+// that a memory sized to a table of 1024 MiB does not have. A page is taken from the system only
+// when the engine first writes it.
+function engineMemory(boardSizes, hashMb, threads) {
+  if (!makesSharedMemory()) {
+    throw new EngineLoadError("this browser's WebAssembly cannot make a shared memory, which the engine runs in");
+  }
+  const tablesMb = searchTablesMb(boardSizes, hashMb);
+  const bytes =
+    baseMemoryBytes +
+    tablesMb * mebibyte +
+    (boardSizes.includes(5) ? solvedBoardMemoryBytes : 0) +
+    (threads - 1) * helperThreadMemoryBytes;
+  const maximum = Math.ceil(bytes / wasmPageBytes);
+  try {
+    return new WebAssembly.Memory({ initial: maximum, maximum, shared: true });
+  } catch {
+    throw outOfMemory(tablesMb);
+  }
+}
+
 function wasmLocator(wasmUrl) {
   return (path, prefix) => (path.endsWith(".wasm") ? String(wasmUrl) : `${prefix}${path}`);
 }
@@ -214,10 +260,10 @@ function threadsFailed(reason) {
 // before its first await, and then waits for all of them to load: a Worker that the browser
 // refuses to load would leave createEngine waiting forever. So each Worker made then is watched
 // until the engine has loaded, and an error rejects instead.
-function createWatchingWorkers(createThreaded, module, scriptUrl) {
+function createWatchingWorkers(create, module, scriptUrl) {
   const BrowserWorker = globalThis.Worker;
   if (isNode() || typeof BrowserWorker !== "function") {
-    return createThreaded(module);
+    return create(module);
   }
   const workers = [];
   let loading = true;
@@ -244,7 +290,7 @@ function createWatchingWorkers(createThreaded, module, scriptUrl) {
   };
   let created;
   try {
-    created = createThreaded(module);
+    created = create(module);
   } finally {
     globalThis.Worker = BrowserWorker;
   }
@@ -263,34 +309,32 @@ function createWatchingWorkers(createThreaded, module, scriptUrl) {
   );
 }
 
-// The Workers of the threads load the engine file's script from the URL it was imported from,
-// which a bundler may have renamed.
-async function createThreadedModule(options, helpers) {
-  const scriptUrl = String(options.threadsScriptUrl ?? threadedEngineFiles.script);
-  let createThreaded;
+// The engine file's script is imported by its URL, which a bundler may have renamed, and stays a
+// file of its own: the Workers of the threads load it again from the same URL.
+async function loadModule(options, memory, helpers) {
+  const scriptUrl = String(options.scriptUrl ?? packagedScriptUrl);
+  let create;
   try {
-    ({ default: createThreaded } = await import(
-      /* @vite-ignore */ /* webpackIgnore: true */ scriptUrl
-    ));
+    ({ default: create } = await import(/* @vite-ignore */ /* webpackIgnore: true */ scriptUrl));
   } catch (error) {
-    throw threadsFailed(`${scriptUrl} could not be imported (${error.message})`);
+    throw new EngineLoadError(`${scriptUrl} could not be imported (${error.message})`, "engine_unavailable");
   }
   const module = {
-    locateFile: wasmLocator(options.threadsWasmUrl ?? threadedEngineFiles.wasm),
+    locateFile: wasmLocator(options.wasmUrl ?? packagedWasmUrl),
+    wasmMemory: memory,
     poe2HelperThreads: helpers,
   };
   if (!isNode()) {
     module.mainScriptUrlOrBlob = scriptUrl;
-  } else if (options.threadsScriptUrl !== undefined) {
+  } else if (options.scriptUrl !== undefined) {
     const file = nodeFile(scriptUrl);
     const { fileURLToPath } = await import("node:url");
     module.mainScriptUrlOrBlob = file instanceof URL ? fileURLToPath(file) : file;
   }
-  return createWatchingWorkers(createThreaded, module, scriptUrl);
+  return helpers > 0 ? createWatchingWorkers(create, module, scriptUrl) : create(module);
 }
 
 export default async function createEngine(options = {}) {
-  const wasmUrl = options.wasmUrl ?? packagedWasmUrl;
   const net = options.net === undefined ? undefined : netBytes(options.net);
   const boardSizes = requestedBoardSizes(options.boardSizes);
   const hashMb = requestedHashMb(options.hashMb);
@@ -298,20 +342,20 @@ export default async function createEngine(options = {}) {
   requireVectorInstructions();
   const support = threadSupport();
   const threads = boardSizes.includes(7) ? Math.min(askedThreads, support.maxThreads) : 1;
+  const memory = engineMemory(boardSizes, hashMb, threads);
   const [module, table] = await Promise.all([
-    threads > 1
-      ? createThreadedModule(options, threads - 1)
-      : createModule({ locateFile: wasmLocator(wasmUrl) }),
+    loadModule(options, memory, threads - 1),
     boardSizes.includes(5) ? tableBytes(options.tableUrl ?? packagedTableUrl) : undefined,
   ]);
-  const analyzer = new module.BrowserAnalyzer({ boardSizes, net, table, hashMb, threads });
+  let analyzer = new module.BrowserAnalyzer({ boardSizes, net, table, hashMb, threads });
   const netError = analyzer.netError();
   const tableError = analyzer.tableError();
   const memoryError = analyzer.memoryError();
   if (netError !== "" || tableError !== "" || memoryError !== "") {
     analyzer.delete();
+    module.PThread.terminateAllThreads();
     if (memoryError !== "") {
-      throw new EngineLoadError(memoryError, "out_of_memory");
+      throw outOfMemory(searchTablesMb(boardSizes, hashMb));
     }
     throw netError !== ""
       ? new NetLoadError(netError)
@@ -319,11 +363,68 @@ export default async function createEngine(options = {}) {
   }
   const info = frozenInfo({ ...analyzer.info(), maxThreads: support.maxThreads });
 
+  // analyze is synchronous, so reset and dispose can only be called during an analysis from its
+  // onProgress, and they wait for it to return: a JavaScript exception thrown there would leave the
+  // search in the middle, with its helper threads running.
+  let analyses = 0;
+  let pending;
+  const disposeNow = () => {
+    analyzer.delete();
+    analyzer = undefined;
+    module.PThread.terminateAllThreads();
+  };
+  const runPending = () => {
+    const action = pending;
+    pending = undefined;
+    if (action === "dispose") {
+      disposeNow();
+    } else if (action === "reset") {
+      analyzer.reset();
+    }
+  };
+  const disposed = () => analyzer === undefined || pending === "dispose";
+
   return Object.freeze({
     info,
     analyze(request, options) {
+      if (disposed()) {
+        return {
+          ok: false,
+          error: { code: "invalid_request", message: "this engine was disposed" },
+          engineVersion: info.engineVersion,
+          apiVersion: info.apiVersion,
+        };
+      }
       const onProgress = options?.onProgress;
-      return analyzer.analyze(request, typeof onProgress === "function" ? onProgress : undefined);
+      analyses += 1;
+      try {
+        return analyzer.analyze(request, typeof onProgress === "function" ? onProgress : undefined);
+      } finally {
+        analyses -= 1;
+        if (analyses === 0) {
+          runPending();
+        }
+      }
+    },
+    reset() {
+      if (disposed()) {
+        throw new Error("reset was called on an engine that was disposed");
+      }
+      if (analyses > 0) {
+        pending = "reset";
+      } else {
+        analyzer.reset();
+      }
+    },
+    dispose() {
+      if (disposed()) {
+        return;
+      }
+      if (analyses > 0) {
+        pending = "dispose";
+      } else {
+        disposeNow();
+      }
     },
   });
 }

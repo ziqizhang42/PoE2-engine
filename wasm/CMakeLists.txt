@@ -32,28 +32,6 @@ endif()
 set(POE2_WASM_PACKAGE_DIR "${CMAKE_BINARY_DIR}/package")
 file(MAKE_DIRECTORY "${POE2_WASM_PACKAGE_DIR}")
 
-# The engine file that searches on several threads. WebAssembly with threads needs every object
-# compiled for shared memory, so it compiles the engine's sources again, with -pthread. A site
-# loads it only when it asks for threads and the page can run them. Without it the package
-# searches on one thread everywhere.
-option(POE2_WASM_THREADS "Build the browser package's engine file that searches on threads" ON)
-if(POE2_WASM_THREADS)
-  set(POE2_WASM_THREADED_ENGINE_FILES [[{
-  script: new URL("./poe2-engine-threads.mjs", import.meta.url),
-  wasm: new URL("./poe2-engine-threads.wasm", import.meta.url),
-}]])
-  set(POE2_WASM_THREADED_ENGINE_EXPORTS "
-    \"./poe2-engine-threads.mjs\": \"./poe2-engine-threads.mjs\",
-    \"./poe2-engine-threads.wasm\": \"./poe2-engine-threads.wasm\",")
-  set(POE2_WASM_THREADED_ENGINE_PACKAGE_FILES "
-    \"poe2-engine-threads.mjs\",
-    \"poe2-engine-threads.wasm\",")
-else()
-  set(POE2_WASM_THREADED_ENGINE_FILES "undefined")
-  set(POE2_WASM_THREADED_ENGINE_EXPORTS "")
-  set(POE2_WASM_THREADED_ENGINE_PACKAGE_FILES "")
-endif()
-
 configure_file(
   package/package.json.in
   "${POE2_WASM_PACKAGE_DIR}/package.json"
@@ -67,7 +45,7 @@ configure_file(
 configure_file(
   package/index.mjs
   "${POE2_WASM_PACKAGE_DIR}/index.mjs"
-  @ONLY
+  COPYONLY
 )
 configure_file(
   package/README.md
@@ -91,20 +69,43 @@ target_link_libraries(poe2_engine_wasm
 
 target_compile_features(poe2_engine_wasm PRIVATE cxx_std_23)
 
+# A helper thread runs in a Worker from a pool that the module makes before it resolves:
+# `poe2HelperThreads` Workers, one for each helper, which index.mjs passes, none for an engine on
+# one thread. A thread that starts while the calling thread does not return to the event loop needs
+# a Worker from the pool, so an empty pool is an error (POOL_SIZE_STRICT=2) instead of a thread that
+# never starts. Each search joins its helpers before it returns, which gives their Workers back to
+# the pool at once.
+#
+# The memory is shared, so it cannot move when it grows, and a browser sets aside its largest size
+# when it is made. index.mjs makes it (`wasmMemory`) with the largest size the engine's options
+# need; MAXIMUM_MEMORY bounds what that may be, and INITIAL_MEMORY is the least it may start at,
+# which must hold the engine's data and the calling thread's stack. INITIAL_HEAP cannot be used
+# with shared memory. The JavaScript that growing slows only converts requests and results.
+#
+# A search needs about 0.65 KiB of each thread's stack a ply, 32 KiB at 49 plies, and WebAssembly
+# has no guard page to catch an overflow, so each helper gets the calling thread's 1 MiB.
 target_link_options(poe2_engine_wasm
   PRIVATE
     --no-entry
     -lembind
+    -pthread
     -sMODULARIZE=1
     -sEXPORT_ES6=1
     -sEXPORT_NAME=createPoe2EngineModule
     -sENVIRONMENT=web,worker,node
     -sFILESYSTEM=0
     -sALLOW_MEMORY_GROWTH=1
-    -sINITIAL_HEAP=33554432
+    -sMAXIMUM_MEMORY=2147483648
+    -sINITIAL_MEMORY=16777216
     -sSTACK_SIZE=1048576
+    -sDEFAULT_PTHREAD_STACK_SIZE=1048576
     -sNO_EXIT_RUNTIME=1
     -sASSERTIONS=0
+    -sINCOMING_MODULE_JS_API=[locateFile,mainScriptUrlOrBlob,wasmMemory]
+    -sEXPORTED_RUNTIME_METHODS=[PThread]
+    "-sPTHREAD_POOL_SIZE=Module['poe2HelperThreads']"
+    -sPTHREAD_POOL_SIZE_STRICT=2
+    -Wno-pthreads-mem-growth
 )
 
 set_target_properties(poe2_engine_wasm PROPERTIES
@@ -113,12 +114,8 @@ set_target_properties(poe2_engine_wasm PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${POE2_WASM_PACKAGE_DIR}"
 )
 
-if(POE2_WASM_THREADS)
-  include(threads.cmake)
-endif()
-
 add_custom_target(poe2_engine_wasm_package
-  DEPENDS poe2_engine_wasm $<$<BOOL:${POE2_WASM_THREADS}>:poe2_engine_wasm_threads>
+  DEPENDS poe2_engine_wasm
 )
 
 if(BUILD_TESTING)
@@ -148,14 +145,4 @@ if(BUILD_TESTING)
       -DWASM=${POE2_WASM_PACKAGE_DIR}/poe2-engine.wasm
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/vector_instructions.cmake
   )
-  if(POE2_WASM_THREADS)
-    add_test(
-      NAME wasm_threads_vector_instructions
-      COMMAND
-        ${CMAKE_COMMAND}
-        -DOBJDUMP=${POE2_WASM_OBJDUMP}
-        -DWASM=${POE2_WASM_PACKAGE_DIR}/poe2-engine-threads.wasm
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/vector_instructions.cmake
-    )
-  endif()
 endif()

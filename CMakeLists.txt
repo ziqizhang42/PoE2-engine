@@ -45,6 +45,10 @@ if(POE2_BUILD_WASM)
       "Emscripten ${POE2_EMSCRIPTEN_VERSION} is required; found ${EMSCRIPTEN_VERSION}"
     )
   endif()
+
+  # The package's engine file can search on threads, and WebAssembly links a module with a shared
+  # memory only from objects that were all compiled for one.
+  add_compile_options(-pthread)
 endif()
 
 if(POE2_ENABLE_IPO)

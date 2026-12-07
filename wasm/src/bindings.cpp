@@ -48,6 +48,9 @@ class BrowserAnalyzer final {
   [[nodiscard]] std::string memory_error() const { return memory_error_; }
   [[nodiscard]] val info() const;
   [[nodiscard]] val analyze(val request_value, val progress_callback);
+  // Forgets what earlier analyses searched, as Analyzer::new_game() does. index.mjs calls it only
+  // between analyses.
+  void reset();
 
  private:
   [[nodiscard]] std::shared_ptr<const minimax::Net> read_net(const val& net_bytes);
@@ -157,6 +160,12 @@ std::shared_ptr<const SolvedTable> BrowserAnalyzer::read_table(const val& table_
     return nullptr;
   }
   return std::make_shared<const SolvedTable>(std::move(*table));
+}
+
+void BrowserAnalyzer::reset() {
+  if (analyzer_.has_value()) {
+    analyzer_->new_game();
+  }
 }
 
 void set_versions(val& object) {
@@ -432,5 +441,6 @@ EMSCRIPTEN_BINDINGS(poe2_engine_wasm) {
       .function("tableError", &poe2::wasm::BrowserAnalyzer::table_error)
       .function("memoryError", &poe2::wasm::BrowserAnalyzer::memory_error)
       .function("info", &poe2::wasm::BrowserAnalyzer::info)
-      .function("analyze", &poe2::wasm::BrowserAnalyzer::analyze);
+      .function("analyze", &poe2::wasm::BrowserAnalyzer::analyze)
+      .function("reset", &poe2::wasm::BrowserAnalyzer::reset);
 }
