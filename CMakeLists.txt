@@ -55,10 +55,11 @@ if(POE2_BUILD_WASM)
   add_compile_options(-msimd128)
   add_link_options(-msimd128)
 
-  # LLVM copies or clears more than 64 bytes with memory.copy or memory.fill, which V8 compiles as
-  # a call out of the module, and the search copies and clears blocks of 98 to 206 bytes at every
-  # position. With link-time optimization, which the package is built with, LLVM generates the code
-  # at the link.
+  # LLVM copies or clears more than 64 bytes with memory.copy or memory.fill, and the search copies
+  # and clears blocks of 98 to 206 bytes at every position. Loads and stores instead made one thread
+  # about 2% faster in WebKit and Node and 5% in Firefox, and Chromium about as fast (research log,
+  # 2026-12-07). With link-time optimization, which the package is built with, LLVM generates the
+  # code at the link.
   foreach(operation memcpy memmove memset)
     add_link_options(-Wl,-mllvm,--max-store-${operation}=32)
   endforeach()

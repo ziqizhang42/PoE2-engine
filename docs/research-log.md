@@ -32,7 +32,7 @@ some functions look three times as costly as native), with Node's code named thr
 | `Position::unmake_move` | 22 | 37 | 1.71 |
 | the move picker's constructor | 18 | 24 | 1.32 |
 | `TranspositionTable::slot_for` | 12 | 18 | 1.58 |
-| `memory.copy` and `memory.fill` (V8's C functions) | 0 | 11 | |
+| `memory.copy` and `memory.fill` (C functions of Node's V8) | 0 | 11 | |
 | the rest | 9 | 30 | |
 | all | 661 | 980 | 1.48 |
 
@@ -52,9 +52,9 @@ V8's code for the hot functions (`--print-wasm-code`) gives the causes:
   the `__stack_pointer` global: the evaluation sets up 48 and 208 bytes there at every call, and
   reads and writes there what native code keeps in registers or on the machine stack.
 - A stack check at every function entry and loop head (`cmp rsp, [r13-0x60]`).
-- `memory.copy` and `memory.fill`, for blocks above 64 bytes, are calls to C functions in V8
-  (4.3 ns for 98 bytes, against 2.1 ns for the same copy as loads and stores in a
-  microbenchmark).
+- `memory.copy` and `memory.fill`, for blocks above 64 bytes, are calls to C functions in Node
+  24's V8 (4.3 ns for 98 bytes, against 2.1 ns for the same copy as loads and stores in a
+  microbenchmark); how Chromium, WebKit, and Firefox compile them was not looked at.
 
 Not causes: bounds checks, which V8 leaves to the processor's guard pages
 (`--no-wasm-bounds-checks` changed a depth-9 search by about 1%, within the rounds' spread);
