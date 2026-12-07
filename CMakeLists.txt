@@ -49,6 +49,14 @@ if(POE2_BUILD_WASM)
   # The package's engine file can search on threads, and WebAssembly links a module with a shared
   # memory only from objects that were all compiled for one.
   add_compile_options(-pthread)
+
+  # LLVM copies or clears more than 64 bytes with memory.copy or memory.fill, which V8 compiles as
+  # a call out of the module, and the search copies and clears blocks of 98 to 206 bytes at every
+  # position. With link-time optimization, which the package is built with, LLVM generates the code
+  # at the link.
+  foreach(operation memcpy memmove memset)
+    add_link_options(-Wl,-mllvm,--max-store-${operation}=32)
+  endforeach()
 endif()
 
 if(POE2_ENABLE_IPO)

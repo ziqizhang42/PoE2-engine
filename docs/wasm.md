@@ -187,9 +187,9 @@ More positions are not a faster analysis, since threads search some positions tw
 | 4 | 2.07 | 2.88 | 2.18 | 2.66 | 1.79 | 2.47 |
 | 8 | 2.61 | 4.17 | 2.93 | 4.16 | 2.38 | 3.64 |
 
-The native engine gets 1.5, 2.2, and 3.2 to a depth and 1.7, 2.9, and 4.8 to the exact result. The Firefox of these tests (the one in Playwright's image) ran WebAssembly with its baseline compiler only, at a sixth of the other browsers' speed; its ratios are of that compiler, and a desktop Firefox was not measured. One thread is faster than in 0.8.0 because the engine file is built with link-time optimization, which more than makes up for what WebAssembly's threads cost a search; Node searches 1.05 times the positions of 0.8.0 ([research-log.md](research-log.md), 2026-12-07). `createEngine` takes 10 to 28 ms in Chromium with 1 to 16 threads, 26 to 39 in Firefox, and 16 to 32 in WebKit with 1 to 8, once the files are in the browser's cache.
+The native engine gets 1.5, 2.2, and 3.2 to a depth and 1.7, 2.9, and 4.8 to the exact result. The Firefox of these tests (the one in Playwright's image) ran WebAssembly with its baseline compiler only, at a sixth of the other browsers' speed; its ratios are of that compiler. A Mozilla build of Firefox 153, started without remote control, runs it with its optimizing compiler, about as fast as Chromium on one thread; its threads were not measured. One thread is faster than in 0.8.0 because the engine file is built with link-time optimization, which more than makes up for what WebAssembly's threads cost a search, and copies blocks of memory inline; Node searches 1.07 to 1.09 times the positions of 0.8.0 ([research-log.md](research-log.md), 2026-12-07). `createEngine` takes 10 to 28 ms in Chromium with 1 to 16 threads, 26 to 39 in Firefox, and 16 to 32 in WebKit with 1 to 8, once the files are in the browser's cache.
 
-The engine file, `poe2-engine.wasm`, is 808 KB (185 KB compressed) and its script `poe2-engine.mjs` 63 KB, up from 577 KB and 48 KB in 0.8.0.
+The engine file, `poe2-engine.wasm`, is 852 KB (187 KB compressed) and its script `poe2-engine.mjs` 63 KB, up from 577 KB and 48 KB in 0.8.0.
 
 ## Browser support
 

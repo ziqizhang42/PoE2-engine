@@ -4,6 +4,96 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-07: where does the browser package lose a quarter of native speed?
+
+One thread of the package searched about 5.0M positions a second in Chromium 151 and WebKit
+26.5 and 5.1M in Node 24, against 6.9M for the native engine built for this processor and 6.5M
+built for x86-64-v2, about what a browser's code may assume. So the instruction set explains
+about 5 points of the gap and WebAssembly itself about 23. The search is the same: to depth 9
+after `d4 c3` with a 16 MiB table, both visit 21,420,047 positions.
+
+WebAssembly runs more instructions at the same rate. Counted with `perf stat` on one core, the
+x86-64-v2 build ran that search in 55.1 billion instructions and 16.5 billion cycles, Node 24.20
+in 78.1 and 23.5 billion (0.3 and 0.2 of them Node's start-up): 1.42 times the instructions, 3.3
+a cycle in both, and 115 against 120 million mispredicted branches. Where the cycles go, a
+position, from AMD's instruction-based sampling of user code (`perf record -e
+ibs_op/swfilt=1/`, which has no skid; ordinary sampling, which lands after the instruction, made
+some functions look three times as costly as native), with Node's code named through
+`--perf-prof`:
+
+| Function | Native | WebAssembly | Ratio |
+|---|---:|---:|---:|
+| evaluation, with the layer | 279 | 356 | 1.28 |
+| `negamax` | 111 | 171 | 1.54 |
+| `MoveGains::advance` | 96 | 153 | 1.59 |
+| `PositionSymmetryTracker::preview_move` | 34 | 65 | 1.90 |
+| `Position::make_move_unchecked` | 39 | 59 | 1.52 |
+| `ScoreGainMovePicker::next` | 41 | 55 | 1.36 |
+| `Position::unmake_move` | 22 | 37 | 1.71 |
+| the move picker's constructor | 18 | 24 | 1.32 |
+| `TranspositionTable::slot_for` | 12 | 18 | 1.58 |
+| `memory.copy` and `memory.fill` (V8's C functions) | 0 | 11 | |
+| the rest | 9 | 30 | |
+| all | 661 | 980 | 1.48 |
+
+No one function holds the gap: every one costs 1.3 to 1.9 times as much. Sorted by kind, the
+extra 1,124 operations a position are mostly stores (+232), loads (+213), lea address arithmetic (+183),
+spills and reloads of V8's frame (+179), register moves (+176), arithmetic (+173), and stack
+checks (+47), less 74 arithmetic operations on memory, which native code does in one instruction
+(`add WORD PTR [r13+r8*2+0x40], dx`) and V8 as a load, an add, and a store. Reading V8's code for
+the hot functions (`--print-wasm-code`) gives the causes:
+
+- V8's WebAssembly functions keep no register for their caller: `advance` uses `rbx`, `r12`,
+  `r14`, and `r15` and saves none, so a caller spills whatever lives across a call, and the
+  search makes several calls a position.
+- An address is a 32-bit offset added to the memory's base, so a scaled index or a table's
+  address takes its own `lea`, shift, or `movl`, where native code folds it into the operand.
+- What has its address taken lives in the module's own stack in linear memory, reached through
+  the `__stack_pointer` global: the evaluation sets up 48 and 208 bytes there at every call, and
+  reads and writes there what native code keeps in registers or on the machine stack.
+- A stack check at every function entry and loop head (`cmp rsp, [r13-0x60]`).
+- `memory.copy` and `memory.fill`, for blocks above 64 bytes, are calls to C functions in V8
+  (4.3 ns for 98 bytes, against 2.1 ns for the same copy as loads and stores in a
+  microbenchmark).
+
+Not causes: bounds checks, which V8 leaves to the processor's guard pages
+(`--no-wasm-bounds-checks` changed a depth-9 search by about 1%, within the rounds' spread);
+atomic or thread-local accesses, of which the one-thread search's functions have none;
+indirect calls, of which the hot functions have none; and warming up (`--no-liftoff`, which
+compiles everything optimized first, changed 4.4 s by under 1%). Turning off V8's stack checks
+(`--no-wasm-stack-checks`) gained under 1%.
+
+Playwright's Firefox runs WebAssembly with its baseline compiler only, at 0.8M a second: with the
+baseline compiler turned off it has no compiler at all. A Mozilla build of Firefox 153 started
+headless without remote control (`build/threads/native-gap/ffspeed.sh`) uses its optimizing
+compiler and searched 4.8M, about as fast as Chromium. The options below are judged on that
+Firefox; the baseline compiler's numbers are given too, since a page runs the baseline code
+until the optimizing compiler has finished.
+
+Options of the build, each against the package before it, positions a second, median of 13
+searches of 1,000 ms on new engines, interleaved (in brackets, a second run of 9 searches); the
+browsers' second position is `a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`, Node's `g7 c1 a7 g4 g6 a1 e5 c2 c7
+a4`:
+
+| Option | Position | Chromium | WebKit | Node | Firefox | Firefox baseline |
+|---|---|---:|---:|---:|---:|---:|
+| copies of up to 32 stores inline | after `d4 c3` | +0.2 (+0.4) | +2.0 (+0.9) | +1.0 (+1.6) | +4.5 (+5.6) | -1.0 (-2.3) |
+| | second | -0.2 (-0.1) | +1.9 (+1.6) | +3.2 (+2.0) | +4.7 (+4.7) | 0.0 (-0.4) |
+
+- Copies inline: `-mllvm --max-store-memcpy=32` and the same for `memmove` and `memset`, at the
+  link, where link-time optimization generates the code. LLVM's limit for WebAssembly is 8 stores
+  of 8 bytes, and the search copies 98 bytes in `MoveGains::advance` and 144 in `negamax` for
+  each position it visits and clears 206 in each move picker; 255 of the file's 737
+  `memory.copy` and `memory.fill` go. Kept. Chromium gains nothing from it, so its V8 may copy small blocks inline
+  where Node's calls out (not checked). The engine file grows from 807,528 to 851,602 bytes
+  (187,196 compressed) and the package to 2,912,321 bytes packed.
+- Not kept, each against the package before this entry, in Node: `wasm-opt -O4` on the engine
+  file, 0.0 and 0.0%; `wasm-opt -O3` once more, +1.1 and +0.5%; `wasm-opt` inlining functions
+  with loops up to 2,000 instructions, +1.6 and +1.8% for a file 2.3 times as large;
+  `-sBINARYEN_IGNORE_IMPLICIT_TRAPS`, +0.3 and -0.1%. Non-trapping conversions and sign
+  extension are on already, and with no indirect call in the search, visibility and whole-program
+  devirtualization were not tried.
+
 ## 2026-12-07: what does one engine file with threads cost the browser package?
 
 Nothing on one thread, once it is built with link-time optimization: the package's one engine
