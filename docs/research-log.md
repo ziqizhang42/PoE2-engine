@@ -15,7 +15,7 @@ The table now knows which search stored each entry ([api.md](api.md#transpositio
 same rules make the positions of one game, searched one after another, cheaper than on new
 engines, though not the same as on them.
 
-The two faults:
+The two faults, and the history scores:
 
 - Old entries crowded out new ones. The table kept the deeper of two entries and knew nothing of
   age, so the deep entries that earlier searches left refused the mostly shallow entries of a new
@@ -52,7 +52,7 @@ line:
 
 | Sequence (table, lines) | Before | Clear the table off the line | Age first | Reach only | Age first always | Now |
 |---|---|---|---|---|---|---|
-| exact, five games in a row (16 MiB, 1) | 4.77 / 13.7 | 0.80 / 2.9 | 1.81 / 5.7 | 0.72 / 1.1 | 0.73 / 1.2 | 0.72 / 1.1 |
+| exact, five games in a row (16 MiB, 1) | 4.77 / 13.7 | 0.80 / 2.9 | 0.72 / 1.2 | 0.72 / 1.1 | 0.73 / 1.2 | 0.72 / 1.1 |
 | exact, one game forward (16 MiB, 2) | 2.02 / 4.1 | 2.02 / 4.1 | 1.02 / 1.7 | 0.80 / 1.9 | 0.98 / 1.6 | 0.80 / 1.9 |
 | exact, one game backward (16 MiB, 2) | 1.09 / 1.6 | 1.00 / 1.0 | 0.91 / 1.3 | 1.03 / 1.8 | 0.94 / 1.2 | 0.94 / 1.2 |
 | 1 s, one game forward (16 MiB, 1) | −0.14 / 17% | −0.14 / 17% | −0.12 / 13% | +0.25 / 2% | −0.06 / 9% | +0.25 / 2% |
@@ -64,8 +64,7 @@ line:
   game at 1 s and 64 MiB, 73 to 97% of the table was out of the root's reach and 77 to 86% of
   the stores were refused. It also gives up what a backward sequence gains.
 - Age first, every earlier entry replaced before the depth rule, gives up the gains of a forward
-  sequence, whose earlier entries are mostly still of use. (It ran with a 4-bit search number,
-  which came round every 16 searches.)
+  sequence, whose earlier entries are mostly still of use.
 - Reach only, the entries the root cannot reach replaced first, fails backward: every entry of
   a later position is reachable from an earlier one, and the deep ones refuse the new search.
 - Age first always, with reach as now, loses the forward gains of age first. Age first only off
@@ -77,11 +76,19 @@ line:
   a new engine, because the timed search before it left what it needs. The timed searches in
   between reach depth 12, where a new engine reaches 11 and before they climbed to 14, because
   the depth-limited search could replace nothing of theirs.
-- A new engine searches as fast as before. Over 20 rounds of 1 s searches from two positions,
-  one thread searched 0.995 and 0.998 times the positions a second of 0.8.0's engine. The search
-  runs 0.8% more instructions, and where the code falls in memory outweighs that either way:
-  two builds of a test program that differ only in alignment ran 1.4% slower and 0.4% faster
-  than 0.8.0's code built the same way. Four threads reach depths 10 and 11 in the same time.
+- A new engine pays for the table's bookkeeping, about half a percent. Over 25 rounds of 1 s
+  searches from two positions, one thread searched 0.991 and 0.995 times the positions a second
+  of the engine before the change (0.995 and 0.998 in another run of 20 rounds). A depth-10
+  search of the position after `d4 c3`, 61.1 million positions in both engines, runs 0.47% more
+  instructions and 1.5% more cycles. Part of the cycles is where the code falls in memory: two
+  builds of a test program that differ only in alignment ran 1.4% slower and 0.4% faster than
+  the old code built the same way. Four threads reach depths 10 and 11 in the same time.
+- In games against the engine before the change, one thread each, 64 MiB, on the balanced
+  holdout book, it scored 49.95% at 100 ms a move (2,000 games, 999 to 1001, 95% interval 48.0
+  to 51.9) and 52.0% at 1 s a move (600 games, 312 to 288, 48.8 to 55.4). Both are rows of kind
+  `comparison` in `eval/results.csv`. That is what the sequences above predict for one game on
+  one engine at 64 MiB: nothing at 100 ms, and at 1 s about a tenth of a depth in the middle of
+  the game.
 
 What cannot be had:
 
