@@ -99,14 +99,21 @@ class TranspositionTable final {
   // See begin_search().
   static constexpr std::uint8_t kLastSearch = std::numeric_limits<std::uint8_t>::max();
 
-  struct PackedEntry {
-    PositionKey key;
+  // An entry's fields besides its key, in one word, so that threads sharing the table read and
+  // write an entry as three atomic words. WebAssembly's atomics are all sequentially consistent,
+  // and WebKit and Firefox pay for each one (research log, 2026-12-07).
+  struct alignas(8) PackedData {
     Score score = 0;
     std::uint8_t depth = 0;
     std::uint8_t best_move_index = kNoBestMove;
     std::uint8_t flags = 0;
     // The search that stored the entry.
     std::uint8_t search = 0;
+  };
+
+  struct PackedEntry {
+    PositionKey key;
+    PackedData data;
   };
 
   using Slots = std::array<PackedEntry, kWays>;
@@ -122,15 +129,16 @@ class TranspositionTable final {
   };
 
   // The search number lives in what was padding, so an entry keeps its size.
+  static_assert(offsetof(PackedData, search) == 7);
+  static_assert(sizeof(PackedData) == 8);
   static_assert(sizeof(PackedEntry) == 24);
-  static_assert(offsetof(PackedEntry, search) == 23);
   static_assert(sizeof(Bucket) == 64);
   static_assert(offsetof(Bucket, next_victim) == 48);
   static_assert(offsetof(Bucket, sequence) == 56);
 
-  [[nodiscard]] static bool occupied(const PackedEntry& entry) noexcept;
-  [[nodiscard]] static TranspositionBound bound(const PackedEntry& entry) noexcept;
-  [[nodiscard]] static TranspositionValue value(const PackedEntry& entry) noexcept;
+  [[nodiscard]] static bool occupied(const PackedData& data) noexcept;
+  [[nodiscard]] static TranspositionBound bound(const PackedData& data) noexcept;
+  [[nodiscard]] static TranspositionValue value(const PackedData& data) noexcept;
   [[nodiscard]] PackedEntry packed(PositionKey key, TranspositionValue value) const noexcept;
   [[nodiscard]] bool unreachable(const PackedEntry& entry) const noexcept;
   [[nodiscard]] static bool keeps(const PackedEntry& entry,
@@ -149,6 +157,8 @@ class TranspositionTable final {
                                                  const TranspositionValue& value) noexcept;
   void mark_all_earlier() noexcept;
   void reset_searches() noexcept;
+  [[nodiscard]] static bool holds_key_shared(PackedEntry& entry, PositionKey key) noexcept;
+  [[nodiscard]] static PackedData load_data_shared(PackedEntry& entry) noexcept;
   [[nodiscard]] static PackedEntry load_shared(PackedEntry& entry) noexcept;
   static void write_shared(PackedEntry& entry, const PackedEntry& packed_entry) noexcept;
   [[nodiscard]] Bucket& shared_bucket(PositionHash hash) const noexcept;

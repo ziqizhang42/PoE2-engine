@@ -32,8 +32,6 @@ namespace {
   return static_cast<std::size_t>(hash & static_cast<PositionHash>(capacity - 1));
 }
 
-static_assert(std::atomic_ref<Score>::is_always_lock_free);
-static_assert(std::atomic_ref<std::uint8_t>::is_always_lock_free);
 static_assert(std::atomic_ref<std::uint64_t>::is_always_lock_free);
 
 }  // namespace
@@ -61,8 +59,8 @@ void TranspositionTable::resize_bytes(std::size_t byte_budget) {
 void TranspositionTable::clear() noexcept {
   for (Bucket& bucket : buckets_) {
     for (PackedEntry& entry : bucket.slots) {
-      entry.flags = 0;
-      entry.search = 0;
+      entry.data.flags = 0;
+      entry.data.search = 0;
     }
     bucket.next_victim = 0;
   }
@@ -85,7 +83,7 @@ void TranspositionTable::begin_search(const RootReach& reach, bool replace_earli
 void TranspositionTable::mark_all_earlier() noexcept {
   for (Bucket& bucket : buckets_) {
     for (PackedEntry& entry : bucket.slots) {
-      entry.search = 0;
+      entry.data.search = 0;
     }
   }
 }
@@ -142,21 +140,21 @@ bool TranspositionTable::store(PositionKey key, PositionHash hash, Transposition
   }
 
   PackedEntry& entry = bucket.slots[slot];
-  if (!occupied(entry)) {
+  if (!occupied(entry.data)) {
     ++size_;
   }
   entry = packed(key, value);
   return true;
 }
 
-// A writer makes the bucket's sequence odd, writes its fields, and makes the sequence even again,
-// two above where it started, so the sequence never repeats. A reader keeps what it read only if
-// it read the same even sequence before and after the fields. That excludes every mix of two
-// writes. Field stores are releases and field loads acquires, so once a reader loads a field a
-// writer stored, the writer's odd store, made before its fields, happens before the reader's
+// A writer makes the bucket's sequence odd, writes an entry's words, and makes the sequence even
+// again, two above where it started, so the sequence never repeats. A reader keeps what it read
+// only if it read the same even sequence before and after the words. That excludes every mix of
+// two writes. Word stores are releases and word loads acquires, so once a reader loads a word a
+// writer stored, the writer's odd store, made before its words, happens before the reader's
 // second sequence load, which then reads that odd value or a later one. A reader whose first load
-// saw a writer's final even value synchronizes with it and sees all of its fields. A writer takes
-// the bucket with an acquire, so it sees every earlier writer's fields. Every access to the
+// saw a writer's final even value synchronizes with it and sees all of its words. A writer takes
+// the bucket with an acquire, so it sees every earlier writer's words. Every access to the
 // buckets during shared use is atomic, so none is a data race.
 SharedStore TranspositionTable::store_shared(PositionKey key, PositionHash hash,
                                              TranspositionValue value) noexcept {
@@ -193,7 +191,7 @@ SharedStore TranspositionTable::store_shared(PositionKey key, PositionHash hash,
   if (slot == kNoSlot) {
     return SharedStore::kRejected;
   }
-  return occupied(slots[slot]) ? SharedStore::kReplaced : SharedStore::kInserted;
+  return occupied(slots[slot].data) ? SharedStore::kReplaced : SharedStore::kInserted;
 }
 
 std::optional<TranspositionEntry> TranspositionTable::probe_shared(
@@ -209,17 +207,23 @@ std::optional<TranspositionEntry> TranspositionTable::probe_shared(
     return std::nullopt;
   }
 
+  // A torn read can only make the probe miss, or match a key the sequence then shows was being
+  // written.
   const std::size_t ways = active_ways();
   for (std::size_t index = 0; index < ways; ++index) {
-    const PackedEntry entry = load_shared(bucket.slots[index]);
-    if (occupied(entry) && entry.key == key) {
+    PackedEntry& slot = bucket.slots[index];
+    if (!holds_key_shared(slot, key)) {
+      continue;
+    }
+    const PackedData data = load_data_shared(slot);
+    if (occupied(data)) {
       if (sequence.load(std::memory_order_relaxed) != before) {
         return std::nullopt;
       }
       return TranspositionEntry{
-          .key = entry.key,
+          .key = key,
           .hash = hash,
-          .value = value(entry),
+          .value = value(data),
       };
     }
   }
@@ -253,11 +257,11 @@ std::optional<TranspositionEntry> TranspositionTable::probe(PositionKey key,
   const std::size_t ways = active_ways();
   for (std::size_t index = 0; index < ways; ++index) {
     const PackedEntry& entry = bucket.slots[index];
-    if (occupied(entry) && entry.key == key) {
+    if (occupied(entry.data) && entry.key == key) {
       return TranspositionEntry{
           .key = entry.key,
           .hash = hash,
-          .value = value(entry),
+          .value = value(entry.data),
       };
     }
   }
@@ -271,26 +275,26 @@ void TranspositionTable::prefetch(PositionHash hash) const noexcept {
   }
 }
 
-bool TranspositionTable::occupied(const PackedEntry& entry) noexcept {
-  return (entry.flags & kOccupiedMask) != 0;
+bool TranspositionTable::occupied(const PackedData& data) noexcept {
+  return (data.flags & kOccupiedMask) != 0;
 }
 
-TranspositionBound TranspositionTable::bound(const PackedEntry& entry) noexcept {
-  return static_cast<TranspositionBound>(entry.flags & kBoundMask);
+TranspositionBound TranspositionTable::bound(const PackedData& data) noexcept {
+  return static_cast<TranspositionBound>(data.flags & kBoundMask);
 }
 
-TranspositionValue TranspositionTable::value(const PackedEntry& entry) noexcept {
+TranspositionValue TranspositionTable::value(const PackedData& data) noexcept {
   std::optional<Square> best_move;
-  if (entry.best_move_index < kCellCount) {
-    best_move = square_from_index(entry.best_move_index);
+  if (data.best_move_index < kCellCount) {
+    best_move = square_from_index(data.best_move_index);
   }
 
   return TranspositionValue{
-      .score = entry.score,
-      .depth = entry.depth,
-      .bound = bound(entry),
+      .score = data.score,
+      .depth = data.depth,
+      .bound = bound(data),
       .best_move = best_move,
-      .reduced = (entry.flags & kReducedMask) != 0,
+      .reduced = (data.flags & kReducedMask) != 0,
   };
 }
 
@@ -298,14 +302,18 @@ TranspositionTable::PackedEntry TranspositionTable::packed(
     PositionKey key, TranspositionValue value) const noexcept {
   return PackedEntry{
       .key = key,
-      .score = value.score,
-      .depth = static_cast<std::uint8_t>(value.depth),
-      .best_move_index = value.best_move.has_value() && is_valid(*value.best_move)
-                             ? static_cast<std::uint8_t>(square_index(*value.best_move))
-                             : kNoBestMove,
-      .flags = static_cast<std::uint8_t>(kOccupiedMask | static_cast<std::uint8_t>(value.bound) |
-                                         (value.reduced ? kReducedMask : std::uint8_t{0})),
-      .search = search_,
+      .data =
+          PackedData{
+              .score = value.score,
+              .depth = static_cast<std::uint8_t>(value.depth),
+              .best_move_index = value.best_move.has_value() && is_valid(*value.best_move)
+                                     ? static_cast<std::uint8_t>(square_index(*value.best_move))
+                                     : kNoBestMove,
+              .flags =
+                  static_cast<std::uint8_t>(kOccupiedMask | static_cast<std::uint8_t>(value.bound) |
+                                            (value.reduced ? kReducedMask : std::uint8_t{0})),
+              .search = search_,
+          },
   };
 }
 
@@ -320,7 +328,7 @@ TranspositionTable::PackedEntry TranspositionTable::packed(
 // search scores every position with the standard one, and the browser package shifts the score
 // after the search.
 bool TranspositionTable::unreachable(const PackedEntry& entry) const noexcept {
-  return entry.search != search_ && !reach_.reaches(entry.key);
+  return entry.data.search != search_ && !reach_.reaches(entry.key);
 }
 
 // A score from a full search outranks one from a reduced search whatever their bounds, because a
@@ -330,7 +338,7 @@ bool TranspositionTable::unreachable(const PackedEntry& entry) const noexcept {
 // and a key's distance from the root is its stone count less the root's, so the full search's
 // depth at a key is at least that of every reduced score there.
 bool TranspositionTable::keeps(const PackedEntry& entry, const TranspositionValue& value) noexcept {
-  const TranspositionValue current = TranspositionTable::value(entry);
+  const TranspositionValue current = TranspositionTable::value(entry.data);
   if (current.reduced != value.reduced) {
     return value.reduced && current.depth >= value.depth;
   }
@@ -345,7 +353,7 @@ bool TranspositionTable::keeps(const PackedEntry& entry, const TranspositionValu
 // never used stays empty, numbered 0.
 void TranspositionTable::restart_victims_unless_current(const Slots& slots,
                                                         std::uint8_t& next_victim) const noexcept {
-  if (slots[0].search != search_ && slots[1].search != search_) {
+  if (slots[0].data.search != search_ && slots[1].data.search != search_) {
     next_victim = 0;
   }
 }
@@ -356,11 +364,11 @@ std::size_t TranspositionTable::slot_for(const Slots& slots, std::uint8_t& next_
   const std::size_t ways = active_ways();
   for (std::size_t index = 0; index < ways; ++index) {
     const PackedEntry& entry = slots[index];
-    if (!occupied(entry) || entry.key != key) {
+    if (!occupied(entry.data) || entry.key != key) {
       continue;
     }
     // The bucket may then hold no entry of the current search, whose victims start afresh.
-    if (entry.search != search_) {
+    if (entry.data.search != search_) {
       return slot_among_earlier(slots, next_victim, key, value);
     }
     return keeps(entry, value) ? kNoSlot : index;
@@ -371,8 +379,8 @@ std::size_t TranspositionTable::slot_for(const Slots& slots, std::uint8_t& next_
   // current search, so the bucket's next_victim stands, and a bucket whose first slot is empty is
   // empty and has the next_victim of a new one.
   for (std::size_t index = 0; index < ways; ++index) {
-    if (slots[index].search != search_) {
-      if (!occupied(slots[index])) {
+    if (slots[index].data.search != search_) {
+      if (!occupied(slots[index].data)) {
         return index;
       }
       return slot_among_earlier(slots, next_victim, key, value);
@@ -388,7 +396,7 @@ std::size_t TranspositionTable::slot_among_earlier(const Slots& slots, std::uint
   const std::size_t ways = active_ways();
   for (std::size_t index = 0; index < ways; ++index) {
     const PackedEntry& entry = slots[index];
-    if (occupied(entry) && entry.key == key) {
+    if (occupied(entry.data) && entry.key == key) {
       return keeps(entry, value) ? kNoSlot : index;
     }
   }
@@ -396,7 +404,7 @@ std::size_t TranspositionTable::slot_among_earlier(const Slots& slots, std::uint
   // An entry the root cannot reach is taken as an empty slot is, in slot order, so that a search
   // whose root reaches nothing in the table fills it as it would an empty one.
   for (std::size_t index = 0; index < ways; ++index) {
-    if (!occupied(slots[index]) || unreachable(slots[index])) {
+    if (!occupied(slots[index].data) || unreachable(slots[index])) {
       return index;
     }
   }
@@ -404,10 +412,10 @@ std::size_t TranspositionTable::slot_among_earlier(const Slots& slots, std::uint
   // A root that does not continue the previous one has moved to another line, where the entries
   // earlier searches left are of little use and their depths would refuse this search's own.
   if (replaces_earlier_first_) {
-    const bool first_earlier = slots[0].search != search_;
-    const bool second_earlier = ways == kWays && slots[1].search != search_;
+    const bool first_earlier = slots[0].data.search != search_;
+    const bool second_earlier = ways == kWays && slots[1].data.search != search_;
     if (first_earlier && second_earlier) {
-      return slots[0].depth <= slots[1].depth ? 0 : 1;
+      return slots[0].data.depth <= slots[1].data.depth ? 0 : 1;
     }
     if (first_earlier || second_earlier) {
       return first_earlier ? 0 : 1;
@@ -420,12 +428,12 @@ std::size_t TranspositionTable::slot_by_depth(const Slots& slots, std::size_t wa
                                               std::uint8_t& next_victim,
                                               const TranspositionValue& value) noexcept {
   const auto eligible = [&value](const PackedEntry& entry) noexcept {
-    const int entry_depth = static_cast<int>(entry.depth);
+    const int entry_depth = static_cast<int>(entry.data.depth);
     if (entry_depth > value.depth) {
       return false;
     }
     return entry_depth != value.depth ||
-           TranspositionTable::bound(entry) != TranspositionBound::kExact ||
+           TranspositionTable::bound(entry.data) != TranspositionBound::kExact ||
            value.bound == TranspositionBound::kExact;
   };
 
@@ -438,8 +446,8 @@ std::size_t TranspositionTable::slot_by_depth(const Slots& slots, std::size_t wa
     return first_eligible ? 0 : 1;
   }
 
-  const PackedEntry& first = slots[0];
-  const PackedEntry& second = slots[1];
+  const PackedData& first = slots[0].data;
+  const PackedData& second = slots[1].data;
   if (first.depth != second.depth) {
     return first.depth < second.depth ? 0 : 1;
   }
@@ -452,6 +460,18 @@ std::size_t TranspositionTable::slot_by_depth(const Slots& slots, std::size_t wa
   return victim;
 }
 
+// The high word is loaded only when the low one matches, so that a slot of another key usually
+// costs one load.
+bool TranspositionTable::holds_key_shared(PackedEntry& entry, PositionKey key) noexcept {
+  return std::atomic_ref<Bitboard>{entry.key.low}.load(std::memory_order_acquire) == key.low &&
+         std::atomic_ref<Bitboard>{entry.key.high}.load(std::memory_order_acquire) == key.high;
+}
+
+TranspositionTable::PackedData TranspositionTable::load_data_shared(PackedEntry& entry) noexcept {
+  static_assert(std::atomic_ref<PackedData>::is_always_lock_free);
+  return std::atomic_ref<PackedData>{entry.data}.load(std::memory_order_acquire);
+}
+
 TranspositionTable::PackedEntry TranspositionTable::load_shared(PackedEntry& entry) noexcept {
   return PackedEntry{
       .key =
@@ -459,12 +479,7 @@ TranspositionTable::PackedEntry TranspositionTable::load_shared(PackedEntry& ent
               .low = std::atomic_ref<Bitboard>{entry.key.low}.load(std::memory_order_acquire),
               .high = std::atomic_ref<Bitboard>{entry.key.high}.load(std::memory_order_acquire),
           },
-      .score = std::atomic_ref<Score>{entry.score}.load(std::memory_order_acquire),
-      .depth = std::atomic_ref<std::uint8_t>{entry.depth}.load(std::memory_order_acquire),
-      .best_move_index =
-          std::atomic_ref<std::uint8_t>{entry.best_move_index}.load(std::memory_order_acquire),
-      .flags = std::atomic_ref<std::uint8_t>{entry.flags}.load(std::memory_order_acquire),
-      .search = std::atomic_ref<std::uint8_t>{entry.search}.load(std::memory_order_acquire),
+      .data = load_data_shared(entry),
   };
 }
 
@@ -472,12 +487,7 @@ void TranspositionTable::write_shared(PackedEntry& entry,
                                       const PackedEntry& packed_entry) noexcept {
   std::atomic_ref<Bitboard>{entry.key.low}.store(packed_entry.key.low, std::memory_order_release);
   std::atomic_ref<Bitboard>{entry.key.high}.store(packed_entry.key.high, std::memory_order_release);
-  std::atomic_ref<Score>{entry.score}.store(packed_entry.score, std::memory_order_release);
-  std::atomic_ref<std::uint8_t>{entry.depth}.store(packed_entry.depth, std::memory_order_release);
-  std::atomic_ref<std::uint8_t>{entry.best_move_index}.store(packed_entry.best_move_index,
-                                                             std::memory_order_release);
-  std::atomic_ref<std::uint8_t>{entry.flags}.store(packed_entry.flags, std::memory_order_release);
-  std::atomic_ref<std::uint8_t>{entry.search}.store(packed_entry.search, std::memory_order_release);
+  std::atomic_ref<PackedData>{entry.data}.store(packed_entry.data, std::memory_order_release);
 }
 
 TranspositionTable::Bucket& TranspositionTable::shared_bucket(PositionHash hash) const noexcept {
