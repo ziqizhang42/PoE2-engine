@@ -35,6 +35,13 @@ Solver<N>::Solver(std::size_t table_bytes) {
 }
 
 template <int N>
+void Solver<N>::clear() noexcept {
+  std::ranges::fill(entries_, Entry{});
+  nodes_ = 0;
+  generation_ = 0;
+}
+
+template <int N>
 std::size_t Solver<N>::table_bytes() const noexcept {
   return entries_.size() * sizeof(Entry);
 }

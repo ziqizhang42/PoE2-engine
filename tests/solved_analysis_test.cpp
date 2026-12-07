@@ -133,6 +133,22 @@ TEST_CASE("analyses on one analyzer do not slow each other down", "[solved]") {
   REQUIRE(reused_nodes * 4 <= fresh_nodes * 5);
 }
 
+TEST_CASE("an analyzer after new_game counts the positions a new one counts", "[solved]") {
+  std::mt19937_64 random(9);  // NOLINT(bugprone-random-generator-seed)
+  Analyzer<4> reused(nullptr, kSearchBytes);
+  const Position position = random_position<4>(5, random);
+  for (int sample = 0; sample < 4; ++sample) {
+    static_cast<void>(reused.analyze(random_position<4>(5, random)));
+  }
+  static_cast<void>(reused.analyze(position));
+
+  Analyzer<4> fresh(nullptr, kSearchBytes);
+  const Analysis expected = fresh.analyze(position);
+  REQUIRE(reused.analyze(position).nodes < expected.nodes);
+  reused.new_game();
+  REQUIRE(reused.analyze(position) == expected);
+}
+
 TEST_CASE("an analysis with a table is exact on both sides of the table's edge", "[solved]") {
   Solver<4> solver(std::size_t{1} << 26);
   const auto table = std::make_shared<const Table<4>>(searched_4x4_table());

@@ -277,6 +277,15 @@ AnalysisResponse Analyzer::analyze(const AnalysisRequest& request,
   return unsupported_board_size_error(request.board_size);
 }
 
+void Analyzer::new_game() noexcept {
+  if (search_.has_value()) {
+    search_->new_game();
+  }
+  if (solved_.has_value()) {
+    solved_->new_game();
+  }
+}
+
 std::optional<AnalysisError> Analyzer::board_size_error(int board_size) const {
   const bool answers = board_size == kBoardSize
                            ? search_.has_value()

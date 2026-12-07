@@ -118,6 +118,36 @@ TEST_CASE("WASM adapter normalizes search results to Player 1 and reuses its has
   REQUIRE(second.lines == first.lines);
 }
 
+TEST_CASE("WASM adapter after new_game returns what a new analyzer returns",
+          "[wasm][adapter][parity]") {
+  const auto request_for = [](std::vector<std::string> moves) {
+    return poe2::wasm::AnalysisRequest{
+        .moves = std::move(moves), .search_time_ms = 600000, .max_depth = 6, .multi_pv = 2};
+  };
+  const poe2::wasm::AnalysisRequest request = request_for({"d4", "c3", "e5"});
+  poe2::wasm::Analyzer reused;
+  for (const std::vector<std::string>& moves :
+       {std::vector<std::string>{"a1", "g7", "b2"}, std::vector<std::string>{"d4", "c3"},
+        request.moves}) {
+    static_cast<void>(require_success(reused.analyze(request_for(moves))));
+  }
+
+  poe2::wasm::Analyzer fresh;
+  std::vector<poe2::wasm::AnalysisSuccess> expected_reports;
+  const poe2::wasm::AnalysisSuccess expected =
+      require_success(fresh.analyze(request, [&](const poe2::wasm::AnalysisSuccess& report) {
+        expected_reports.push_back(report);
+      }));
+  REQUIRE(require_success(reused.analyze(request)).nodes < expected.nodes);
+
+  reused.new_game();
+  std::vector<poe2::wasm::AnalysisSuccess> reports;
+  const poe2::wasm::AnalysisSuccess result = require_success(reused.analyze(
+      request, [&](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
+  REQUIRE(result == expected);
+  REQUIRE(reports == expected_reports);
+}
+
 TEST_CASE("WASM adapter preserves Player 1 search scores when Player 1 is to move",
           "[wasm][adapter][parity]") {
   poe2::wasm::Analyzer analyzer;

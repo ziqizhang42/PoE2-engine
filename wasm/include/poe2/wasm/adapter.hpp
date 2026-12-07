@@ -121,6 +121,9 @@ class Analyzer final {
 
   [[nodiscard]] AnalysisResponse analyze(const AnalysisRequest& request,
                                          const AnalysisProgressSink& progress = {});
+  // Forgets what earlier analyses searched: the next request returns what it returns on a new
+  // analyzer with the same options.
+  void new_game() noexcept;
   // The board sizes this analyzer answers for, in increasing order.
   [[nodiscard]] std::vector<int> board_sizes() const;
   // Why a request for this board size is refused, when it is.

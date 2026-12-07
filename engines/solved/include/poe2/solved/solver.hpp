@@ -27,6 +27,9 @@ class Solver final {
   // positions of old searches fill the memory and every search gets slower than the last.
   void start_unrelated_search() noexcept { ++generation_; }
 
+  // Forgets every searched position and the count of positions, as a new solver has them.
+  void clear() noexcept;
+
   // The margin when it lies strictly between alpha and beta. Otherwise a bound on it: the
   // margin is at most a result of alpha or less, and at least a result of beta or more.
   [[nodiscard]] int search(const Position& position, int alpha, int beta);

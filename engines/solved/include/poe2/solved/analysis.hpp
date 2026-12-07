@@ -50,6 +50,10 @@ class Analyzer final {
   // line's best line on to the end of the game; nothing else differs.
   [[nodiscard]] Analysis analyze(const Position& position, const AnalysisSink& known = {});
 
+  // Forgets what earlier analyses searched, so the next one counts the positions a new analyzer
+  // counts.
+  void new_game() noexcept { solver_.clear(); }
+
   [[nodiscard]] const Table<N>* table() const noexcept { return table_.get(); }
 
  private:
