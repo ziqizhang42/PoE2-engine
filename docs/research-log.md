@@ -4,6 +4,44 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-07: what does it cost to reuse an engine for unrelated positions?
+
+Several times the positions once the table is full, because the table keeps the entries of
+earlier searches and a new search has no way to replace them first. A larger table or a new
+game removes the cost; nothing was changed.
+
+Ten unrelated positions of 31 stones (the late positions of the entry of 2026-12-06 below),
+searched one after another to their exact result on one engine and one thread, against a fresh
+engine for each:
+
+| Engine | Positions searched, times a fresh engine's | Geometric mean |
+|---|---|---:|
+| Native, one line, 64 MiB table | 1.0 1.1 1.2 1.3 1.8 2.0 2.3 3.1 4.0 4.6 | 1.95 |
+| Native, one line, 2,048 MiB table | 1.0 1.1 1.1 0.9 1.1 1.1 1.0 1.2 1.0 1.2 | 1.06 |
+| Native, one line, `newgame` before each | 1.0 for all but the last, 0.9 | 0.98 |
+| Browser package 0.9.0 in Node 24, two lines, 16 MiB table | 1.0 1.8 2.8 4.5 6.0 3.8 7.5 13.1 19.3 9.2 | 4.94 |
+
+- The exact values are the same on a reused and on a fresh engine in every case. A fresh
+  native engine needs 1.8 to 4.0 million positions for these, and a fresh browser engine with
+  two lines 4.2 to 22.6 million, many times what its 16 MiB table holds.
+- It is the table and not the history scores, which `newgame` also clears: the large table
+  alone removes the cost.
+- 0.8.0 does the same: its package needed 192 million positions for the last position after
+  the other nine, where a fresh engine needs 12 million.
+- The browser package never starts a new game, so a site has two ways around it today: a
+  larger table (`hashMb`, from 0.9.0) or a new engine for an unrelated position. A game analyzed
+  move by move is another case, since its positions share most of their tree; it was not
+  measured here.
+- Not built: an age on each entry, which a new search raises, so that a search replaces the
+  entries of older searches first, as chess engines do; or the browser adapter clearing the
+  table when a request does not continue the position before it. Either changes what a reused
+  engine returns at a fixed node count.
+- How it was found: a browser check gives one thread 120 s for each of these positions on one
+  reused engine. The Firefox of the test image, which runs WebAssembly at a sixth of the other
+  browsers' speed, needed 90 s for the last one in one run and more than the 120 s in another
+  (a timed search before them makes the positions it needs vary from run to run), so the check
+  passed twice and then failed with an estimate where it expected the exact result.
+
 ## 2026-12-07: can the browser package search on threads?
 
 Yes, in a second engine file, and about as well as natively: in Chromium 151, Firefox 153, and
