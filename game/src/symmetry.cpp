@@ -79,6 +79,32 @@ CanonicalPositionKey canonicalize_position_key(PositionKey key) noexcept {
   };
 }
 
+RootReach::RootReach(PositionKey root, bool any_orientation) noexcept
+    : image_count_(any_orientation ? kAllSymmetries.size() : 1) {
+  const Bitboard player_one = position_key_bits(root, Player::kOne);
+  const Bitboard player_two = position_key_bits(root, Player::kTwo);
+  stone_count_ = std::popcount(player_one) + std::popcount(player_two);
+  for (std::size_t index = 0; index < image_count_; ++index) {
+    images_[index] = {transform_bitboard(kAllSymmetries[index], player_one),
+                      transform_bitboard(kAllSymmetries[index], player_two)};
+  }
+}
+
+bool RootReach::reaches(PositionKey key) const noexcept {
+  const Bitboard player_one = position_key_bits(key, Player::kOne);
+  const Bitboard player_two = position_key_bits(key, Player::kTwo);
+  if (std::popcount(player_one) + std::popcount(player_two) < stone_count_) {
+    return false;
+  }
+  for (std::size_t index = 0; index < image_count_; ++index) {
+    const auto& [image_one, image_two] = images_[index];
+    if ((image_one & ~player_one) == 0 && (image_two & ~player_two) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 PositionSymmetryTracker::PositionSymmetryTracker(PositionKey key) noexcept
     : side_to_move_(position_key_side_to_move(key)) {
   for (const Symmetry symmetry : kAllSymmetries) {

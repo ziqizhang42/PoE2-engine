@@ -1756,16 +1756,30 @@ const Net& Search::net() const noexcept { return *net_; }
 
 int Search::threads() const noexcept { return threads_; }
 
-void Search::prepare_history(const Position& position) noexcept {
-  const PositionKey root = position.key();
-  if (history_root_.has_value() && *history_root_ != root) {
+// A root continues the previous one when it holds the previous root's stones, as every later
+// position of a game does. The history scores then carry over, halved if the root changed, and the
+// table keeps earlier searches' entries by their depths, since many of them serve this search. A
+// root that does not continue the previous one starts from cleared history scores, and the table
+// replaces the earlier entries it reaches first. Either way the table takes the entries the root
+// cannot reach as empty slots, so a search whose root reaches nothing that earlier searches left
+// searches as on a new engine.
+void Search::begin_search(const Position& root) noexcept {
+  const PositionKey root_key = root.key();
+  const bool continues_previous_root =
+      !previous_root_.has_value() || RootReach{*previous_root_, use_symmetry_}.reaches(root_key);
+  if (!continues_previous_root) {
+    for (auto& player_scores : history_scores_) {
+      player_scores.fill(0);
+    }
+  } else if (previous_root_.has_value() && *previous_root_ != root_key) {
     for (auto& player_scores : history_scores_) {
       for (HistoryScore& score : player_scores) {
         score /= 2;
       }
     }
   }
-  history_root_ = root;
+  table_.begin_search(RootReach{root_key, use_symmetry_}, !continues_previous_root);
+  previous_root_ = root_key;
 }
 
 void Search::new_game() noexcept {
@@ -1773,7 +1787,7 @@ void Search::new_game() noexcept {
   for (auto& player_scores : history_scores_) {
     player_scores.fill(0);
   }
-  history_root_.reset();
+  previous_root_.reset();
 }
 
 const TranspositionTable& Search::transposition_table() const noexcept { return table_; }
@@ -1813,7 +1827,7 @@ engine::EngineResult Search::run(const Position& position, const engine::EngineL
     maximum_depth = std::clamp(*limits.depth, 0, maximum_depth);
   }
   if (maximum_depth > 0) {
-    prepare_history(position);
+    begin_search(position);
   }
 
   const SearchResources resources{table_, history_scores_, leaf_evaluator(), use_symmetry_,
@@ -1848,7 +1862,7 @@ AnalysisResult Search::analyze(const Position& position, const engine::EngineLim
     maximum_depth = std::clamp(*limits.depth, 0, maximum_depth);
   }
   if (maximum_depth > 0) {
-    prepare_history(position);
+    begin_search(position);
   }
 
   const SearchResources resources{table_, history_scores_, leaf_evaluator(), use_symmetry_,

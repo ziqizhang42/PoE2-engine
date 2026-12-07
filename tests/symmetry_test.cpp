@@ -360,3 +360,41 @@ TEST_CASE("equivalent orientations share incremental canonical views and remap m
              poe2::square_bit(canonical_move)) != 0);
   }
 }
+
+TEST_CASE("a root reaches the keys that hold its stones in one of the orientations",
+          "[symmetry][reach]") {
+  const std::vector<poe2::Square> history{{0, 1}, {6, 5}, {2, 4}, {4, 2}, {1, 6}};
+  const poe2::Position root = position_from_history(history, poe2::Symmetry::kIdentity);
+  const poe2::RootReach any_orientation{root.key(), true};
+  const poe2::RootReach as_played{root.key(), false};
+
+  poe2::Position later = root;
+  REQUIRE(later.play({3, 3}));
+  REQUIRE(later.play({0, 0}));
+  for (const poe2::Symmetry symmetry : poe2::kAllSymmetries) {
+    const poe2::PositionKey turned = poe2::transform_position_key(symmetry, later.key());
+    REQUIRE(any_orientation.reaches(turned));
+    REQUIRE(as_played.reaches(turned) == (symmetry == poe2::Symmetry::kIdentity));
+  }
+  REQUIRE(any_orientation.reaches(poe2::canonicalize_position_key(later.key()).key));
+  REQUIRE(any_orientation.reaches(root.key()));
+  REQUIRE(as_played.reaches(root.key()));
+
+  const poe2::Position earlier =
+      position_from_history({{0, 1}, {6, 5}, {2, 4}, {4, 2}}, poe2::Symmetry::kIdentity);
+  REQUIRE_FALSE(any_orientation.reaches(earlier.key()));
+
+  const poe2::Position elsewhere =
+      position_from_history({{0, 1}, {6, 5}, {2, 4}, {4, 2}, {1, 5}}, poe2::Symmetry::kIdentity);
+  for (const poe2::Symmetry symmetry : poe2::kAllSymmetries) {
+    REQUIRE_FALSE(any_orientation.reaches(poe2::transform_position_key(symmetry, elsewhere.key())));
+  }
+
+  const poe2::PositionKey other_colours = poe2::make_position_key(
+      poe2::position_key_bits(later.key(), poe2::Player::kTwo),
+      poe2::position_key_bits(later.key(), poe2::Player::kOne), poe2::Player::kOne);
+  REQUIRE_FALSE(any_orientation.reaches(other_colours));
+
+  REQUIRE(poe2::RootReach{}.reaches(earlier.key()));
+  REQUIRE(poe2::RootReach{}.reaches(poe2::PositionKey{}));
+}

@@ -95,7 +95,7 @@ class Search final {
   [[nodiscard]] int threads() const noexcept;
 
  private:
-  void prepare_history(const Position& position) noexcept;
+  void begin_search(const Position& root) noexcept;
   [[nodiscard]] LeafEvaluator leaf_evaluator() const noexcept;
 
   bool use_symmetry_ = true;
@@ -104,7 +104,8 @@ class Search final {
   std::shared_ptr<const Net> net_;
   TranspositionTable table_;
   std::array<std::array<std::int16_t, kCellCount>, 2> history_scores_{};
-  std::optional<PositionKey> history_root_;
+  // The root of the last search since the engine was made or new_game() was called.
+  std::optional<PositionKey> previous_root_;
 };
 
 }  // namespace poe2::minimax

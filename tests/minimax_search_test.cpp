@@ -1838,6 +1838,93 @@ TEST_CASE("the table counts the entries threads that search together put in it",
   REQUIRE(search.transposition_table().empty());
 }
 
+namespace {
+
+// A table of 512 buckets, which the searches below fill.
+constexpr std::size_t kSmallTableBytes = std::size_t{32} * 1024;
+
+// Searches 256 times from roots with Player Two's stone on d4, which every symmetry keeps in
+// place, so that no position they reach is reached by a root with Player One's stone there. The
+// first search fills the table and leaves history scores. The others, all of one position with one
+// empty square, leave nearly all of its entries in place and halve its history scores only once,
+// for the search after them, which is the first to come round to the first one's search number.
+void search_roots_with_player_two_on_d4(poe2::minimax::Search& search) {
+  static_cast<void>(search.run(position_after("a1 d4 b2"), node_limits(20'000), {}));
+  REQUIRE(search.transposition_table().size() == search.transposition_table().capacity());
+  // With the empty square before d4, d4 is the 24th stone placed, which is Player Two's.
+  const poe2::Position one_empty_square = position_with_empty_squares(poe2::Bitboard{1} << 5);
+  for (int index = 0; index < 255; ++index) {
+    static_cast<void>(search.run(one_empty_square, poe2::engine::EngineLimits{.depth = 1}, {}));
+  }
+}
+
+struct ReuseCase {
+  std::string_view name;
+  poe2::Position position;
+  poe2::engine::EngineLimits limits;
+  bool exact = false;
+};
+
+// Positions with Player One's stone on d4: one after eight moves, and one with 11 empty squares,
+// which a timed search finishes, reductions and all.
+[[nodiscard]] std::vector<ReuseCase> positions_with_player_one_on_d4() {
+  const poe2::Position middle = position_after("d4 c3 e5 b2 f6 a1 g2 b6");
+  poe2::Bitboard empty_squares = 0;
+  for (const int index : {26, 29, 31, 33, 36, 38, 40, 41, 43, 45, 47}) {
+    empty_squares |= poe2::Bitboard{1} << index;
+  }
+  const poe2::Position late = position_with_empty_squares(empty_squares);
+  return {
+      {.name = "depth", .position = middle, .limits = poe2::engine::EngineLimits{.depth = 4}},
+      {.name = "nodes", .position = middle, .limits = node_limits(30'000)},
+      {.name = "exact",
+       .position = late,
+       .limits = timed_limits(std::chrono::seconds{120}),
+       .exact = true},
+  };
+}
+
+}  // namespace
+
+TEST_CASE("a search whose root reaches nothing earlier searches left searches as a new engine",
+          "[minimax][tt][reuse]") {
+  const poe2::minimax::SearchOptions options{.hash_bytes = kSmallTableBytes,
+                                             .evaluator = poe2::minimax::Evaluator::kStatic};
+  for (const ReuseCase& reuse_case : positions_with_player_one_on_d4()) {
+    for (const int lines : {1, 2}) {
+      INFO(reuse_case.name << ", lines " << lines);
+      poe2::minimax::Search fresh{options};
+      const poe2::minimax::AnalysisResult expected =
+          fresh.analyze(reuse_case.position, reuse_case.limits, lines);
+      REQUIRE(expected.lines.size() == static_cast<std::size_t>(lines));
+      REQUIRE(expected.exact == reuse_case.exact);
+
+      poe2::minimax::Search reused{options};
+      search_roots_with_player_two_on_d4(reused);
+      REQUIRE(reused.analyze(reuse_case.position, reuse_case.limits, lines) == expected);
+    }
+  }
+}
+
+TEST_CASE("a search after newgame searches as a new engine", "[minimax][tt][reuse]") {
+  const poe2::minimax::SearchOptions options{.hash_bytes = kSmallTableBytes,
+                                             .evaluator = poe2::minimax::Evaluator::kStatic};
+  for (const ReuseCase& reuse_case : positions_with_player_one_on_d4()) {
+    for (const int lines : {1, 2}) {
+      INFO(reuse_case.name << ", lines " << lines);
+      poe2::minimax::Search fresh{options};
+      const poe2::minimax::AnalysisResult expected =
+          fresh.analyze(reuse_case.position, reuse_case.limits, lines);
+
+      poe2::minimax::Search search{options};
+      search_roots_with_player_two_on_d4(search);
+      static_cast<void>(search.analyze(reuse_case.position, node_limits(5'000), 3));
+      search.new_game();
+      REQUIRE(search.analyze(reuse_case.position, reuse_case.limits, lines) == expected);
+    }
+  }
+}
+
 TEST_CASE("symmetric placements share ranks while equal unrelated groups remain separate",
           "[minimax][analysis][multipv][symmetry]") {
   const poe2::Position position;

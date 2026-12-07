@@ -135,6 +135,23 @@ class PositionSymmetryTracker final {
 [[nodiscard]] PositionKey transform_position_key(Symmetry symmetry, PositionKey key) noexcept;
 [[nodiscard]] CanonicalPositionKey canonicalize_position_key(PositionKey key) noexcept;
 
+// The keys of the positions that can follow a root. No stone ever leaves the board, so such a
+// position holds every stone of the root in the same colour, and so does its key, in one of the
+// board's orientations when keys are canonical (`any_orientation`).
+class RootReach final {
+ public:
+  // The reach of the empty board, which is every key.
+  RootReach() noexcept = default;
+  RootReach(PositionKey root, bool any_orientation) noexcept;
+
+  [[nodiscard]] bool reaches(PositionKey key) const noexcept;
+
+ private:
+  std::array<std::array<Bitboard, 2>, kAllSymmetries.size()> images_{};
+  std::size_t image_count_ = 1;
+  int stone_count_ = 0;
+};
+
 }  // namespace poe2
 
 #endif  // POE2_SYMMETRY_HPP

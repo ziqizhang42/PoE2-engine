@@ -469,3 +469,248 @@ TEST_CASE("threads sharing one bucket never read a mix of two entries", "[tt][sh
   REQUIRE(hits.load() > 0);
   REQUIRE(mixed_reads.load() == 0);
 }
+
+namespace {
+
+// d4, which every symmetry keeps in place.
+constexpr int kCentre = 24;
+
+// A key whose position has `owner`'s stone in the centre and random stones elsewhere. A root with
+// only one player's stone in the centre reaches the keys of that player and none of the other's.
+[[nodiscard]] poe2::PositionKey key_with_centre(poe2::Player owner, std::mt19937_64& random) {
+  poe2::Bitboard player_one = 0;
+  poe2::Bitboard player_two = 0;
+  for (int index = 0; index < poe2::kCellCount; ++index) {
+    const poe2::Bitboard bit = poe2::Bitboard{1} << index;
+    const std::uint64_t colour = random() % 3;
+    if (index == kCentre) {
+      (owner == poe2::Player::kOne ? player_one : player_two) |= bit;
+    } else if (colour == 1) {
+      player_one |= bit;
+    } else if (colour == 2) {
+      player_two |= bit;
+    }
+  }
+  return poe2::make_position_key(player_one, player_two, poe2::Player::kOne);
+}
+
+[[nodiscard]] poe2::RootReach centre_root(poe2::Player owner) {
+  const poe2::Bitboard centre = poe2::Bitboard{1} << kCentre;
+  return poe2::RootReach{owner == poe2::Player::kOne
+                             ? poe2::make_position_key(centre, 0, poe2::Player::kTwo)
+                             : poe2::make_position_key(0, centre, poe2::Player::kOne),
+                         true};
+}
+
+[[nodiscard]] bool store_to(poe2::TranspositionTable& table, bool shared, poe2::PositionKey key,
+                            poe2::PositionHash hash, poe2::TranspositionValue value) {
+  if (shared) {
+    return table.store_shared(key, hash, value) != poe2::SharedStore::kRejected;
+  }
+  return table.store(key, hash, value);
+}
+
+// What a run of searches stored and what the table then held, step by step.
+[[nodiscard]] std::vector<std::int64_t> trace_searches(poe2::TranspositionTable& table,
+                                                       std::uint64_t seed, int searches) {
+  std::mt19937_64 random{seed};
+  std::vector<poe2::PositionKey> keys;
+  keys.reserve(10);
+  for (int index = 0; index < 10; ++index) {
+    keys.push_back(key_with_centre(poe2::Player::kOne, random));
+  }
+  std::vector<std::int64_t> trace;
+  for (int search = 0; search < searches; ++search) {
+    table.begin_search(random() % 2 == 0 ? poe2::RootReach{} : centre_root(poe2::Player::kOne),
+                       random() % 2 == 0);
+    for (int step = 0; step < 6; ++step) {
+      const poe2::PositionHash hash = random() % 8;
+      trace.push_back(table.store(keys[random() % keys.size()], hash, random_value(random)));
+      for (const poe2::PositionKey key : keys) {
+        const std::optional<poe2::TranspositionEntry> entry = table.probe(key, hash);
+        if (!entry.has_value()) {
+          trace.push_back(-1);
+          continue;
+        }
+        const poe2::TranspositionValue& value = entry->value;
+        trace.push_back((((static_cast<std::int64_t>(value.score) * 256) + value.depth) * 8) +
+                        (static_cast<std::int64_t>(value.bound) * 2) + (value.reduced ? 1 : 0));
+      }
+    }
+  }
+  return trace;
+}
+
+}  // namespace
+
+TEST_CASE("a search whose root reaches nothing in the table fills it as it would an empty one",
+          "[tt][searches]") {
+  for (const bool shared : {false, true}) {
+    INFO("shared " << shared);
+    std::mt19937_64 random{20261207};  // NOLINT(bugprone-random-generator-seed)
+    poe2::TranspositionTable reused(16);
+    // More searches than there are search numbers.
+    for (int search = 0; search < 300; ++search) {
+      reused.begin_search(centre_root(poe2::Player::kTwo), search % 2 == 0);
+      for (int store = 0; store < 8; ++store) {
+        static_cast<void>(reused.store(key_with_centre(poe2::Player::kTwo, random), random() % 8,
+                                       random_value(random)));
+      }
+    }
+    REQUIRE(reused.size() == reused.capacity());
+
+    poe2::TranspositionTable fresh(16);
+    std::vector<poe2::PositionKey> keys;
+    keys.reserve(12);
+    for (int index = 0; index < 12; ++index) {
+      keys.push_back(key_with_centre(poe2::Player::kOne, random));
+    }
+    // Every later root holds Player One's stone in the centre, so none reaches the earlier
+    // entries, and the two tables keep agreeing through another round of search numbers.
+    for (int search = 0; search < 300; ++search) {
+      const bool replace_earlier_first = random() % 2 == 0;
+      reused.begin_search(centre_root(poe2::Player::kOne), replace_earlier_first);
+      fresh.begin_search(centre_root(poe2::Player::kOne), replace_earlier_first);
+      for (int step = 0; step < 10; ++step) {
+        const poe2::PositionKey key = keys[random() % keys.size()];
+        const poe2::PositionHash hash = random() % 8;
+        const poe2::TranspositionValue value = random_value(random);
+        REQUIRE(store_to(reused, shared, key, hash, value) ==
+                store_to(fresh, shared, key, hash, value));
+        for (const poe2::PositionKey probed : keys) {
+          for (poe2::PositionHash probed_hash = 0; probed_hash < 8; ++probed_hash) {
+            require_same_entry(reused.probe(probed, probed_hash), fresh.probe(probed, probed_hash));
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("a full score replaces a reduced one whatever their depths", "[tt][reductions]") {
+  for (const bool shared : {false, true}) {
+    INFO("shared " << shared);
+    poe2::TranspositionTable table(1);
+    const poe2::PositionKey key = key_for(0, poe2::kCellCount - 1);
+    const poe2::PositionHash hash = 3;
+
+    REQUIRE(store_to(table, shared, key, hash, {.score = 10, .depth = 9, .reduced = true}));
+    REQUIRE(store_to(table, shared, key, hash,
+                     {.score = 20, .depth = 3, .bound = poe2::TranspositionBound::kLower}));
+    REQUIRE(require_entry(table, key).value.score == 20);
+    REQUIRE_FALSE(require_entry(table, key).value.reduced);
+
+    REQUIRE_FALSE(store_to(table, shared, key, hash, {.score = 30, .depth = 3, .reduced = true}));
+    REQUIRE_FALSE(store_to(table, shared, key, hash, {.score = 30, .depth = 2, .reduced = true}));
+    REQUIRE(require_entry(table, key).value.score == 20);
+    REQUIRE(store_to(table, shared, key, hash, {.score = 40, .depth = 4, .reduced = true}));
+    REQUIRE(require_entry(table, key).value.score == 40);
+
+    table.begin_search(poe2::RootReach{}, false);
+    REQUIRE(store_to(table, shared, key, hash, {.score = 50, .depth = 1}));
+    REQUIRE(require_entry(table, key).value.score == 50);
+    REQUIRE(require_entry(table, key).value.depth == 1);
+  }
+}
+
+TEST_CASE("a search that does not continue the last root replaces earlier entries first",
+          "[tt][searches]") {
+  const poe2::PositionHash hash = 5;
+  const poe2::PositionKey first = key_for(0, 48);
+  const poe2::PositionKey second = key_for(1, 47);
+  const poe2::PositionKey third = key_for(2, 46);
+  const poe2::PositionKey fourth = key_for(3, 45);
+  const poe2::PositionKey fifth = key_for(4, 44);
+  const poe2::TranspositionValue shallow{
+      .score = 1, .depth = 1, .bound = poe2::TranspositionBound::kLower};
+
+  for (const bool shared : {false, true}) {
+    INFO("shared " << shared);
+    poe2::TranspositionTable table(2);
+    table.begin_search(poe2::RootReach{}, false);
+    REQUIRE(store_to(table, shared, first, hash, {.score = 9, .depth = 9}));
+    REQUIRE(store_to(table, shared, second, hash, {.score = 8, .depth = 8}));
+
+    table.begin_search(poe2::RootReach{}, false);
+    REQUIRE_FALSE(store_to(table, shared, third, hash, shallow));
+
+    table.begin_search(poe2::RootReach{}, true);
+    REQUIRE(store_to(table, shared, third, hash, shallow));
+    REQUIRE(table.probe(first, hash).has_value());
+    REQUIRE_FALSE(table.probe(second, hash).has_value());
+    REQUIRE(store_to(table, shared, fourth, hash, shallow));
+    REQUIRE_FALSE(table.probe(first, hash).has_value());
+    // Now both entries are this search's, and the depth rule picks the first slot.
+    REQUIRE(store_to(table, shared, fifth, hash, shallow));
+    REQUIRE_FALSE(table.probe(fourth, hash).has_value());
+    REQUIRE(table.probe(third, hash).has_value());
+  }
+}
+
+TEST_CASE("a bucket chooses its victims afresh in each search", "[tt][searches]") {
+  const poe2::PositionHash hash = 6;
+  const poe2::TranspositionValue value{
+      .score = 3, .depth = 3, .bound = poe2::TranspositionBound::kLower};
+  for (const bool shared : {false, true}) {
+    INFO("shared " << shared);
+    poe2::TranspositionTable table(2);
+    table.begin_search(poe2::RootReach{}, false);
+    REQUIRE(store_to(table, shared, key_for(0, 48), hash, value));
+    REQUIRE(store_to(table, shared, key_for(1, 47), hash, value));
+    REQUIRE(store_to(table, shared, key_for(2, 46), hash, value));
+    REQUIRE_FALSE(table.probe(key_for(0, 48), hash).has_value());
+
+    // The bucket's next tie would replace the second slot, but a new search starts from the first.
+    table.begin_search(poe2::RootReach{}, false);
+    REQUIRE(store_to(table, shared, key_for(3, 45), hash, value));
+    REQUIRE_FALSE(table.probe(key_for(2, 46), hash).has_value());
+    REQUIRE(table.probe(key_for(1, 47), hash).has_value());
+  }
+}
+
+TEST_CASE("entries stay earlier when search numbers come round again", "[tt][searches]") {
+  const poe2::PositionHash hash = 2;
+  std::mt19937_64 random{7};  // NOLINT(bugprone-random-generator-seed)
+  const poe2::PositionKey unreachable_first = key_with_centre(poe2::Player::kTwo, random);
+  const poe2::PositionKey unreachable_second = key_with_centre(poe2::Player::kTwo, random);
+  const poe2::PositionKey later = key_with_centre(poe2::Player::kOne, random);
+  for (const int searches : {2, 255, 256, 257, 300, 510, 511, 512, 513}) {
+    INFO("searches " << searches);
+    for (const bool reachable : {false, true}) {
+      INFO("reachable " << reachable);
+      poe2::TranspositionTable table(2);
+      table.begin_search(centre_root(poe2::Player::kTwo), false);
+      REQUIRE(table.store(unreachable_first, hash, {.score = 9, .depth = 9}));
+      REQUIRE(table.store(unreachable_second, hash, {.score = 9, .depth = 9}));
+      for (int search = 1; search < searches; ++search) {
+        table.begin_search(reachable ? poe2::RootReach{} : centre_root(poe2::Player::kOne), true);
+      }
+      REQUIRE(table.store(later, hash, {.score = 1, .depth = 1}));
+      REQUIRE(table.probe(later, hash).has_value());
+    }
+  }
+}
+
+TEST_CASE("clear and resizing return a table to the state of a new one", "[tt][searches]") {
+  constexpr std::uint64_t kSeed = 99;
+  poe2::TranspositionTable fresh(16);
+  const std::vector<std::int64_t> expected = trace_searches(fresh, kSeed, 300);
+
+  poe2::TranspositionTable cleared(16);
+  static_cast<void>(trace_searches(cleared, 5, 400));
+  cleared.clear();
+  REQUIRE(trace_searches(cleared, kSeed, 300) == expected);
+
+  poe2::TranspositionTable resized(16);
+  static_cast<void>(trace_searches(resized, 5, 400));
+  resized.resize(16);
+  REQUIRE(trace_searches(resized, kSeed, 300) == expected);
+
+  constexpr std::size_t kEightBuckets = std::size_t{8} * 64;
+  poe2::TranspositionTable byte_resized;
+  byte_resized.resize_bytes(kEightBuckets);
+  static_cast<void>(trace_searches(byte_resized, 5, 400));
+  byte_resized.resize_bytes(kEightBuckets);
+  REQUIRE(byte_resized.capacity() == 16);
+  REQUIRE(trace_searches(byte_resized, kSeed, 300) == expected);
+}
