@@ -140,6 +140,11 @@ export interface EngineInfo {
   readonly net: NetInfo;
   /** The board sizes this engine was created with, in increasing order. */
   readonly boardSizes: readonly BoardSize[];
+  /**
+   * The size of the 7x7 search's table in MiB, a power of two from 1 through 1024; 0 when the
+   * engine does not analyze the 7x7 board.
+   */
+  readonly hashMb: number;
 }
 
 export interface Engine {
@@ -160,15 +165,22 @@ export interface CreateEngineOptions {
   readonly boardSizes?: readonly BoardSize[];
   /** Override the packaged 5x5 table URL, for example with a Vite `?url` import. */
   readonly tableUrl?: string | URL;
+  /**
+   * The most memory, in MiB, for the 7x7 search's table: an integer from 1 through 1024, 16 by
+   * default. The table takes the largest power of two not above it, which `info.hashMb` reports.
+   */
+  readonly hashMb?: number;
 }
 
 /**
- * Rejects `createEngine` where the engine cannot run: in a browser without WebAssembly's 128-bit
- * vector instructions, which Chrome 91, Firefox 89, Safari 16.4, and Node 16.4 added.
+ * Rejects `createEngine` where the engine cannot run. Its `code` is `"unsupported_browser"` in a
+ * browser without WebAssembly's 128-bit vector instructions, which Chrome 91, Firefox 89, Safari
+ * 16.4, and Node 16.4 added, and `"out_of_memory"` when the browser does not give the engine the
+ * memory for its tables.
  */
 export class EngineLoadError extends Error {
   readonly name: "EngineLoadError";
-  readonly code: "unsupported_browser";
+  readonly code: "unsupported_browser" | "out_of_memory";
   readonly reason: string;
 }
 
@@ -188,9 +200,9 @@ export class TableLoadError extends Error {
 }
 
 /**
- * Rejects with `EngineLoadError` in a browser that cannot run the engine, with `NetLoadError` for
- * an unusable net file, with `TableLoadError` when the 5x5 table cannot be loaded, and with
- * `TypeError` when `net` is not binary data or `boardSizes` is not a non-empty array of supported
- * sizes.
+ * Rejects with `EngineLoadError` in a browser that cannot run the engine or give it the memory for
+ * its tables, with `NetLoadError` for an unusable net file, with `TableLoadError` when the 5x5
+ * table cannot be loaded, and with `TypeError` when `net` is not binary data, `boardSizes` is not
+ * a non-empty array of supported sizes, or `hashMb` is not an integer from 1 through 1024.
  */
 export default function createEngine(options?: CreateEngineOptions): Promise<Engine>;

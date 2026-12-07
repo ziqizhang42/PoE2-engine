@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <utility>
 
 #include "poe2/solved/rules.hpp"
+#include "poe2/transposition_table.hpp"
 #include "poe2/wasm/version.hpp"
 
 namespace poe2::wasm {
@@ -337,6 +339,14 @@ std::vector<int> Analyzer::board_sizes() const {
     sizes.push_back(kBoardSize);
   }
   return sizes;
+}
+
+std::size_t search_table_bytes(const AnalyzerOptions& options) noexcept {
+  const std::size_t full_board_bytes =
+      options.full_board ? TranspositionTable::storage_bytes_for(options.hash_bytes) : 0;
+  const std::size_t solved_board_bytes =
+      options.solved_table != nullptr ? options.solved_search_bytes : 0;
+  return full_board_bytes + solved_board_bytes;
 }
 
 std::size_t Analyzer::hash_storage_bytes() const noexcept {

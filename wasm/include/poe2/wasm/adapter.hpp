@@ -149,6 +149,10 @@ extern template AnalysisResponse analyze_solved<4>(solved::Analyzer<4>&, const A
 extern template AnalysisResponse analyze_solved<5>(solved::Analyzer<5>&, const AnalysisRequest&,
                                                    const AnalysisProgressSink&);
 
+// The bytes an analyzer with these options allocates for the tables of its searches, which are
+// most of the memory it takes.
+[[nodiscard]] std::size_t search_table_bytes(const AnalyzerOptions& options) noexcept;
+
 // The most lines a request may ask for: 5 on the 7x7 board, every move on a solved one.
 [[nodiscard]] int largest_multi_pv(int board_size) noexcept;
 // The squares of a board as the messages name them, for example "a1-g7".

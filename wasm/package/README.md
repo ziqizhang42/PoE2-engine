@@ -46,6 +46,17 @@ const engine = await createEngine({ wasmUrl }).catch((error) => {
 });
 ```
 
+## Table size
+
+The 7x7 search keeps what it has searched in a table of 16 MiB, which the engine holds for as long as it lives. `hashMb`, an integer from 1 through 1024, sets the most memory the table may take; it takes the largest power of two not above it, and `engine.info.hashMb` reports the size it has (0 for an engine without the 7x7 board):
+
+```ts
+const engine = await createEngine({ wasmUrl, hashMb: 256 });
+console.log(engine.info.hashMb); // 256
+```
+
+When the browser does not give the engine the memory, `createEngine` rejects with an `EngineLoadError` whose `code` is `"out_of_memory"`; a `hashMb` that is not an integer from 1 through 1024 is a `TypeError`. The 5x5 board's search takes 32 MiB whatever `hashMb` is.
+
 ## The 5x5 board
 
 The 5x5 board is solved: every evaluation on it is exact. An engine analyzes the board sizes it was created with, `[7]` by default:
@@ -71,6 +82,6 @@ const engine = await createEngine({ wasmUrl, net });
 console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256: "…", design: "pattern-gain-v1" }
 ```
 
-`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, and its `boardSizes`.
+`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, and its table's `hashMb`.
 
 Build and installation instructions are in `docs/wasm.md` in the source repository.

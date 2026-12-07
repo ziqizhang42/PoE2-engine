@@ -1,5 +1,7 @@
 #include <emscripten/bind.h>
+#include <emscripten/heap.h>
 #include <emscripten/val.h>
+#include <unistd.h>
 
 #include <climits>
 #include <cstddef>
@@ -26,18 +28,22 @@ using emscripten::val;
 // a caller can make the engine copy.
 constexpr double kMaximumNetBytes = 1 << 20;
 constexpr double kMaximumTableBytes = 1 << 24;
+// Room beside the tables for the alignment of their memory and the engine's other allocations.
+constexpr std::size_t kAllocationMarginBytes = minimax::kMebibyte;
 
 using SolvedTable = solved::Table<kSolvedBoardSize>;
 
 class BrowserAnalyzer final {
  public:
   // `options` holds `boardSizes`, an array of the board sizes to analyze, and optionally `net`
-  // and `table`, each a Uint8Array holding a file. A file the engine cannot use leaves the
-  // analyzer unable to analyze and the reason in net_error() or table_error().
+  // and `table`, each a Uint8Array holding a file, and `hashMb`, the 7x7 table's size in MiB. A
+  // file the engine cannot use, or tables the memory cannot hold, leave the analyzer unable to
+  // analyze and the reason in net_error(), table_error(), or memory_error().
   explicit BrowserAnalyzer(const val& options);
 
   [[nodiscard]] std::string net_error() const { return net_error_; }
   [[nodiscard]] std::string table_error() const { return table_error_; }
+  [[nodiscard]] std::string memory_error() const { return memory_error_; }
   [[nodiscard]] val info() const;
   [[nodiscard]] val analyze(val request_value, val progress_callback);
 
@@ -48,24 +54,46 @@ class BrowserAnalyzer final {
   std::optional<Analyzer> analyzer_;
   std::string net_error_;
   std::string table_error_;
+  std::string memory_error_;
 };
 
 [[nodiscard]] bool includes(const val& array, int number) {
   return array.call<bool>("includes", number);
 }
 
+// A browser can refuse to grow the memory, and an allocation that fails aborts the module, so the
+// memory grows to hold the tables before they are allocated, past the end of what is in use.
+[[nodiscard]] bool can_grow_by(std::size_t bytes) {
+  const auto end = reinterpret_cast<std::uintptr_t>(sbrk(0));
+  if (bytes > emscripten_get_heap_max() - end) {
+    return false;
+  }
+  const std::uintptr_t needed = end + bytes;
+  return needed <= emscripten_get_heap_size() || emscripten_resize_heap(needed) != 0;
+}
+
 BrowserAnalyzer::BrowserAnalyzer(const val& options) {
   const val board_sizes = options["boardSizes"];
   AnalyzerOptions analyzer_options{.full_board = includes(board_sizes, kBoardSize)};
+  if (!options["hashMb"].isUndefined()) {
+    analyzer_options.hash_bytes = options["hashMb"].as<std::size_t>() * minimax::kMebibyte;
+  }
   if (!options["net"].isUndefined()) {
     analyzer_options.net = read_net(options["net"]);
   }
   if (includes(board_sizes, kSolvedBoardSize)) {
     analyzer_options.solved_table = read_table(options["table"]);
   }
-  if (net_error_.empty() && table_error_.empty()) {
-    analyzer_.emplace(std::move(analyzer_options));
+  if (!net_error_.empty() || !table_error_.empty()) {
+    return;
   }
+  if (!can_grow_by(search_table_bytes(analyzer_options) + kAllocationMarginBytes)) {
+    memory_error_ = "the engine's tables need " +
+                    std::to_string(search_table_bytes(analyzer_options) / minimax::kMebibyte) +
+                    " MiB, more memory than it could get";
+    return;
+  }
+  analyzer_.emplace(std::move(analyzer_options));
 }
 
 std::shared_ptr<const minimax::Net> BrowserAnalyzer::read_net(const val& net_bytes) {
@@ -133,6 +161,8 @@ val BrowserAnalyzer::info() const {
       board_sizes.call<void>("push", board_size);
     }
     response.set("boardSizes", board_sizes);
+    response.set("hashMb",
+                 static_cast<double>(analyzer_->hash_storage_bytes() / minimax::kMebibyte));
   }
   return response;
 }
@@ -235,7 +265,7 @@ val BrowserAnalyzer::info() const {
 val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
   if (!analyzer_.has_value()) {
     return error_value(AnalysisErrorCode::kInvalidRequest,
-                       "the engine could not load: " + net_error_ + table_error_,
+                       "the engine could not load: " + net_error_ + table_error_ + memory_error_,
                        AnalysisErrorField::kRequest);
   }
   if (request_value.isNull() || request_value.isUndefined() || !is_type(request_value, "object") ||
@@ -366,6 +396,7 @@ EMSCRIPTEN_BINDINGS(poe2_engine_wasm) {
       .constructor<const emscripten::val&>()
       .function("netError", &poe2::wasm::BrowserAnalyzer::net_error)
       .function("tableError", &poe2::wasm::BrowserAnalyzer::table_error)
+      .function("memoryError", &poe2::wasm::BrowserAnalyzer::memory_error)
       .function("info", &poe2::wasm::BrowserAnalyzer::info)
       .function("analyze", &poe2::wasm::BrowserAnalyzer::analyze);
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -208,6 +209,40 @@ assert(engine.info.designs.includes(defaultDesign));
 assert.match(engine.info.net.id, /^[0-9a-f]{12}$/);
 assert(Object.isFrozen(engine.info) && Object.isFrozen(engine.info.net));
 
+// The 7x7 table takes the largest power of two not above hashMb, 16 MiB unless it is given.
+assert.equal(engine.info.hashMb, 16);
+for (const [hashMb, tableMb] of [[1, 1], [100, 64], [1024, 1024]]) {
+  const sized = await createEngine({ wasmUrl: wasmPath, hashMb });
+  assert.equal(sized.info.hashMb, tableMb);
+  assert.deepEqual(sized.analyze(request), first);
+}
+for (const hashMb of [0, 1025, 1.5, "16", null, 2 ** 53]) {
+  await assert.rejects(createEngine({ wasmUrl: wasmPath, hashMb }), TypeError);
+}
+// Node that lets a module have no more than 512 MiB of memory stands for a browser that will not
+// give more: the engine is refused, and a smaller one is made as before.
+const limitedMemory = `
+  const [loaderUrl, wasmUrl] = process.argv.slice(1);
+  const { default: createEngine, EngineLoadError } = await import(loaderUrl);
+  const refusal = await createEngine({ wasmUrl, hashMb: 1024 }).then(() => "loaded", (error) =>
+    error instanceof EngineLoadError ? { code: error.code, message: error.message } : String(error));
+  const smaller = await createEngine({ wasmUrl, hashMb: 256 });
+  const result = smaller.analyze({ moves: [], searchTimeMs: 5000, maxDepth: 1 });
+  console.log(JSON.stringify({ refusal, hashMb: smaller.info.hashMb, ok: result.ok }));
+`;
+assert.deepEqual(
+  JSON.parse(execFileSync(process.execPath, ["--wasm-max-mem-pages=8192", "--input-type=module",
+    "-e", limitedMemory, pathToFileURL(loaderPath).href, wasmPath], { encoding: "utf8" })),
+  {
+    refusal: {
+      code: "out_of_memory",
+      message: "could not load the engine: the engine's tables need 1024 MiB, more memory than it could get",
+    },
+    hashMb: 256,
+    ok: true,
+  },
+);
+
 const openingRequest = { moves: [], searchTimeMs: 5000, maxDepth: 1, multiPv: 3 };
 const analyzeBoth = (fresh) => [fresh.analyze(request), fresh.analyze(openingRequest)];
 const builtInResults = analyzeBoth(await createEngine({ wasmUrl: wasmPath }));
@@ -361,6 +396,7 @@ for (const handicapHalfPoints of [0, 11, 12, 1000]) {
 const solved = await createEngine({ wasmUrl: wasmPath, boardSizes: [5] });
 assert.deepEqual(solved.info.boardSizes, [5]);
 assert.deepEqual(solved.info.net, engine.info.net);
+assert.equal(solved.info.hashMb, 0);
 assert.equal(solved.analyze({ moves: [], searchTimeMs: 10 }).error.message,
   "this engine was created without the 7x7 board");
 

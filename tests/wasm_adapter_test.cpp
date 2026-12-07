@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -60,6 +62,26 @@ TEST_CASE("WASM adapter exposes stable versions and a 16 MiB hash", "[wasm][adap
   REQUIRE(poe2::wasm::engine_version() == POE2_PROJECT_VERSION);
   REQUIRE(poe2::wasm::kApiVersion == 1);
   REQUIRE(analyzer.hash_storage_bytes() == 16 * poe2::minimax::kMebibyte);
+}
+
+TEST_CASE("WASM adapter makes the largest table that fits the size it is given",
+          "[wasm][adapter]") {
+  const poe2::wasm::AnalysisRequest request{
+      .moves = row_major_history(45),
+      .search_time_ms = 5000,
+      .max_depth = 2,
+  };
+  const poe2::wasm::AnalysisSuccess expected =
+      require_success(poe2::wasm::Analyzer{}.analyze(request));
+  for (const std::size_t mebibytes : {1U, 3U, 100U}) {
+    const poe2::wasm::AnalyzerOptions options{.hash_bytes = mebibytes * poe2::minimax::kMebibyte};
+    poe2::wasm::Analyzer analyzer{options};
+
+    REQUIRE(analyzer.hash_storage_bytes() == std::bit_floor(mebibytes) * poe2::minimax::kMebibyte);
+    REQUIRE(poe2::wasm::search_table_bytes(options) == analyzer.hash_storage_bytes());
+    REQUIRE(require_success(analyzer.analyze(request)) == expected);
+  }
+  REQUIRE(poe2::wasm::search_table_bytes(poe2::wasm::AnalyzerOptions{.full_board = false}) == 0);
 }
 
 TEST_CASE("WASM adapter normalizes search results to Player 1 and reuses its hash",

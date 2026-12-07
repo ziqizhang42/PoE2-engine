@@ -69,9 +69,15 @@ Successful responses contain `lines`, `completedDepth`, cumulative `nodes`, and 
 
 `onProgress` is called after each completed depth. A timed search that reaches the end of the game searches its last depth twice, the second time with every move in full, and reports that depth both times.
 
+## Table size
+
+The 7x7 search keeps what it has searched in a transposition table, which the engine makes when it is created and holds for as long as it lives. `createEngine({ hashMb })` sets the most memory it may take, an integer from 1 through 1024 MiB, 16 by default; the table takes the largest power of two not above it, as the native engine's `--hash-mb` does, and `engine.info.hashMb` reports the size it has, 0 for an engine without the 7x7 board. The 5x5 board's search takes 32 MiB whatever `hashMb` is. A `hashMb` that is not an integer from 1 through 1024 is a `TypeError`, as for the other options.
+
+The engine file's memory starts at 32 MiB and grows to at most 2 GiB, so a 1024 MiB table fits with both boards. A browser can refuse to grow it, on a phone for example, and a failed allocation would stop the module, so the engine first grows its memory to hold its tables. When the browser refuses, `createEngine` rejects with an `EngineLoadError` whose `code` is `"out_of_memory"` and whose `reason` names the memory the tables need; another engine with a smaller `hashMb` can then be created. The smoke test shows this in Node limited to 512 MiB a module (`--wasm-max-mem-pages=8192`), where a 1024 MiB table is refused and a 256 MiB one works.
+
 ## Browser support
 
-The engine file, `poe2-engine.wasm`, computes the layer of a `pattern-gain-v2` net ([nets.md](nets.md#the-layer-of-pattern-gain-v2)) with WebAssembly's 128-bit vector instructions. Browsers have them from Chrome 91, Firefox 89, and Safari 16.4, and Node from 16.4; an older browser cannot compile the file. So `createEngine` first asks whether the browser accepts a 31-byte module that uses a vector instruction (`WebAssembly.validate`, which downloads nothing). Where it does not, `createEngine` rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`, before it downloads the engine file or the 5x5 table. Through 0.7.0 the engine file had no vector instructions and ran in every browser with WebAssembly.
+The engine file, `poe2-engine.wasm`, computes the layer of a `pattern-gain-v2` net ([nets.md](nets.md#the-layer-of-pattern-gain-v2)) with WebAssembly's 128-bit vector instructions. Browsers have them from Chrome 91, Firefox 89, and Safari 16.4, and Node from 16.4; an older browser cannot compile the file. So `createEngine` first asks whether the browser accepts a 31-byte module that uses a vector instruction (`WebAssembly.validate`, which downloads nothing). Where it does not, `createEngine` rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`, before it downloads the engine file or the 5x5 table. (The other code of an `EngineLoadError`, `"out_of_memory"`, is about the [table size](#table-size).) Through 0.7.0 the engine file had no vector instructions and ran in every browser with WebAssembly.
 
 ```ts
 import createEngine, { EngineLoadError } from "@poe2/engine-wasm";

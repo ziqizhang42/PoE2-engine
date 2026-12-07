@@ -14,10 +14,10 @@ const vectorInstructionsProbe = Uint8Array.of(
 export const supportedBoardSizes = Object.freeze([5, 7]);
 
 export class EngineLoadError extends Error {
-  constructor(reason) {
+  constructor(reason, code = "unsupported_browser") {
     super(`could not load the engine: ${reason}`);
     this.name = "EngineLoadError";
-    this.code = "unsupported_browser";
+    this.code = code;
     this.reason = reason;
   }
 }
@@ -64,6 +64,18 @@ function requestedBoardSizes(boardSizes) {
     );
   }
   return supportedBoardSizes.filter((size) => boardSizes.includes(size));
+}
+
+const largestHashMb = 1024;
+
+function requestedHashMb(hashMb) {
+  if (hashMb === undefined) {
+    return undefined;
+  }
+  if (!Number.isInteger(hashMb) || hashMb < 1 || hashMb > largestHashMb) {
+    throw new TypeError(`hashMb must be an integer from 1 through ${largestHashMb}`);
+  }
+  return hashMb;
 }
 
 // In Node the packaged table is a file, which fetch does not read there; a URL given as a plain
@@ -126,6 +138,7 @@ export default async function createEngine(options = {}) {
   const wasmUrl = options.wasmUrl ?? packagedWasmUrl;
   const net = options.net === undefined ? undefined : netBytes(options.net);
   const boardSizes = requestedBoardSizes(options.boardSizes);
+  const hashMb = requestedHashMb(options.hashMb);
   requireVectorInstructions();
   const [module, table] = await Promise.all([
     createModule({
@@ -135,11 +148,15 @@ export default async function createEngine(options = {}) {
     }),
     boardSizes.includes(5) ? tableBytes(options.tableUrl ?? packagedTableUrl) : undefined,
   ]);
-  const analyzer = new module.BrowserAnalyzer({ boardSizes, net, table });
+  const analyzer = new module.BrowserAnalyzer({ boardSizes, net, table, hashMb });
   const netError = analyzer.netError();
   const tableError = analyzer.tableError();
-  if (netError !== "" || tableError !== "") {
+  const memoryError = analyzer.memoryError();
+  if (netError !== "" || tableError !== "" || memoryError !== "") {
     analyzer.delete();
+    if (memoryError !== "") {
+      throw new EngineLoadError(memoryError, "out_of_memory");
+    }
     throw netError !== ""
       ? new NetLoadError(netError)
       : new TableLoadError("invalid_table", tableError);
