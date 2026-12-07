@@ -70,7 +70,14 @@ reached it (10, and 2 in Firefox, where it is slower):
   before the package had them, and nothing in WebKit. Chromium, 9 searches each, against
   0.8.0: 1.00 and 0.99 at 44e647c, 0.97 and 0.97 at a78bc32 (`search with several threads
   that share the table`), 0.97 at 11d528c; the package with threads gives what the commit
-  before it gave (0.996 to 1.012 in all three browsers). Not looked into further.
+  before it gave (0.996 to 1.012 in all three browsers). Rerun with the order of the two
+  engines turned round, it stays: 0.97 and 0.98. It is not work the search added for one
+  thread: the search function that one thread runs in the browser compiles to the same
+  instructions at 44e647c and a78bc32, apart from the numbers of the functions it calls, and
+  Node 24 searches as many positions with 0.8.0, 44e647c, a78bc32, and the package with
+  threads (0.98 to 1.00 over four positions). So it is more likely where Chromium and Firefox
+  place the code or its data than anything the source can change directly; not looked into
+  further.
 - An engine reused along a game keeps the speedup of timed searches: 4 threads reached the
   deepest depth of 15 positions of one game, 500 ms each, 1.95 times as fast on one engine and
   2.01 on a new engine for each (Node 24). A search stopped by `maxDepth` after deeper searches
