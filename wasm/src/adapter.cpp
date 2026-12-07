@@ -258,6 +258,7 @@ Analyzer::Analyzer(AnalyzerOptions options) : net_(std::move(options.net)) {
         .use_symmetry = true,
         .evaluator = minimax::Evaluator::kPatternGain,
         .net = net_,
+        .threads = options.threads,
     });
   }
   if (options.solved_table != nullptr) {
@@ -352,6 +353,8 @@ std::size_t search_table_bytes(const AnalyzerOptions& options) noexcept {
 std::size_t Analyzer::hash_storage_bytes() const noexcept {
   return search_.has_value() ? search_->transposition_table().storage_bytes() : 0;
 }
+
+int Analyzer::threads() const noexcept { return search_.has_value() ? search_->threads() : 1; }
 
 const minimax::Net& Analyzer::net() const noexcept {
   return net_ != nullptr ? *net_ : *minimax::default_net();

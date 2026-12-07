@@ -11,7 +11,7 @@
       "import": "./index.mjs",
       "default": "./index.mjs"
     },
-    "./poe2-engine.wasm": "./poe2-engine.wasm",
+    "./poe2-engine.wasm": "./poe2-engine.wasm",@POE2_WASM_THREADED_ENGINE_EXPORTS@
     "./poe2-table-5x5.bin": "./poe2-table-5x5.bin",
     "./package.json": "./package.json"
   },
@@ -20,7 +20,7 @@
     "index.d.ts",
     "index.mjs",
     "poe2-engine.mjs",
-    "poe2-engine.wasm",
+    "poe2-engine.wasm",@POE2_WASM_THREADED_ENGINE_PACKAGE_FILES@
     "poe2-table-5x5.bin"
   ],
   "license": "UNLICENSED",

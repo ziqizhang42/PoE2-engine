@@ -108,6 +108,8 @@ struct AnalyzerOptions {
   // The solved board is analyzed when its table is given.
   std::shared_ptr<const solved::Table<kSolvedBoardSize>> solved_table;
   std::size_t solved_search_bytes = kDefaultSolvedSearchBytes;
+  // The threads that search each 7x7 position, from 1 through minimax::kMaximumSearchThreads.
+  int threads = 1;
 };
 
 class Analyzer final {
@@ -124,6 +126,8 @@ class Analyzer final {
   // Why a request for this board size is refused, when it is.
   [[nodiscard]] std::optional<AnalysisError> board_size_error(int board_size) const;
   [[nodiscard]] std::size_t hash_storage_bytes() const noexcept;
+  // The threads that search each 7x7 position: 1 when the analyzer has no 7x7 board.
+  [[nodiscard]] int threads() const noexcept;
   [[nodiscard]] const minimax::Net& net() const noexcept;
 
  private:

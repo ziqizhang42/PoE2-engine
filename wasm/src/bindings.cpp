@@ -3,6 +3,7 @@
 #include <emscripten/val.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -36,9 +37,10 @@ using SolvedTable = solved::Table<kSolvedBoardSize>;
 class BrowserAnalyzer final {
  public:
   // `options` holds `boardSizes`, an array of the board sizes to analyze, and optionally `net`
-  // and `table`, each a Uint8Array holding a file, and `hashMb`, the 7x7 table's size in MiB. A
-  // file the engine cannot use, or tables the memory cannot hold, leave the analyzer unable to
-  // analyze and the reason in net_error(), table_error(), or memory_error().
+  // and `table`, each a Uint8Array holding a file, `hashMb`, the 7x7 table's size in MiB, and
+  // `threads`, the threads that search each 7x7 position. A file the engine cannot use, or
+  // tables the memory cannot hold, leave the analyzer unable to analyze and the reason in
+  // net_error(), table_error(), or memory_error().
   explicit BrowserAnalyzer(const val& options);
 
   [[nodiscard]] std::string net_error() const { return net_error_; }
@@ -55,6 +57,24 @@ class BrowserAnalyzer final {
   std::string net_error_;
   std::string table_error_;
   std::string memory_error_;
+  bool analyzing_ = false;
+};
+
+// Marks an analysis as running for as long as it lives.
+class RunningAnalysis final {
+ public:
+  explicit RunningAnalysis(bool& analyzing) : analyzing_(analyzing), outer_(analyzing) {
+    analyzing_ = true;
+  }
+  RunningAnalysis(const RunningAnalysis&) = delete;
+  RunningAnalysis& operator=(const RunningAnalysis&) = delete;
+  RunningAnalysis(RunningAnalysis&&) = delete;
+  RunningAnalysis& operator=(RunningAnalysis&&) = delete;
+  ~RunningAnalysis() { analyzing_ = outer_; }
+
+ private:
+  bool& analyzing_;
+  bool outer_;
 };
 
 [[nodiscard]] bool includes(const val& array, int number) {
@@ -77,6 +97,10 @@ BrowserAnalyzer::BrowserAnalyzer(const val& options) {
   AnalyzerOptions analyzer_options{.full_board = includes(board_sizes, kBoardSize)};
   if (!options["hashMb"].isUndefined()) {
     analyzer_options.hash_bytes = options["hashMb"].as<std::size_t>() * minimax::kMebibyte;
+  }
+  if (!options["threads"].isUndefined()) {
+    analyzer_options.threads =
+        std::clamp(options["threads"].as<int>(), 1, minimax::kMaximumSearchThreads);
   }
   if (!options["net"].isUndefined()) {
     analyzer_options.net = read_net(options["net"]);
@@ -163,6 +187,7 @@ val BrowserAnalyzer::info() const {
     response.set("boardSizes", board_sizes);
     response.set("hashMb",
                  static_cast<double>(analyzer_->hash_storage_bytes() / minimax::kMebibyte));
+    response.set("threads", analyzer_->threads());
   }
   return response;
 }
@@ -268,6 +293,14 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
                        "the engine could not load: " + net_error_ + table_error_ + memory_error_,
                        AnalysisErrorField::kRequest);
   }
+  // The engine file's pool holds one Worker for each helper thread, and a thread that cannot get
+  // one stops the module, so a second analysis cannot start while the first holds them.
+  if (analyzing_ && analyzer_->threads() > 1) {
+    return error_value(AnalysisErrorCode::kInvalidRequest,
+                       "an engine with threads analyzes one position at a time, so analyze cannot "
+                       "be called from onProgress",
+                       AnalysisErrorField::kRequest);
+  }
   if (request_value.isNull() || request_value.isUndefined() || !is_type(request_value, "object") ||
       val::global("Array").call<bool>("isArray", request_value)) {
     return error_value(AnalysisErrorCode::kInvalidRequest,
@@ -371,6 +404,7 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
     };
   }
 
+  const RunningAnalysis running(analyzing_);
   const AnalysisResponse response = analyzer_->analyze(
       AnalysisRequest{
           .moves = std::move(moves),

@@ -368,6 +368,29 @@ TEST_CASE("WASM adapter calls a result exact when the search reached the end of 
   REQUIRE(require_success(analyzer.analyze(request)).exact);
 }
 
+TEST_CASE("WASM adapter searches the 7x7 board on the threads it is given",
+          "[wasm][adapter][threads]") {
+  REQUIRE(poe2::wasm::Analyzer{}.threads() == 1);
+  REQUIRE(poe2::wasm::Analyzer{poe2::wasm::AnalyzerOptions{.full_board = false, .threads = 4}}
+              .threads() == 1);
+
+  // Eight empty squares, so both searches reach the end of the game.
+  const poe2::wasm::AnalysisRequest request{
+      .moves = row_major_history(41), .search_time_ms = 60000, .multi_pv = 3};
+  const poe2::wasm::AnalysisSuccess alone =
+      require_success(poe2::wasm::Analyzer{}.analyze(request));
+  poe2::wasm::Analyzer threaded{poe2::wasm::AnalyzerOptions{.threads = 4}};
+  REQUIRE(threaded.threads() == 4);
+  const poe2::wasm::AnalysisSuccess together = require_success(threaded.analyze(request));
+  REQUIRE(alone.exact);
+  REQUIRE(together.exact);
+  REQUIRE(together.lines.size() == alone.lines.size());
+  for (std::size_t index = 0; index < alone.lines.size(); ++index) {
+    REQUIRE(together.lines[index].evaluation_half_points ==
+            alone.lines[index].evaluation_half_points);
+  }
+}
+
 TEST_CASE("WASM adapter analyzes with a given net or the built-in one", "[wasm][adapter][net]") {
   const poe2::wasm::AnalysisRequest request{.moves = {}, .search_time_ms = 5000, .max_depth = 2};
   poe2::wasm::Analyzer built_in{poe2::wasm::kDefaultHashBytes};

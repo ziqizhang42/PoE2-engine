@@ -145,11 +145,22 @@ export interface EngineInfo {
    * engine does not analyze the 7x7 board.
    */
   readonly hashMb: number;
+  /**
+   * The threads that search each 7x7 position: the `threads` asked for, at most `maxThreads`; 1
+   * when the engine does not analyze the 7x7 board.
+   */
+  readonly threads: number;
+  /** `threadSupport().maxThreads` when the engine was created. */
+  readonly maxThreads: number;
 }
 
 export interface Engine {
   readonly info: EngineInfo;
-  /** Synchronous and CPU-bound; call from a Web Worker. */
+  /**
+   * Synchronous and CPU-bound; call from a Web Worker. An engine with more than one thread
+   * analyzes one position at a time: called from `onProgress`, it returns the error
+   * `invalid_request`.
+   */
   analyze(request: AnalysisRequest, options?: AnalyzeOptions): AnalysisResponse;
 }
 
@@ -170,17 +181,54 @@ export interface CreateEngineOptions {
    * default. The table takes the largest power of two not above it, which `info.hashMb` reports.
    */
   readonly hashMb?: number;
+  /**
+   * The threads that search each 7x7 position: an integer from 1, 1 by default. More than
+   * `threadSupport().maxThreads` gives `maxThreads`. With more than one, the engine loads the
+   * engine file that searches on threads, `poe2-engine-threads.mjs` and its `.wasm`, which needs
+   * a cross-origin isolated page.
+   */
+  readonly threads?: number;
+  /**
+   * Override the packaged URL of `poe2-engine-threads.mjs`, which `createEngine` imports and each
+   * of the engine's threads runs as a Worker, for example with a Vite `?url` import. It must have
+   * the page's origin.
+   */
+  readonly threadsScriptUrl?: string | URL;
+  /** Override the packaged URL of `poe2-engine-threads.wasm`, as `wasmUrl` does for the other file. */
+  readonly threadsWasmUrl?: string | URL;
 }
+
+/** Why an engine created here would search on one thread. */
+export type NoThreadsCode =
+  | "no_threaded_file"
+  | "not_cross_origin_isolated"
+  | "no_shared_memory"
+  | "no_webassembly_threads"
+  | "no_workers"
+  | "one_processor";
+
+export type ThreadSupport =
+  | { readonly maxThreads: number; readonly code?: undefined; readonly reason?: undefined }
+  | { readonly maxThreads: 1; readonly code: NoThreadsCode; readonly reason: string };
+
+/**
+ * The most threads an engine created here can search with: the logical processors the browser
+ * reports, at most 16, where the page can run the engine's threads, and otherwise 1 with the
+ * `code` and `reason` of why not. Downloads nothing.
+ */
+export function threadSupport(): ThreadSupport;
 
 /**
  * Rejects `createEngine` where the engine cannot run. Its `code` is `"unsupported_browser"` in a
  * browser without WebAssembly's 128-bit vector instructions, which Chrome 91, Firefox 89, Safari
- * 16.4, and Node 16.4 added, and `"out_of_memory"` when the browser does not give the engine the
- * memory for its tables.
+ * 16.4, and Node 16.4 added, `"out_of_memory"` when the browser does not give the engine the
+ * memory for its tables, and `"threads_failed"` when an engine with threads could not load the
+ * engine file that searches on threads or start its Workers, for example because the file is not
+ * served with the header `Cross-Origin-Embedder-Policy`; an engine with one thread may still load.
  */
 export class EngineLoadError extends Error {
   readonly name: "EngineLoadError";
-  readonly code: "unsupported_browser" | "out_of_memory";
+  readonly code: "unsupported_browser" | "out_of_memory" | "threads_failed";
   readonly reason: string;
 }
 
@@ -200,9 +248,10 @@ export class TableLoadError extends Error {
 }
 
 /**
- * Rejects with `EngineLoadError` in a browser that cannot run the engine or give it the memory for
- * its tables, with `NetLoadError` for an unusable net file, with `TableLoadError` when the 5x5
- * table cannot be loaded, and with `TypeError` when `net` is not binary data, `boardSizes` is not
- * a non-empty array of supported sizes, or `hashMb` is not an integer from 1 through 1024.
+ * Rejects with `EngineLoadError` in a browser that cannot run the engine, give it the memory for
+ * its tables, or start its threads, with `NetLoadError` for an unusable net file, with
+ * `TableLoadError` when the 5x5 table cannot be loaded, and with `TypeError` when `net` is not
+ * binary data, `boardSizes` is not a non-empty array of supported sizes, `hashMb` is not an
+ * integer from 1 through 1024, or `threads` is not an integer from 1.
  */
 export default function createEngine(options?: CreateEngineOptions): Promise<Engine>;

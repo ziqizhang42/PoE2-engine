@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const [
@@ -220,19 +221,23 @@ for (const hashMb of [0, 1025, 1.5, "16", null, 2 ** 53]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, hashMb }), TypeError);
 }
 // Node that lets a module have no more than 512 MiB of memory stands for a browser that will not
-// give more: the engine is refused, and a smaller one is made as before.
-const limitedMemory = `
-  const [loaderUrl, wasmUrl] = process.argv.slice(1);
+// give more: the engine is refused, and a smaller one is made as before. The script is CommonJS:
+// Workers of threads inherit the process's options, and cannot start with --input-type.
+const limitedMemory = `(async () => {
+  const [loaderUrl, wasmUrl, threads] = process.argv.slice(1);
   const { default: createEngine, EngineLoadError } = await import(loaderUrl);
-  const refusal = await createEngine({ wasmUrl, hashMb: 1024 }).then(() => "loaded", (error) =>
+  const options = { wasmUrl, threads: Number(threads) };
+  const refusal = await createEngine({ ...options, hashMb: 1024 }).then(() => "loaded", (error) =>
     error instanceof EngineLoadError ? { code: error.code, message: error.message } : String(error));
-  const smaller = await createEngine({ wasmUrl, hashMb: 256 });
+  const smaller = await createEngine({ ...options, hashMb: 256 });
   const result = smaller.analyze({ moves: [], searchTimeMs: 5000, maxDepth: 1 });
   console.log(JSON.stringify({ refusal, hashMb: smaller.info.hashMb, ok: result.ok }));
-`;
+})()`;
+const withLimitedMemory = (threads) =>
+  JSON.parse(execFileSync(process.execPath, ["--wasm-max-mem-pages=8192", "-e", limitedMemory,
+    pathToFileURL(loaderPath).href, wasmPath, String(threads)], { encoding: "utf8" }));
 assert.deepEqual(
-  JSON.parse(execFileSync(process.execPath, ["--wasm-max-mem-pages=8192", "--input-type=module",
-    "-e", limitedMemory, pathToFileURL(loaderPath).href, wasmPath], { encoding: "utf8" })),
+  withLimitedMemory(1),
   {
     refusal: {
       code: "out_of_memory",
@@ -564,6 +569,109 @@ for (const [tableUrl, code, reason] of [
 // A table is not downloaded for an engine that does not ask for the 5x5 board.
 const withoutTable = await createEngine({ wasmUrl: wasmPath, tableUrl: `${tablePath}.missing` });
 assert.deepEqual(withoutTable.info.boardSizes, [7]);
+
+// Threads. An engine with more than one loads the engine file that searches on threads, if the
+// package has it; Node has the shared memory and Workers it needs.
+const { threadSupport } = await import(pathToFileURL(loaderPath).href);
+const packageDirectory = dirname(wasmPath);
+const hasThreadedFile = packageMetadata.files.includes("poe2-engine-threads.mjs");
+for (const file of ["poe2-engine-threads.mjs", "poe2-engine-threads.wasm"]) {
+  assert.equal(packageMetadata.files.includes(file), hasThreadedFile);
+  assert.equal(packageMetadata.exports[`./${file}`], hasThreadedFile ? `./${file}` : undefined);
+}
+const support = threadSupport();
+assert(Object.isFrozen(support));
+if (!hasThreadedFile) {
+  assert.deepEqual(support, {
+    maxThreads: 1,
+    code: "no_threaded_file",
+    reason: "this package was built without the engine file that searches on threads",
+  });
+} else if (navigator.hardwareConcurrency < 2) {
+  assert.equal(support.code, "one_processor");
+} else {
+  assert.deepEqual(support, { maxThreads: Math.min(navigator.hardwareConcurrency, 16) });
+}
+assert.equal(engine.info.threads, 1);
+assert.equal(engine.info.maxThreads, support.maxThreads);
+for (const threads of [0, -1, 1.5, "2", null, Number.NaN, Infinity]) {
+  await assert.rejects(createEngine({ wasmUrl: wasmPath, threads }), TypeError);
+}
+// Threads search only the 7x7 board, so a 5x5 engine does not load them.
+assert.equal((await createEngine({ boardSizes: [5], threads: 4 })).info.threads, 1);
+
+if (support.maxThreads > 1) {
+  const threads = Math.min(4, support.maxThreads);
+  const threaded = await createEngine({ threads });
+  assert.deepEqual(threaded.info, { ...engine.info, threads });
+  assert.equal((await createEngine({ threads: 10 ** 6 })).info.threads, support.maxThreads);
+
+  // An exact result is the result of perfect play however many threads found it.
+  const threadedTimed = threaded.analyze({ moves: moves.slice(0, 41), searchTimeMs: 60000, multiPv: 2 });
+  assert.equal(threadedTimed.exact, true);
+  assert.deepEqual(
+    threadedTimed.lines.map((line) => [line.evaluationHalfPoints, line.exact]),
+    timedResult.lines.map((line) => [line.evaluationHalfPoints, line.exact]),
+  );
+
+  // Each analysis starts its helpers and joins them before it returns, so analyses can follow one
+  // another without returning to the event loop.
+  for (let index = 0; index < 30; index += 1) {
+    const result = threaded.analyze(index % 2 === 0 ? request : { moves: [], searchTimeMs: 20 });
+    assert.equal(result.ok, true);
+    if (index % 2 === 0) {
+      assert.equal(result.evaluationHalfPoints, first.evaluationHalfPoints);
+      assert.equal(result.exact, true);
+    }
+  }
+
+  // The helpers of a running analysis hold the pool's Workers, so it cannot start another; an
+  // engine on one thread still can, as before.
+  const nestedIn = (outer) => {
+    let nested;
+    outer.analyze({ moves: [], searchTimeMs: 5000, maxDepth: 3 }, {
+      onProgress() {
+        nested ??= outer.analyze(request);
+      },
+    });
+    return nested;
+  };
+  assert.deepEqual(nestedIn(threaded), {
+    ok: false,
+    error: {
+      code: "invalid_request",
+      message: "an engine with threads analyzes one position at a time, so analyze cannot be called from onProgress",
+      field: "request",
+    },
+    engineVersion,
+    apiVersion: 1,
+  });
+  assert.equal(threaded.analyze(request).ok, true);
+  assert.equal(nestedIn(await createEngine()).ok, true);
+
+  // A table of 1024 MiB fits beside both boards, and the file's URLs can be given.
+  const largest = await createEngine({
+    threads,
+    hashMb: 1024,
+    boardSizes: [5, 7],
+    threadsScriptUrl: pathToFileURL(`${packageDirectory}/poe2-engine-threads.mjs`),
+    threadsWasmUrl: `${packageDirectory}/poe2-engine-threads.wasm`,
+  });
+  assert.deepEqual([largest.info.hashMb, largest.info.threads], [1024, threads]);
+  assert.equal(largest.analyze(request).evaluationHalfPoints, first.evaluationHalfPoints);
+  await assert.rejects(
+    createEngine({ threads, threadsScriptUrl: `${packageDirectory}/poe2-engine-threads.missing.mjs` }),
+    (error) => {
+      assert(error instanceof EngineLoadError);
+      assert.equal(error.code, "threads_failed");
+      assert.match(error.reason, /^the engine's threads could not start: .*poe2-engine-threads\.missing\.mjs could not be imported/);
+      return true;
+    },
+  );
+
+  // Memory that cannot grow is refused as in the other file.
+  assert.deepEqual(withLimitedMemory(threads), withLimitedMemory(1));
+}
 
 // Where WebAssembly has no vector instructions, as in a browser older than the engine file needs,
 // createEngine says so before it reads the engine file or the table.
