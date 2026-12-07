@@ -57,6 +57,35 @@ console.log(engine.info.hashMb); // 256
 
 When the browser does not give the engine the memory, `createEngine` rejects with an `EngineLoadError` whose `code` is `"out_of_memory"`; a `hashMb` that is not an integer from 1 through 1024 is a `TypeError`. The 5x5 board's search takes 32 MiB whatever `hashMb` is.
 
+## Threads
+
+`threads`, an integer from 1 (the default), has that many threads search each 7x7 position together. They share the table, and an exact result is the same on any number of them; other results can differ from run to run. `threadSupport()` says, without downloading anything, how many an engine can have: `{ maxThreads }`, the logical processors the browser reports up to 16, or `{ maxThreads: 1, code, reason }` where threads cannot work. Asking for more gives `maxThreads`, so a site can ask without checking; `engine.info.threads` reports what the engine has, and `threads` that is not an integer from 1 is a `TypeError`.
+
+```ts
+import createEngine, { threadSupport } from "@poe2/engine-wasm";
+import wasmUrl from "@poe2/engine-wasm/poe2-engine.wasm?url";
+import threadsScriptUrl from "@poe2/engine-wasm/poe2-engine-threads.mjs?url";
+import threadsWasmUrl from "@poe2/engine-wasm/poe2-engine-threads.wasm?url";
+
+console.log(threadSupport()); // { maxThreads: 8 }, or { maxThreads: 1, code: "not_cross_origin_isolated", reason: "…" }
+const engine = await createEngine({ wasmUrl, threadsScriptUrl, threadsWasmUrl, threads: 4 });
+console.log(engine.info.threads); // 4
+```
+
+With one thread the engine is `poe2-engine.wasm` and analyzes as before. With more it is `poe2-engine-threads.mjs` and `poe2-engine-threads.wasm`, and each thread after the first is a Worker running that script, which needs a cross-origin isolated page. Send these headers on every response of the site, `304 Not Modified` included:
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+- The site's own Worker script and `poe2-engine-threads.mjs` need `Cross-Origin-Embedder-Policy` too, and the script must come from the page's origin. When the browser refuses the engine's Workers, `createEngine` rejects with an `EngineLoadError` whose `code` is `"threads_failed"`; an engine with one thread can still be created. Safari refuses them when a `304 Not Modified` response lacks the header, even if the cached response had it.
+- `Cross-Origin-Embedder-Policy: credentialless` isolates the page in Chrome and Firefox but not in Safari.
+- Under these headers the page loads images, scripts, and frames from other origins only when they send `Cross-Origin-Resource-Policy` or are requested with CORS, and it cannot reach windows of other origins it opens (sign-in and payment pop-ups).
+- Call `analyze` from a module Worker. The threads start with each search and end before `analyze` returns, so it can be called many times in a row. The engine and its Workers last as long as the Worker that created it: create one engine per Worker and terminate that Worker to stop a search or free the threads.
+- An engine with more than one thread analyzes one position at a time: `analyze` called from `onProgress` returns `invalid_request`.
+- In Vite, send the headers from `server.headers` and `preview.headers` and name the files with `?url` imports as above. Vite's preview server sends 304 responses without the headers.
+
 ## The 5x5 board
 
 The 5x5 board is solved: every evaluation on it is exact. An engine analyzes the board sizes it was created with, `[7]` by default:
@@ -82,6 +111,6 @@ const engine = await createEngine({ wasmUrl, net });
 console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256: "…", design: "pattern-gain-v1" }
 ```
 
-`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, and its table's `hashMb`.
+`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, its table's `hashMb`, its `threads`, and `maxThreads`.
 
 Build and installation instructions are in `docs/wasm.md` in the source repository.

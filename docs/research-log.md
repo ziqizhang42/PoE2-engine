@@ -4,6 +4,101 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-07: can the browser package search on threads?
+
+Yes, in a second engine file, and about as well as natively: in Chromium 151, Firefox 153, and
+WebKit 26.5, 4 threads reach a depth of a timed search 1.8 to 2.2 times as fast as one and an
+exact result 2.5 to 2.7 times as fast, where the native engine gets 2.2 and 2.9. The package
+now has the file and loads it only for an engine created with more than one thread in a page
+that can run them ([wasm.md](wasm.md#threads)). The one-thread file is unchanged by it.
+
+How it works: the threaded file is the same sources compiled with `-pthread` (Emscripten 6.0.6).
+The search starts its helper threads for each search and joins them before it returns, as
+natively, and nothing in the search was changed for the browser. Emscripten runs each thread
+in a Worker from a pool that `createEngine` fills before it resolves, one Worker for each
+thread after the first (`PTHREAD_POOL_SIZE` is read from the module's options, so each engine
+gets its own number). A joined thread gives its Worker back to the pool at once, on the calling
+thread, so a search can start and join its helpers any number of times without returning to
+the event loop: 30 analyses in a row in a Worker passed in each browser and in Node. A pool of
+helpers kept waiting between searches would have needed the native search to change, and was
+not needed. Where the pool is empty, Emscripten by default makes a Worker on demand, and its
+documentation warns that such a Worker starts only after the calling thread returns to its
+event loop, which a search waiting for it never does. The file is linked with
+`PTHREAD_POOL_SIZE_STRICT=2` instead, which makes such a thread fail to start; the engine is
+built without exceptions, so that stops the module (`Aborted()`, tested with a pool too small
+for the search). The only way to ask for more threads than
+the pool holds is a second analysis started from `onProgress` of the first, so an engine with
+threads refuses it with `invalid_request`; Node ignores the setting and makes the Worker.
+
+Measured in a Worker of an isolated page in the browsers of Playwright 1.62's image, on the
+development machine (Ryzen 7 7700, 8 cores, 16 logical processors; WebKit reports 8). Each
+search ran on a new engine in a new Worker. Positions a second, median of seven searches of
+1,000 ms, against 0.8.0:
+
+| Engine | Position | Chromium | Firefox | WebKit |
+|---|---|---:|---:|---:|
+| 0.8.0 | after `d4 c3` | 4.85M | 0.76M | 4.88M |
+| one thread | after `d4 c3` | 4.75M (0.98) | 0.74M (0.97) | 4.90M (1.00) |
+| threaded file, one thread | after `d4 c3` | 4.63M (0.95) | 0.75M (0.98) | 4.83M (0.99) |
+| 2 threads | after `d4 c3` | 8.72M (1.80) | 1.36M (1.79) | 8.22M (1.69) |
+| 4 threads | after `d4 c3` | 16.50M (3.40) | 2.60M (3.42) | 15.50M (3.18) |
+| 8 threads | after `d4 c3` | 29.62M (6.11) | 4.60M (6.04) | 27.94M (5.73) |
+| 16 threads | after `d4 c3` | 36.32M (7.49) | 5.31M (6.97) | |
+| 0.8.0 | 10 stones | 4.84M | 0.72M | 4.89M |
+| one thread | 10 stones | 4.72M (0.98) | 0.69M (0.97) | 4.93M (1.01) |
+| threaded file, one thread | 10 stones | 4.66M (0.96) | 0.71M (0.99) | 4.81M (0.98) |
+| 2 threads | 10 stones | 8.82M (1.82) | 1.33M (1.87) | 8.26M (1.69) |
+| 4 threads | 10 stones | 16.64M (3.44) | 2.64M (3.69) | 15.91M (3.25) |
+| 8 threads | 10 stones | 30.27M (6.26) | 4.63M (6.48) | 28.65M (5.86) |
+| 16 threads | 10 stones | 36.71M (7.59) | 5.35M (7.48) | |
+
+Time to a depth, as in the entry of 2026-12-06 below: the 30 positions of that entry, one
+timed search of 2,000 ms each, the geometric mean of one thread's time to its deepest depth over
+the threads' time to it, and the same for the exact result over the positions where one thread
+reached it (10, and 2 in Firefox, where it is slower):
+
+| Threads 2 / 4 / 8 | Deepest depth | Exact result |
+|---|---|---|
+| Chromium | 1.49 / 2.16 / 2.61 | 1.60 / 2.73 / 4.03 |
+| Firefox | 1.48 / 2.23 / 3.07 | 1.75 / 2.68 / 4.82 |
+| WebKit | 1.34 / 1.84 / 2.35 | 1.49 / 2.49 / 3.31 |
+
+- The Firefox of the image runs WebAssembly with its baseline compiler only, at a sixth of the
+  others' speed, also when started without Playwright; turning the optimizing compiler on alone
+  stopped the module from loading. Its ratios are of that compiler.
+- The one-thread engine lost 2 to 3% in Chromium and Firefox when the search learned threads,
+  before the package had them, and nothing in WebKit. Chromium, 9 searches each, against
+  0.8.0: 1.00 and 0.99 at 44e647c, 0.97 and 0.97 at a78bc32 (`search with several threads
+  that share the table`), 0.97 at 11d528c; the package with threads gives what the commit
+  before it gave (0.996 to 1.012 in all three browsers). Not looked into further.
+- An engine reused along a game keeps the speedup of timed searches: 4 threads reached the
+  deepest depth of 15 positions of one game, 500 ms each, 1.95 times as fast on one engine and
+  2.01 on a new engine for each (Node 24). A search stopped by `maxDepth` after deeper searches
+  on the same engine is slower on threads than on one, as natively: after `d4 c3`, depth 7
+  alternating with 150 ms searches took 226 to 407 ms on 4 threads and 73 to 285 ms on one
+  (75 and 294 ms on a new engine), with the threads' node counts growing from search to search.
+- Stacks: Emscripten gives each thread `DEFAULT_PTHREAD_STACK_SIZE`, which defaults to the
+  main stack's 1 MiB. Relinked with stack checks and run on 8 threads through deep searches
+  (late positions to their exact result, the deepest at ply 47), 16 KiB passed and 8 KiB
+  overflowed in an opening search: about 0.65 KiB a ply, so 49 plies need about 32 KiB. An
+  overflow without the checks overwrites memory silently, so the file keeps 1 MiB.
+- Headers, in all three browsers unless named: with `Cross-Origin-Opener-Policy: same-origin`
+  and `Cross-Origin-Embedder-Policy: require-corp` on every response, threads work; without
+  them `threadSupport()` gives `not_cross_origin_isolated` and the one-thread engine works as
+  before; with them on the page alone the browsers refuse to start the page's own Worker; with
+  the engine's script alone lacking them, the threads' Workers are refused, which left
+  `createEngine` waiting forever until it watched for that error (now `threads_failed`); with
+  `credentialless` Chromium and Firefox isolate the page and WebKit does not. WebKit also
+  refuses the Workers when its cached script is revalidated by a 304 without the headers,
+  which is what Vite's preview server sends.
+- An engine with threads also works on the page's own thread, where Emscripten waits by
+  spinning, and with Vite 8.4's development server and production build in Chromium and
+  WebKit, with the package's own URLs or `?url` imports.
+- The package is 3,057,785 bytes packed, up from 2,865,206 before the threaded file and
+  2,863,878 in 0.8.0; the threaded `.wasm` is 746,768 bytes (171,054 compressed) and its script
+  61,955. `createEngine` takes 10 to 27 ms in Chromium with 1 to 16 threads, 23 to 34 in
+  Firefox, and 16 to 29 in WebKit with 1 to 8, the files cached.
+
 ## 2026-12-06: do threads speed up an analysis of several lines as much as of one?
 
 To a depth, yes; to the exact result, a little less. The root of a multi-line analysis shares out

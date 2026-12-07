@@ -75,9 +75,116 @@ The 7x7 search keeps what it has searched in a transposition table, which the en
 
 The engine file's memory starts at 32 MiB and grows to at most 2 GiB, so a 1024 MiB table fits with both boards. A browser can refuse to grow it, on a phone for example, and a failed allocation would stop the module, so the engine first grows its memory to hold its tables. When the browser refuses, `createEngine` rejects with an `EngineLoadError` whose `code` is `"out_of_memory"` and whose `reason` names the memory the tables need; another engine with a smaller `hashMb` can then be created. The smoke test shows this in Node limited to 512 MiB a module (`--wasm-max-mem-pages=8192`), where a 1024 MiB table is refused and a 256 MiB one works.
 
+## Threads
+
+`createEngine({ threads })` has that many threads search each 7x7 position together, as the native engine's `--threads` does ([api.md](api.md#minimax-command-line)): they share the table, and the calling thread alone reports and decides `exact`, so a result is called exact on the same terms as with one thread. `threads` is an integer from 1, 1 by default; anything else is a `TypeError`. An engine never has more threads than `threadSupport().maxThreads`, so asking for more is not an error, and `engine.info.threads` reports the threads it has. The 5x5 board is analyzed on one thread, and an engine without the 7x7 board has `threads` 1.
+
+```ts
+import createEngine, { threadSupport } from "@poe2/engine-wasm";
+
+console.log(threadSupport()); // { maxThreads: 8 }, or { maxThreads: 1, code, reason }
+const engine = await createEngine({ wasmUrl, threads: 4 });
+console.log(engine.info.threads, engine.info.maxThreads); // 4 8
+```
+
+With one thread the engine is `poe2-engine.wasm`, the file it is without `threads`, and analyzes as 0.8.0 did. With more, `createEngine` loads a second engine file instead, `poe2-engine-threads.mjs` with `poe2-engine-threads.wasm`, built with WebAssembly's threads: its memory is shared, and each thread after the first is a Worker that runs the same script on that memory. So a page downloads that file only when it asks for more than one thread and can run them. On several threads a search can return a different move, evaluation, or `nodes` from one run to the next, as natively, and `nodes` counts the positions every thread searched; an exact result is the same whatever the threads.
+
+`threadSupport()` says, without downloading anything, how many threads an engine created there can search with: `{ maxThreads }`, the logical processors the browser reports (`navigator.hardwareConcurrency`) up to 16, or `{ maxThreads: 1, code, reason }` with the first of these that holds:
+
+| `code` | Why |
+|---|---|
+| `no_threaded_file` | the package was built without the threaded file |
+| `not_cross_origin_isolated` | the page is not cross-origin isolated (`crossOriginIsolated` is false) |
+| `no_shared_memory` | there is no `SharedArrayBuffer`, or WebAssembly cannot make a shared memory |
+| `no_webassembly_threads` | WebAssembly does not accept a module with a shared memory and an atomic instruction |
+| `no_workers` | `Worker` is not defined where `createEngine` runs |
+| `one_processor` | the browser reports one logical processor |
+
+`engine.info.maxThreads` is what `threadSupport()` returned when the engine was created. A site can ask for `threads` without checking first: where they cannot work it gets the one-thread engine. Each thread is a Worker with its own copy of the engine's code, and each adds less than the one before, so 16 is the most an engine takes. Node has threads without headers.
+
+### Headers
+
+A page is cross-origin isolated, and so can share memory between Workers, when it is served with both of these headers:
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+Under that policy every Worker script needs `Cross-Origin-Embedder-Policy: require-corp` too: the site's own Worker that creates the engine, and `poe2-engine-threads.mjs`, which each of the engine's threads runs. The simplest rule is to send both headers on every response of the site, `304 Not Modified` included. Measured in Chromium 151, Firefox 153, and WebKit 26.5:
+
+- With the headers on the page alone, the page is isolated, but every browser refuses to start the site's Worker.
+- When `poe2-engine-threads.mjs` comes without `Cross-Origin-Embedder-Policy`, the browsers refuse its Workers, and `createEngine` rejects with an `EngineLoadError` whose `code` is `"threads_failed"` instead of waiting for them. The Worker can still create an engine with one thread.
+- WebKit checks the header on a `304 Not Modified` response, not on the copy it cached. A server that sends 304 without the headers (Vite's preview server does) makes WebKit refuse the threads of the second engine with threads, or of the first after a reload: `threads_failed`. Chromium and Firefox use the cached headers.
+- `Cross-Origin-Embedder-Policy: credentialless` isolates the page in Chromium and Firefox but not in WebKit, where `threadSupport()` returns `not_cross_origin_isolated`.
+
+The headers change more than the engine. Under `require-corp` the page loads an image, script, or frame from another origin only when that response has a `Cross-Origin-Resource-Policy` header or is requested with CORS (a `crossorigin` attribute), so embeds, analytics, and images from other hosts can stop loading. Under `same-origin` the page and a window of another origin that it opens, or that opened it, cannot reach each other (`window.opener` is null), which breaks pop-ups that sign in or pay and report back. A site can send the headers on the pages that analyze and nowhere else; the other pages keep working as before.
+
+### Workers
+
+- Call `analyze` from a module Worker, as with one thread. An engine with threads also works on the page's own thread in all three browsers, where its threads wait by spinning, but it blocks the page for the whole search.
+- `createEngine` starts one Worker for each thread after the first, which loads the engine file and waits. A search hands each of them a thread and joins it before `analyze` returns, so `analyze` can be called any number of times in a row without returning to the event loop (tested 30 in a row in each browser and in Node).
+- An engine cannot be deleted: its Workers and its memory last as long as the Worker that created it. Create one engine in a Worker, and terminate that Worker to stop a search, to free the threads, or to change the settings.
+- An engine with more than one thread analyzes one position at a time: `analyze` called from `onProgress` returns the error `invalid_request`, because every thread's Worker is busy and a thread that cannot get one would stop the module. With one thread it works as before.
+- The threaded file's memory starts at 34 MiB, about where the other file's starts, and grows to at most 2 GiB as it does, so `hashMb` up to 1024 works with both boards in either file, and a browser that refuses the memory gets `out_of_memory` in either. Each thread takes a 1 MiB stack from it; the deepest search needs about 32 KiB.
+
+### Bundlers
+
+`index.mjs` names the threaded files as `new URL("./poe2-engine-threads.mjs", import.meta.url)`, which Vite copies into a build like the other files, and imports the script with an `import()` that bundlers are told to leave alone (`/* @vite-ignore */ /* webpackIgnore: true */`): the script must stay a file of its own, because each thread's Worker loads it again by its URL. It must also come from the page's origin, since a browser runs a Worker only from there. With Vite, name the files with `?url` imports, as for `wasmUrl`, and send the headers from the development and preview servers:
+
+```ts
+import createEngine from "@poe2/engine-wasm";
+import wasmUrl from "@poe2/engine-wasm/poe2-engine.wasm?url";
+import threadsScriptUrl from "@poe2/engine-wasm/poe2-engine-threads.mjs?url";
+import threadsWasmUrl from "@poe2/engine-wasm/poe2-engine-threads.wasm?url";
+
+const engine = await createEngine({ wasmUrl, threadsScriptUrl, threadsWasmUrl, threads: 4 });
+```
+
+```js
+// vite.config.js
+const isolation = {
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Embedder-Policy": "require-corp",
+};
+export default { server: { headers: isolation }, preview: { headers: isolation }, worker: { format: "es" } };
+```
+
+This was tested with Vite 8.4, its development server and a production build, in Chromium and WebKit; the packaged URLs also worked without the `?url` imports. Vite warns that the package's `node:url` and `node:fs/promises` are left out of the browser build; the package uses them only in Node. Webpack was not tested.
+
+### Speed
+
+Measured with the package of 0.9.0 in a Worker of an isolated page on the development machine (Ryzen 7 7700: 8 cores, 16 logical processors, of which WebKit reports 8). Positions searched in 1,000 ms after `d4 c3`, median of seven searches, each on a new engine in a new Worker, and in parentheses against 0.8.0:
+
+| Engine | Chromium 151 | Firefox 153 | WebKit 26.5 |
+|---|---:|---:|---:|
+| 0.8.0 | 4.85M | 0.76M | 4.88M |
+| one thread | 4.75M (0.98) | 0.74M (0.97) | 4.90M (1.00) |
+| threaded file on one thread | 4.63M (0.95) | 0.75M (0.98) | 4.83M (0.99) |
+| 2 threads | 8.72M (1.80) | 1.36M (1.79) | 8.22M (1.69) |
+| 4 threads | 16.50M (3.40) | 2.60M (3.42) | 15.50M (3.18) |
+| 8 threads | 29.62M (6.11) | 4.60M (6.04) | 27.94M (5.73) |
+| 16 threads | 36.32M (7.49) | 5.31M (6.97) | |
+
+More positions are not a faster analysis, since threads search some positions twice. How much sooner a timed search reaches a depth, as the geometric mean over 30 positions of the time one thread takes to reach its deepest depth in 2,000 ms divided by the time the threads take, and the same for the exact result, over the 10 positions where one thread reached it (2 in Firefox):
+
+| Threads | Chromium depth | exact | Firefox depth | exact | WebKit depth | exact |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 1.49 | 1.60 | 1.48 | 1.75 | 1.34 | 1.49 |
+| 4 | 2.16 | 2.73 | 2.23 | 2.68 | 1.84 | 2.49 |
+| 8 | 2.61 | 4.03 | 3.07 | 4.82 | 2.35 | 3.31 |
+
+The native engine gets 1.5, 2.2, and 3.2 to a depth and 1.7, 2.9, and 4.8 to the exact result. The Firefox of these tests (the one in Playwright's image) ran WebAssembly with its baseline compiler only, at a sixth of the other browsers' speed; its ratios are of that compiler, and a desktop Firefox was not measured. The row `threaded file on one thread`, an engine `createEngine` never makes, is what the threaded file costs a search: 1 to 5%. The engine with one thread is the same `poe2-engine.wasm` with or without `threads`; it lost 2 to 3% in Chromium and Firefox when the search learned threads, before the package had them, and nothing in WebKit ([research-log.md](research-log.md), 2026-12-07). `createEngine` takes 10 to 27 ms in Chromium with 1 to 16 threads, 23 to 34 in Firefox, and 16 to 29 in WebKit with 1 to 8, once the files are in the browser's cache.
+
+The threaded files, `poe2-engine-threads.wasm` (747 KB, 171 KB compressed) and `poe2-engine-threads.mjs` (62 KB), add 0.8 MB to the package unpacked and 0.19 MB packed: 3.06 MB, up from 2.87. A page that never asks for threads downloads neither.
+
+### Building without threads
+
+The threaded file is built by `wasm/threads.cmake` when the CMake option `POE2_WASM_THREADS` is on, as it is by default. With `-DPOE2_WASM_THREADS=OFF` the package has neither threaded file in its files or `exports`, `threadSupport()` returns `no_threaded_file`, and every engine searches on one thread; `createEngine` still accepts `threads`, `threadsScriptUrl`, and `threadsWasmUrl`. To drop the file for good, set the option's default to `OFF`.
+
 ## Browser support
 
-The engine file, `poe2-engine.wasm`, computes the layer of a `pattern-gain-v2` net ([nets.md](nets.md#the-layer-of-pattern-gain-v2)) with WebAssembly's 128-bit vector instructions. Browsers have them from Chrome 91, Firefox 89, and Safari 16.4, and Node from 16.4; an older browser cannot compile the file. So `createEngine` first asks whether the browser accepts a 31-byte module that uses a vector instruction (`WebAssembly.validate`, which downloads nothing). Where it does not, `createEngine` rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`, before it downloads the engine file or the 5x5 table. (The other code of an `EngineLoadError`, `"out_of_memory"`, is about the [table size](#table-size).) Through 0.7.0 the engine file had no vector instructions and ran in every browser with WebAssembly.
+The engine file, `poe2-engine.wasm`, computes the layer of a `pattern-gain-v2` net ([nets.md](nets.md#the-layer-of-pattern-gain-v2)) with WebAssembly's 128-bit vector instructions. Browsers have them from Chrome 91, Firefox 89, and Safari 16.4, and Node from 16.4; an older browser cannot compile the file. So `createEngine` first asks whether the browser accepts a 31-byte module that uses a vector instruction (`WebAssembly.validate`, which downloads nothing). Where it does not, `createEngine` rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`, before it downloads the engine file or the 5x5 table. (Its other codes are `"out_of_memory"`, about the [table size](#table-size), and `"threads_failed"`, about [threads](#threads).) Through 0.7.0 the engine file had no vector instructions and ran in every browser with WebAssembly.
 
 ```ts
 import createEngine, { EngineLoadError } from "@poe2/engine-wasm";
@@ -99,7 +206,7 @@ The instructions are what makes a net with a layer fast in a browser. Positions 
 | with vector instructions | built-in `run2/g000` | 4.91M (0.89) | 4.94M (0.84) |
 | with vector instructions | `run1/g002` given as `net` | 5.56M (1.01) | 5.80M (0.99) |
 
-Only `engines/minimax/src/gain_layer.cpp` is compiled for the instructions, with `-msimd128 -msse4.1`: the layer's 128-bit code is written as x86 SSE4.1, and Emscripten turns it into WebAssembly's instructions. The JavaScript glue, `poe2-engine.mjs`, is the same file as in 0.7.0. Analyses are the same with either kind of layer code, so two tests guard the vector code. One disassembles the engine file (`llvm-objdump` from the SDK) and fails if it has no vector instruction. The smoke test requires one search with a layer net to give the native engine's move, evaluation, and node count.
+Only `engines/minimax/src/gain_layer.cpp` is compiled for the instructions, with `-msimd128 -msse4.1`: the layer's 128-bit code is written as x86 SSE4.1, and Emscripten turns it into WebAssembly's instructions. The JavaScript glue, `poe2-engine.mjs`, is the same file as in 0.7.0. Analyses are the same with either kind of layer code, so two tests guard the vector code. One disassembles each engine file, the threaded one too (`llvm-objdump` from the SDK), and fails if it has no vector instruction. The smoke test requires one search with a layer net to give the native engine's move, evaluation, and node count.
 
 ## Evaluations and handicaps
 
@@ -148,6 +255,6 @@ const engine = await createEngine({ wasmUrl, net });
 console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256: "…", design: "pattern-gain-v1" }
 ```
 
-`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, and its `boardSizes`.
+`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, its table's `hashMb`, its `threads`, and `maxThreads`.
 
 See [nets.md](nets.md) for the file format and the built-in net.
