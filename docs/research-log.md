@@ -107,8 +107,8 @@ changes which of WebKit's loads revalidates. Setting the headers in a middleware
 own, which then stay on the 304, made the development server and a production build pass in
 Chromium 151, Firefox 153, and WebKit 26.5, so `docs/wasm.md` shows that configuration.
 
-Browsers at the floor, Chrome 91, Firefox 89, and Safari 16.4: Chromium 92.0.4498 (Playwright
-1.12, its oldest), Firefox 89.0 (1.11), and WebKit 16.4 (1.33) each made a shared memory of 1,
+Browsers at the floor, Chrome 91, Firefox 89, and Safari 16.4: Chromium 92.0.4498 (in Playwright
+1.11's image), Firefox 89.0 (1.12's), and WebKit 16.4 (1.33's) each made a shared memory of 1,
 640, and 32,768 pages on a page without the isolation headers, also where `SharedArrayBuffer`
 was hidden (Firefox, WebKit). In each, the engine on one thread returned 0.8.0's result after
 `d4 c3` at depth 6 (`d3`, 5, 176,128 positions), the same after `reset()`, and the error after
@@ -117,6 +117,20 @@ threads. Playwright's Firefox 89 was not isolated with the headers and its WebKi
 `SharedArrayBuffer` even with them, so threads were not tried there. Android and iOS were not
 tested. Where a browser cannot make a shared memory, `createEngine` rejects with
 `unsupported_browser` before it downloads anything.
+
+Chrome 91 is not the floor everywhere, though: on Android it needs 92 for a page without the
+headers. That is from Chromium's source, read for the review of this work, not from a test. At
+91.0.4472.77 WebAssembly's threads are on only with the `WebAssemblyThreads` feature, with
+`SharedArrayBuffer` enabled (on the desktop only, by `SharedArrayBufferOnDesktop`), or in a
+cross-origin isolated page, so Chrome 91 on Android ignores `shared` on a page without the
+headers and the engine rejects with `unsupported_browser`; with the headers it runs. At
+92.0.4515.107 `SharedArrayBuffer` is enabled unconditionally and only its constructor is hidden
+from a page that is not isolated, and the `WebAssemblyThreads` feature is gone at 94. Chromium
+92.0.4498 is a build from before that hiding: `SharedArrayBuffer` was still defined on its plain
+page, so it did not show the case of a hidden constructor. Chromium 94.0.4595.0 (the browser of
+Playwright 1.14's image) does: on a page without the headers `SharedArrayBuffer` was undefined,
+it made the shared memories of 1, 640, and 32,768 pages, and the engine on one thread returned
+0.8.0's result, the same after `reset()`, and the error after `dispose()`.
 
 What cost one thread 2 to 3% in Chromium when the search learned threads (the entry below on
 threads in the browser package) is one call that V8 stopped inlining. Files built without

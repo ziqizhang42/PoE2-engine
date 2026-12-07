@@ -35,7 +35,7 @@ An engine keeps what it has searched for the requests that follow, so a later po
 
 ## Browser support
 
-The engine uses WebAssembly's 128-bit vector instructions and a shared memory, which browsers have from Chrome 91, Firefox 89, and Safari 16.4 (Node from 16.4), on any page. In an older browser `createEngine` downloads nothing and rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`:
+The engine uses WebAssembly's 128-bit vector instructions and a shared memory, which browsers have from Chrome 91, Firefox 89, and Safari 16.4 (Node from 16.4), on any page, except that Chrome on Android makes the shared memory from 92 on a page without the cross-origin isolation headers of [threads](#threads) (from 91 on a page with them; this is from Chromium's source, not tested). In an older browser `createEngine` downloads nothing and rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`:
 
 ```ts
 import createEngine, { EngineLoadError } from "@poe2/engine-wasm";

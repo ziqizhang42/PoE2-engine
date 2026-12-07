@@ -232,10 +232,12 @@ export function threadSupport(): ThreadSupport;
 /**
  * Rejects `createEngine` where the engine cannot run. Its `code` is `"unsupported_browser"` in a
  * browser without WebAssembly's 128-bit vector instructions, which Chrome 91, Firefox 89, Safari
- * 16.4, and Node 16.4 added, or without a shared WebAssembly memory; `"out_of_memory"` when the
- * browser does not give the engine the memory its options need; and `"threads_failed"` when the
- * Workers of an engine with threads do not start, for example because `poe2-engine.mjs` is not
- * served with the header `Cross-Origin-Embedder-Policy`: an engine with one thread may still load.
+ * 16.4, and Node 16.4 added, or without a shared WebAssembly memory, which Chrome on Android makes
+ * from 92 on a page that is not cross-origin isolated (from 91 on one that is); `"out_of_memory"`
+ * when the browser does not give the engine the memory its options need; and `"threads_failed"`
+ * when the Workers of an engine with threads do not start, for example because `poe2-engine.mjs`
+ * is not served with the header `Cross-Origin-Embedder-Policy`: an engine with one thread may
+ * still load.
  */
 export class EngineLoadError extends Error {
   readonly name: "EngineLoadError";
