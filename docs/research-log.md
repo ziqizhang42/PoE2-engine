@@ -31,11 +31,11 @@ The two faults, and the history scores:
 
 What the engine does now:
 
-- Each entry and each bucket records the search that wrote it, in bytes that were padding. An
-  entry an earlier search left for a position the root cannot reach (no orientation of the
-  root's stones fits in its stones, colour by colour) counts as an empty slot, and each bucket
-  chooses its victims afresh in each search. That gives the identity above. Searches are
-  numbered 1 to 255, and the tests check the identity after more searches than that.
+- Each entry records the search that wrote it, in a byte that was padding. An entry an earlier
+  search left for a position the root cannot reach (no orientation of the root's stones fits in
+  its stones, colour by colour) counts as an empty slot, and each bucket chooses its victims
+  afresh in each search. That gives the identity above. Searches are numbered 1 to 255, and the
+  tests check the identity after more searches than that.
 - When the root does not continue the previous root, that is, does not hold its stones, the
   earlier entries it does reach are replaced before the depth rule applies, and the history
   scores are cleared. Otherwise both carry over as before.
@@ -76,13 +76,22 @@ line:
   a new engine, because the timed search before it left what it needs. The timed searches in
   between reach depth 12, where a new engine reaches 11 and before they climbed to 14, because
   the depth-limited search could replace nothing of theirs.
-- A new engine pays for the table's bookkeeping, about half a percent. Over 25 rounds of 1 s
-  searches from two positions, one thread searched 0.991 and 0.995 times the positions a second
-  of the engine before the change (0.995 and 0.998 in another run of 20 rounds). A depth-10
-  search of the position after `d4 c3`, 61.1 million positions in both engines, runs 0.47% more
-  instructions and 1.5% more cycles. Part of the cycles is where the code falls in memory: two
-  builds of a test program that differ only in alignment ran 1.4% slower and 0.4% faster than
-  the old code built the same way. Four threads reach depths 10 and 11 in the same time.
+- A new engine pays nothing for the table's bookkeeping. Over 25 rounds of 1 s searches from two
+  positions, one thread searched 1.001 and 1.000 times the positions a second of the engine
+  before the change. A depth-10 search of the position after `d4 c3`, 61.1 million positions in
+  both engines, runs 0.02% fewer instructions and as many cycles (45.53 billion against 45.60,
+  the means of five interleaved runs). The first version of the change ran 0.47% more
+  instructions and 0.65% more cycles there, with 0.8% more operations dispatched and the same
+  branch misses. Its store worked out a slot and three flags and recorded in the bucket the
+  search that wrote it; it now works out only the slot, returned as a number with one value for
+  none, and a bucket's entries say whether the current search wrote it. Counts by function do not
+  say which part of the 0.47% each change removed, because each build inlines differently: one
+  `nop` in the store of the engine before the change adds 0.1% of instructions, 7.5 times what
+  the `nop` itself executes. On four threads it searches 0.99 times the positions a second of the
+  engine before the change (15 rounds of 1 s, two positions; the first version 0.985). Four
+  threads search ten late positions to their end in the same time (1.00, median of three
+  rounds), and three openings to depth 11 in 1.09 times the time, a median of six rounds that
+  ranged from 0.96 to 1.18, where the engine before the change itself took 51 to 62 s.
 - In games against the engine before the change, one thread each, 64 MiB, on the balanced
   holdout book, it scored 49.95% at 100 ms a move (2,000 games, 999 to 1001, 95% interval 48.0
   to 51.9) and 52.0% at 1 s a move (600 games, 312 to 288, 48.8 to 55.4). Both are rows of kind

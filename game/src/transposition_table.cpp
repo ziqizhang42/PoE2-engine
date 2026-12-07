@@ -65,14 +65,13 @@ void TranspositionTable::clear() noexcept {
       entry.search = 0;
     }
     bucket.next_victim = 0;
-    bucket.search = 0;
   }
   size_ = 0;
   reset_searches();
 }
 
-// Search numbers come round again after 255 searches, so before one would, every entry and bucket
-// is marked 0, older than every number in use, which keeps its search an earlier one.
+// Search numbers come round again after 255 searches, so before one would, every entry is marked 0,
+// older than every number in use, which keeps its search an earlier one.
 void TranspositionTable::begin_search(const RootReach& reach, bool replace_earlier_first) noexcept {
   if (search_ == kLastSearch) {
     mark_all_earlier();
@@ -88,12 +87,13 @@ void TranspositionTable::mark_all_earlier() noexcept {
     for (PackedEntry& entry : bucket.slots) {
       entry.search = 0;
     }
-    bucket.search = 0;
   }
 }
 
+// A table on which no search has begun numbers its entries 1, so an empty slot, numbered 0, is
+// still never the current search's.
 void TranspositionTable::reset_searches() noexcept {
-  search_ = 0;
+  search_ = 1;
   reach_ = RootReach{};
   replaces_earlier_first_ = false;
 }
@@ -136,17 +136,16 @@ bool TranspositionTable::store(PositionKey key, PositionHash hash, Transposition
   value.depth =
       std::clamp(value.depth, 0, static_cast<int>(std::numeric_limits<std::uint8_t>::max()));
   Bucket& bucket = buckets_[bucket_index(hash, buckets_.size())];
-  const std::uint8_t victim = next_victim(bucket);
-  const Placement placement = this->placement(bucket.slots, victim, key, value);
-  if (!placement.stores) {
+  const std::size_t slot = slot_for(bucket.slots, bucket.next_victim, key, value);
+  if (slot == kNoSlot) {
     return false;
   }
 
-  bucket.slots[placement.slot] = packed(key, value);
-  if (placement.fills_empty_slot) {
+  PackedEntry& entry = bucket.slots[slot];
+  if (!occupied(entry)) {
     ++size_;
   }
-  record_write(bucket, victim, placement);
+  entry = packed(key, value);
   return true;
 }
 
@@ -182,21 +181,19 @@ SharedStore TranspositionTable::store_shared(PositionKey key, PositionHash hash,
   for (std::size_t index = 0; index < kWays; ++index) {
     slots[index] = load_shared(bucket.slots[index]);
   }
-  // Only the thread holding the bucket reads or writes the bucket's next_victim and search, so
-  // the sequence orders them as it orders the slots, and no probe reads them. An entry's search
-  // is one of its fields, written and read as the others are.
-  const std::uint8_t victim = next_victim(bucket);
-  const Placement placement = this->placement(slots, victim, key, value);
-  if (placement.stores) {
-    write_shared(bucket.slots[placement.slot], packed(key, value));
-    record_write(bucket, victim, placement);
+  // Only the thread holding the bucket reads or writes its next_victim, so the sequence orders it
+  // as it orders the slots, and no probe reads it. An entry's search is one of its fields, written
+  // and read as the others are.
+  const std::size_t slot = slot_for(slots, bucket.next_victim, key, value);
+  if (slot != kNoSlot) {
+    write_shared(bucket.slots[slot], packed(key, value));
   }
   sequence.store(unlocked + 2, std::memory_order_release);
 
-  if (!placement.stores) {
+  if (slot == kNoSlot) {
     return SharedStore::kRejected;
   }
-  return placement.fills_empty_slot ? SharedStore::kInserted : SharedStore::kReplaced;
+  return occupied(slots[slot]) ? SharedStore::kReplaced : SharedStore::kInserted;
 }
 
 std::optional<TranspositionEntry> TranspositionTable::probe_shared(
@@ -326,72 +323,81 @@ bool TranspositionTable::unreachable(const PackedEntry& entry) const noexcept {
   return entry.search != search_ && !reach_.reaches(entry.key);
 }
 
-std::uint8_t TranspositionTable::next_victim(const Bucket& bucket) const noexcept {
-  return bucket.search == search_ ? bucket.next_victim : std::uint8_t{0};
+// A score from a full search outranks one from a reduced search whatever their bounds, because a
+// full search may not use a reduced score at all, and whatever their depths, so that a deeper
+// reduced score an earlier search left does not keep a full search from storing its own. Within one
+// search the depths never decide it: a search that reduces searches only its last depth in full,
+// and a key's distance from the root is its stone count less the root's, so the full search's
+// depth at a key is at least that of every reduced score there.
+bool TranspositionTable::keeps(const PackedEntry& entry, const TranspositionValue& value) noexcept {
+  const TranspositionValue current = TranspositionTable::value(entry);
+  if (current.reduced != value.reduced) {
+    return value.reduced && current.depth >= value.depth;
+  }
+  return current.depth > value.depth ||
+         (current.depth == value.depth && current.bound == TranspositionBound::kExact &&
+          value.bound != TranspositionBound::kExact);
 }
 
-void TranspositionTable::record_write(Bucket& bucket, std::uint8_t next_victim,
-                                      const Placement& placement) const noexcept {
-  bucket.next_victim = placement.takes_next_victim ? next_victim ^ 1 : next_victim;
-  bucket.search = search_;
+// A bucket that holds no entry of the current search chooses its victims afresh; see
+// Bucket::next_victim. Until it holds one, its next_victim means nothing, so setting it before the
+// store is decided changes nothing if the store is refused. A slot of a one-slot table that is
+// never used stays empty, numbered 0.
+void TranspositionTable::restart_victims_unless_current(const Slots& slots,
+                                                        std::uint8_t& next_victim) const noexcept {
+  if (slots[0].search != search_ && slots[1].search != search_) {
+    next_victim = 0;
+  }
 }
 
-TranspositionTable::Placement TranspositionTable::placement(
-    const Slots& slots, std::uint8_t next_victim, PositionKey key,
-    const TranspositionValue& value) const noexcept {
+std::size_t TranspositionTable::slot_for(const Slots& slots, std::uint8_t& next_victim,
+                                         PositionKey key,
+                                         const TranspositionValue& value) const noexcept {
   const std::size_t ways = active_ways();
   for (std::size_t index = 0; index < ways; ++index) {
     const PackedEntry& entry = slots[index];
     if (!occupied(entry) || entry.key != key) {
       continue;
     }
-
-    const TranspositionValue current = TranspositionTable::value(entry);
-    // A score from a full search outranks one from a reduced search whatever their bounds,
-    // because a full search may not use a reduced score at all, and whatever their depths, so
-    // that a deeper reduced score an earlier search left does not keep a full search from storing
-    // its own. Within one search the depths never decide it: a search that reduces searches only
-    // its last depth in full, and a key's distance from the root is its stone count less the
-    // root's, so the full search's depth at a key is at least that of every reduced score there.
-    if (current.reduced != value.reduced) {
-      if (value.reduced && current.depth >= value.depth) {
-        return {};
-      }
-      return Placement{.slot = index, .stores = true};
+    // The bucket may then hold no entry of the current search, whose victims start afresh.
+    if (entry.search != search_) {
+      return slot_among_earlier(slots, next_victim, key, value);
     }
-    if (current.depth > value.depth ||
-        (current.depth == value.depth && current.bound == TranspositionBound::kExact &&
-         value.bound != TranspositionBound::kExact)) {
-      return {};
-    }
-    return Placement{.slot = index, .stores = true};
+    return keeps(entry, value) ? kNoSlot : index;
   }
 
+  // One compare a slot finds both an empty slot and an entry of an earlier search, since neither
+  // carries the current search's number. Up to the first of them, the slots hold entries of the
+  // current search, so the bucket's next_victim stands, and a bucket whose first slot is empty is
+  // empty and has the next_victim of a new one.
   for (std::size_t index = 0; index < ways; ++index) {
-    if (!occupied(slots[index])) {
-      return Placement{.slot = index, .stores = true, .fills_empty_slot = true};
-    }
     if (slots[index].search != search_) {
-      return placement_among_earlier(slots, next_victim, value);
+      if (!occupied(slots[index])) {
+        return index;
+      }
+      return slot_among_earlier(slots, next_victim, key, value);
     }
   }
-  return placement_by_depth(slots, ways, next_victim, value);
+  return slot_by_depth(slots, ways, next_victim, value);
 }
 
-// Out of line, so that a store that meets only the current search's entries, as most do, saves no
-// registers for the reach test. Inlined into placement(), it made a new engine's search run 1.3%
-// more instructions than before searches were numbered; out of line, 0.8% more.
-[[gnu::noinline]] TranspositionTable::Placement TranspositionTable::placement_among_earlier(
-    const Slots& slots, std::uint8_t next_victim, const TranspositionValue& value) const noexcept {
+std::size_t TranspositionTable::slot_among_earlier(const Slots& slots, std::uint8_t& next_victim,
+                                                   PositionKey key,
+                                                   const TranspositionValue& value) const noexcept {
+  restart_victims_unless_current(slots, next_victim);
   const std::size_t ways = active_ways();
+  for (std::size_t index = 0; index < ways; ++index) {
+    const PackedEntry& entry = slots[index];
+    if (occupied(entry) && entry.key == key) {
+      return keeps(entry, value) ? kNoSlot : index;
+    }
+  }
+
   // An entry the root cannot reach is taken as an empty slot is, in slot order, so that a search
   // whose root reaches nothing in the table fills it as it would an empty one.
   for (std::size_t index = 0; index < ways; ++index) {
-    if (!occupied(slots[index])) {
-      return Placement{.slot = index, .stores = true, .fills_empty_slot = true};
-    }
-    if (unreachable(slots[index])) {
-      return Placement{.slot = index, .stores = true};
+    if (!occupied(slots[index]) || unreachable(slots[index])) {
+      return index;
     }
   }
 
@@ -401,19 +407,18 @@ TranspositionTable::Placement TranspositionTable::placement(
     const bool first_earlier = slots[0].search != search_;
     const bool second_earlier = ways == kWays && slots[1].search != search_;
     if (first_earlier && second_earlier) {
-      return Placement{.slot = slots[0].depth <= slots[1].depth ? std::size_t{0} : std::size_t{1},
-                       .stores = true};
+      return slots[0].depth <= slots[1].depth ? 0 : 1;
     }
     if (first_earlier || second_earlier) {
-      return Placement{.slot = first_earlier ? std::size_t{0} : std::size_t{1}, .stores = true};
+      return first_earlier ? 0 : 1;
     }
   }
-  return placement_by_depth(slots, ways, next_victim, value);
+  return slot_by_depth(slots, ways, next_victim, value);
 }
 
-TranspositionTable::Placement TranspositionTable::placement_by_depth(
-    const Slots& slots, std::size_t ways, std::uint8_t next_victim,
-    const TranspositionValue& value) noexcept {
+std::size_t TranspositionTable::slot_by_depth(const Slots& slots, std::size_t ways,
+                                              std::uint8_t& next_victim,
+                                              const TranspositionValue& value) noexcept {
   const auto eligible = [&value](const PackedEntry& entry) noexcept {
     const int entry_depth = static_cast<int>(entry.depth);
     if (entry_depth > value.depth) {
@@ -427,25 +432,24 @@ TranspositionTable::Placement TranspositionTable::placement_by_depth(
   const bool first_eligible = eligible(slots[0]);
   const bool second_eligible = ways == kWays && eligible(slots[1]);
   if (!first_eligible && !second_eligible) {
-    return {};
+    return kNoSlot;
   }
   if (!first_eligible || !second_eligible) {
-    return Placement{.slot = first_eligible ? std::size_t{0} : std::size_t{1}, .stores = true};
+    return first_eligible ? 0 : 1;
   }
 
   const PackedEntry& first = slots[0];
   const PackedEntry& second = slots[1];
   if (first.depth != second.depth) {
-    return Placement{.slot = first.depth < second.depth ? std::size_t{0} : std::size_t{1},
-                     .stores = true};
+    return first.depth < second.depth ? 0 : 1;
   }
   if (bound(first) != bound(second) &&
       (bound(first) == TranspositionBound::kExact || bound(second) == TranspositionBound::kExact)) {
-    return Placement{
-        .slot = bound(first) == TranspositionBound::kExact ? std::size_t{1} : std::size_t{0},
-        .stores = true};
+    return bound(first) == TranspositionBound::kExact ? 1 : 0;
   }
-  return Placement{.slot = next_victim, .stores = true, .takes_next_victim = true};
+  const std::size_t victim = next_victim;
+  next_victim ^= 1;
+  return victim;
 }
 
 TranspositionTable::PackedEntry TranspositionTable::load_shared(PackedEntry& entry) noexcept {
