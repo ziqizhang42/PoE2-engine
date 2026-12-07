@@ -535,7 +535,8 @@ void Position::make_move_unchecked(int move_index, MoveUndo& undo) noexcept {
   ++ply_;
 }
 
-void Position::unmake_move(const MoveUndo& undo) noexcept {
+// Inlined into the search, which unmakes each move it searches (research log, 2026-12-07).
+[[gnu::always_inline]] void Position::unmake_move(const MoveUndo& undo) noexcept {
   assert(ply_ > 0);
   assert(side_to_move_ == opponent(undo.player));
 

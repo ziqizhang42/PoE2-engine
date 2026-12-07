@@ -644,9 +644,12 @@ struct RootMoveGroup {
 
 class ScoreGainMovePicker final {
  public:
+  // Inlined, as are PositionSymmetryTracker::preview_move and Position::unmake_move, which the
+  // search also calls at every node: a browser's WebAssembly engine keeps no register across a
+  // call (research log, 2026-12-07).
   template <typename Policy, typename State>
-  ScoreGainMovePicker(const Position& position, Bitboard moves, int ply, const Policy& policy,
-                      State& state) {
+  [[gnu::always_inline]] ScoreGainMovePicker(const Position& position, Bitboard moves, int ply,
+                                             const Policy& policy, State& state) {
     Bitboard unselected_moves = moves;
     while (unselected_moves != 0) {
       const int move_index = std::countr_zero(unselected_moves);

@@ -136,7 +136,9 @@ CanonicalPositionView PositionSymmetryTracker::preview_move(Square square) const
   return preview_move(square_index(square));
 }
 
-CanonicalPositionView PositionSymmetryTracker::preview_move(int move_index) const noexcept {
+// Inlined into the search, which previews each move it searches (research log, 2026-12-07).
+[[gnu::always_inline]] CanonicalPositionView PositionSymmetryTracker::preview_move(
+    int move_index) const noexcept {
   assert(move_index >= 0 && move_index < kCellCount);
   const Bitboard live_move = Bitboard{1} << move_index;
   assert((pieces_[0][0] & live_move) == 0);
