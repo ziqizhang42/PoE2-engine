@@ -80,7 +80,7 @@ Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-- The site's own Worker script and `poe2-engine.mjs` need `Cross-Origin-Embedder-Policy` too, and the script must come from the page's origin. When the browser refuses the engine's Workers, `createEngine` rejects with an `EngineLoadError` whose `code` is `"threads_failed"`; an engine with one thread can still be created. Safari refuses them when a `304 Not Modified` response lacks the header, even if the cached response had it.
+- The site's own Worker script and `poe2-engine.mjs` need `Cross-Origin-Embedder-Policy` too, and the script must come from the page's origin. When the browser refuses the engine's Workers, `createEngine` rejects with an `EngineLoadError` whose `code` is `"threads_failed"`; an engine with one thread can still be created. Firefox before 114 has no module Workers, which the threads are, so expect `threads_failed` there on an isolated page (not tested). Safari refuses them when a `304 Not Modified` response lacks the header, even if the cached response had it.
 - `Cross-Origin-Embedder-Policy: credentialless` isolates the page in Chrome and Firefox but not in Safari.
 - Under these headers the page loads images, scripts, and frames from other origins only when they send `Cross-Origin-Resource-Policy` or are requested with CORS, and it cannot reach windows of other origins it opens (sign-in and payment pop-ups).
 - Call `analyze` from a module Worker. The threads start with each search and end before `analyze` returns, so it can be called many times in a row. `engine.dispose()` ends the engine's Workers; terminating the Worker that created the engine does too, and is how to stop a search.

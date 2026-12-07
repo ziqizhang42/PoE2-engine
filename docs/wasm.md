@@ -103,7 +103,7 @@ The package has one engine file, `poe2-engine.mjs` with `poe2-engine.wasm`, buil
 | `no_workers` | `Worker` is not defined where `createEngine` runs |
 | `one_processor` | the browser reports one logical processor |
 
-`engine.info.maxThreads` is what `threadSupport()` returned when the engine was created. A site can ask for `threads` without checking first: where they cannot work the engine searches on one thread. Each thread is a Worker with its own copy of the engine's code, and each adds less than the one before, so 16 is the most an engine takes. Node has threads without headers.
+`engine.info.maxThreads` is what `threadSupport()` returned when the engine was created. A site can ask for `threads` without checking first: where these checks find that they cannot work, the engine searches on one thread. A browser can pass the checks and still not start the Workers, and then `createEngine` rejects with `threads_failed` ([headers](#headers)); create the engine again with one thread. Firefox before 114 is expected to do that on an isolated page, because the threads' Workers are module Workers, which it does not have. That was not tested: the Firefox 89 of the tests did not isolate a page that sent the headers. Each thread is a Worker with its own copy of the engine's code, and each adds less than the one before, so 16 is the most an engine takes. Node has threads without headers.
 
 ### Headers
 
