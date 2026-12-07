@@ -690,6 +690,16 @@ const withoutScript = await createEngine({ scriptUrl: `${packageDirectory}/poe2-
 assert.equal(withoutScript.analyze({ moves: ["d4", "c3"], maxDepth: 3, searchTimeMs: 60000 }).ok, true);
 withoutScript.dispose();
 
+// The engine's memory cannot grow, so the heaviest kind of request runs on an engine of the default
+// options: five lines searched to the end of the game.
+const heaviest = await createEngine();
+const lateGame = ["d4", "d3", "d5", "c4", "e5", "c3", "c5", "e3", "b5", "f5", "f3", "e4", "c2", "b3",
+  "d6", "b4", "f4", "e2", "a5", "a3", "e6", "f6", "d2", "b2", "b6", "c6", "f2", "f1", "c7", "g3", "d7",
+  "e7"];
+const toTheEnd = heaviest.analyze({ moves: lateGame, multiPv: 5, maxDepth: 49, searchTimeMs: 600000 });
+assert.deepEqual([toTheEnd.ok, toTheEnd.exact, toTheEnd.lines.length], [true, true, 5]);
+heaviest.dispose();
+
 // The memory is shared, and is made as large as the options need and no larger: the tables, 16 MiB
 // for the rest, 32 MiB more with the 5x5 board, and 2 MiB for each helper thread.
 const Memory = WebAssembly.Memory;

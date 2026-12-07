@@ -61,11 +61,40 @@ The memory is now made by the package, at the size an engine's options need:
   largest size, so a memory whose largest size was the need could not grow, and with 16
   threads, a 1024 MiB table, and both boards the module stopped. The memory now starts at its
   largest size and never grows. Only the pages the engine writes take memory from the system.
-- What the engines need, the smallest memory with which `createEngine` and a search succeed in
-  Node (bisected): 19 MiB by default, 35 with 16 threads, 1,027 with a 1024 MiB table, 1,043 with
-  both, 58 with the 5x5 board alone, 74 with both boards, 80 with both boards and 16 threads, and
-  1,088 with all of these. The package gives 16 MiB besides the tables, 32 MiB more with the 5x5
-  board, and 2 MiB for each thread after the first: 32, 62, 1,040, 1,070, 80, 96, 126, and 1,134.
+- What the engines need, the smallest memory with which `createEngine` and the heaviest requests
+  succeed in Node (bisected to 1 MiB, Node 24): five lines from the empty board for 10 s, five
+  lines from a position of 30 stones to the end of the game (17 plies, 39 s on one thread), a
+  10 s search after `d4 c3`, and 30 timed analyses in a row along one game, on one thread or 16
+  as the options say; with the 5x5 board first 25 lines of a position of 8 stones after seven
+  other positions. Against what the package gives (16 MiB besides the tables, 32 MiB more with
+  the 5x5 board, and 2 MiB for each thread after the first):
+
+  | Options | Need (MiB) | Given (MiB) |
+  |---|---:|---:|
+  | default | 19 | 32 |
+  | a net given as `net` | 20 | 32 |
+  | 16 threads | 35 | 62 |
+  | 1024 MiB table | 1,027 | 1,040 |
+  | 1024 MiB table, 16 threads | 1,043 | 1,070 |
+  | 5x5 board alone | 58 | 80 |
+  | both boards | 74 | 96 |
+  | both boards, 16 threads | 80 | 126 |
+  | all of these, with or without a net | 1,088 | 1,134 |
+
+  Short searches needed the same (19, 35, 1,027, 1,043, 58, 74, 80, 1,088), so what a search
+  needs does not grow with its length, its lines, or the analyses before it: the need is the
+  tables, about 3 MiB for the rest, and on threads about 1 MiB for each helper's stack, taken
+  when a search starts its helpers. A smoke-test case runs five lines to the end of the game on
+  an engine of the default options.
+- Running out during `analyze`, with a memory forced below the need: on one thread `createEngine`
+  already refuses (`out_of_memory`, as it checks room for the tables and 1 MiB more), but on 2
+  and 16 threads it succeeds and the search fails as it starts its helpers. With 16 threads in
+  20 MiB, `analyze` threw `RuntimeError: Aborted()`; in 30 to 34 MiB, and with 2 threads in
+  19 MiB, it threw embind's `BindingError: parameter 0 has unknown type`, because Emscripten's
+  `pthread_create` does not check the allocation of a thread's stack (`memset` on what
+  `malloc` returned) and the thread was laid out from address 0, over the engine's data; a build
+  with assertions stops there instead (`Aborted(Assertion failed ...)`). Every later `analyze`
+  of that engine threw, `reset()` and `dispose()` returned, and a new engine analyzed normally.
 - A request the browser cannot meet rejects with `out_of_memory` before anything is downloaded.
   Tested with a `WebAssembly.Memory` that refuses more than 200 MiB, and in Node limited to
   512 MiB a module. A phone was not tested.
