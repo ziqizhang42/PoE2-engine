@@ -101,13 +101,96 @@ a4`:
 - LLVM's inlining threshold raised from 225 to 500 (`-mllvm -inline-threshold=500`, compiler and
   link): Chromium, Node, and Firefox gain about 2%, but WebKit loses (a third run gave -0.2 and
   -0.2%), so it is not kept; the file would grow to 1,079,030 bytes. At 325 it gained nothing
-  anywhere (Chromium +0.1 and +0.3%, WebKit +0.5 and -1.4%, Node 0.0 and +0.3%).
+  anywhere (Chromium +0.1 and +0.3%, WebKit +0.5 and -1.4%, Node 0.0 and +0.3%). Which of the
+  calls it inlines carry the gain and which the loss is below.
 - Not kept, each against the package before this entry, in Node: `wasm-opt -O4` on the engine
   file, 0.0 and 0.0%; `wasm-opt -O3` once more, +1.1 and +0.5%; `wasm-opt` inlining functions
   with loops up to 2,000 instructions, +1.6 and +1.8% for a file 2.3 times as large;
   `-sBINARYEN_IGNORE_IMPLICIT_TRAPS`, +0.3 and -0.1%. Non-trapping conversions and sign
   extension are on already, and with no indirect call in the search, visibility and whole-program
   devirtualization were not tried.
+
+Then the source, one source for both builds. A change is kept if every analysis stays the same
+(the comparison with 0.8.0 agrees on its 66 requests and 188 progress reports, and natively the
+depth-10 search after `d4 c3` still visits 61,125,638 positions), the native release build gets
+no slower, and one thread gains at least 1% in two of Chromium, WebKit, Node, and Firefox and
+loses in none. Positions a second against the package before it, as above but of 13 searches (in
+brackets, a second run of 13), and the native release build's instructions and cycles for that
+depth-10 search (median of 5 interleaved runs; 121.28 and 45.4 billion before):
+
+| Change | Position | Chromium | WebKit | Node | Firefox | Firefox baseline | Native instructions | Native cycles |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| changed gains' thresholds set without branches | after `d4 c3` | +1.4 (+2.9) | +2.5 (+1.8) | +2.2 (+3.1) | +1.8 (+3.0) | -0.8 (+0.3) | -1.6% | -2.4% |
+| | second | +1.9 (+2.6) | +2.1 (+1.9) | +3.3 (+3.7) | +2.1 (+2.8) | +0.9 (-1.0) | | |
+| three calls inlined into the search | after `d4 c3` | +4.0 (+2.8) | +2.0 (+2.9) | +1.9 (+2.3) | +3.3 (+3.0) | +2.8 (+1.8) | -3.2% | -0.9% |
+| | second | +3.4 (+3.4) | +3.0 (+2.8) | +2.8 (+1.6) | +3.2 (+3.0) | +1.0 (+3.7) | | |
+
+- `MoveGains::advance` gives each square whose gain the move may have changed its new gain, and
+  sets or clears the square in the four bitboards of the squares whose gain reaches 2, 4, 8, and
+  16. Written as a choice for each bitboard, that compiled to a chain of branches, which V8 joins
+  with register moves at every turn of the loop. The changed squares are now cleared in all four
+  first, so that each gain only sets bits, without a branch.
+- `[[gnu::always_inline]]` on the move picker's constructor, `PositionSymmetryTracker::preview_move`,
+  and `Position::unmake_move`, which the search calls at every node it expands or for every move
+  it searches. V8 keeps no register across a call, and `preview_move` returns its 32-byte view
+  through memory. Each call of the search inlined alone, on the package with the evaluation change
+  below, which is not kept (9 searches, Node 7; after `d4 c3`, then the second position), with
+  the native release build's instructions:
+
+| Inlined alone | Chromium | WebKit | Node | Firefox | Native instructions |
+|---|---:|---:|---:|---:|---:|
+| the move picker's constructor | +1.6, +1.1 | +1.7, +1.0 | +0.9, +1.3 | +2.2, +0.4 | -2.1% |
+| `PositionSymmetryTracker::preview_move` | +1.4, +0.8 | +0.2, +1.1 | +0.3, +0.7 | +1.5, +0.6 | -0.5% |
+| `Position::unmake_move` | +1.2, +0.6 | +1.7, +1.6 | -0.3, +0.1 | -0.2, +0.4 | -0.4% |
+| `ScoreGainMovePicker::next` | +2.0, +1.4 | +0.1, -0.6 | +0.5, +1.7 | -1.3, -1.8 | -0.7% |
+| `Position::make_move_unchecked` | +1.0, -0.4 | +1.7, +0.8 | +0.1, +1.1 | +0.4, -0.5 | +0.1% |
+| `MoveGains::advance` | +1.1, +0.1 | -1.2, -0.5 | -0.9, +0.7 | +0.2, -0.3 | +0.1% |
+| `TranspositionTable::slot_for` | -0.6, -1.0 | -0.3, -0.4 | -0.7, -0.6 | -1.3, -1.8 | +0.5% |
+
+  The first three lose nowhere beyond the spread of the runs and save native instructions;
+  inlined together, they give the second row of the table above. The threshold of 500 inlined
+  `advance`, `next`, and the picker's constructor into `negamax` and none of the others: `next`
+  and the constructor carry V8's gain, and `advance` is WebKit's loss. The three are inlined
+  wherever they are called, also outside the search, so the engine file grows from 866,012 to
+  1,059,475 bytes (188,587 to 207,240 compressed; the constructor alone adds 33 KB,
+  `preview_move` 75, and `unmake_move` 85), and the package to 2,932,309 bytes packed. Against
+  0.8.0, one thread now searches 1.10 and 1.11 times the positions in Chromium and in WebKit,
+  1.25 and 1.26 in Firefox (1.06 and 1.06 with its baseline compiler), and 1.15 and 1.16 in
+  Node (13 searches, after `d4 c3` and the second position).
+- Not kept:
+  - The evaluation's ranks in locals. Of the module's stack, the evaluation sets up 48 bytes at
+    every call for the four largest gains of each player (`RankedGains`) of a net without a
+    layer, and 208 more with the layer, for the ranks again and the closure value with the 19
+    gain summaries. The ranks are in memory because a loop sets the ranks that no candidate takes
+    through a variable index; started at one, with the fourth cleared when three squares are
+    empty, they are locals, and only the summaries' 160 bytes remain. The native build then runs
+    0.75% fewer instructions, but one thread gains under 1% in three runs of 13 searches against
+    the package before it: Chromium +1.6, +1.4, and +0.4% (second position +0.6, +0.7, +0.8),
+    WebKit +0.3, +0.6, +0.2 (+0.3, +0.9, +0.6), Node +0.8, +1.0, +1.4 (+0.9, -0.1, +0.9), and
+    Firefox -0.7 and +0.3 (-0.2, +0.4; one run failed). It is
+    `build/threads/native-gap/evaluation-ranks-in-locals.patch`.
+  - The gain summaries in locals. They are passed by reference to `gain_layer_residual`, in
+    another file, which link-time optimization does not inline (Binaryen inlines it afterwards,
+    once LLVM has put them in memory). `[[gnu::always_inline]]` on it leaves the engine file the
+    same byte for byte and costs the native build 0.5% more instructions. The layer's 16 input
+    pairs (64 bytes) stay in memory by design: the loop over them is kept rolled, and each is
+    read with one load and splat. The ranking's vectors are all locals.
+  - Canonical keys compared without a branch (`lhs.low < rhs.low + (lhs.high < rhs.high)`, about
+    half of V8's instructions for the two comparisons): Node +0.5 and +1.7% (7 searches), but
+    the native build runs 0.7% more instructions (`key-comparison-borrow.patch`).
+  - The search's lambda that searches one move inlined into `negamax` too: Node +1.4 and +1.4%
+    and the native build 1.5% fewer instructions, but Chromium -0.5 and -0.8%, WebKit +0.6 and
+    -0.2%, and Firefox -0.3 and +1.3% (13 searches), for a file 108 KB larger
+    (`search-move-inlined.patch`).
+  - The move picker's 49 moves left unset instead of cleared at every node: Node -0.6 and +0.5%
+    (7 searches), and the native build 0.06% fewer instructions.
+- What else passes through memory at every position, natively too: the search's result,
+  `std::optional<NodeResult>`, 20 bytes, more than the 16 that x86-64 returns in registers; the
+  child's view, 32 bytes passed by value to `negamax`; and the `MoveUndo` that
+  `make_move_unchecked` fills. The 144 bytes `negamax` copies are both players' 36 line patterns
+  (`LinePatterns`), and the 98 `advance` copies are both players' gains on the 49 squares. A
+  node that is expanded reads all of both; at a leaf the evaluation reads only the side to move's
+  patterns, so about nine of the eighteen vector instructions of that copy move nothing used.
 
 ## 2026-12-07: what does one engine file with threads cost the browser package?
 
