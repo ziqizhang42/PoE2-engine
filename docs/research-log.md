@@ -4,6 +4,79 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-07: why does a thread search fewer positions in WebKit and Firefox?
+
+Mostly because of the table's atomic accesses, of which there were many. In the package of
+81ee353, each of 2 threads searched 0.91 of one thread's positions a second in Chromium 151, as
+natively (0.88), but 0.81 in WebKit 26.5 and 0.79 in Firefox 153 (a Mozilla build started
+without remote control); each of 4 threads 0.86 to 0.88, 0.76 to 0.78, and 0.78 (0.83 natively).
+Threads that search together read and write the table under a sequence lock, and they read an
+entry as seven atomic loads, one a field, and wrote it as seven atomic stores: a probe took up
+to 16 atomic accesses and a store up to 24. WebAssembly's atomics are all sequentially
+consistent. x86-64 makes an acquire load and a release store plain moves, so natively those
+accesses cost nothing extra, while WebKit's optimizing compiler, as its source is today, makes
+an atomic store an exchange and marks an atomic load as a fenced access, and SpiderMonkey asks
+for a store-load barrier after every atomic store, which x86 gives only with a fence or a locked
+instruction. The table now reads and writes an entry as three 64-bit words, the key's two and
+its last eight bytes (score, depth, move, flags, and search), under the same lock, so a probe
+still never accepts an entry another thread was writing. A probe loads a slot's second key word
+only when the first matches and the third word only for its own key, so it takes at most 8
+atomic accesses, and 3 for most misses; a store takes at most 12. On 2 and 4 threads WebKit
+searches 10 to 12% more positions a second, Firefox 5 to 9% more, and Chromium 2% more; one
+thread and the native engine are unchanged.
+
+Measured with experiment builds, never committed, in the harness of the entries below: a Worker
+of an isolated page, positions searched in 1,000 ms after `d4 c3` and from 10 stones (`a1 g7 d4
+b6 f2 c3 e5 d2 d6 b4`), median of seven searches, each on a new engine. One thread running the
+threads' code without helpers (the shared table operations, the busy positions, and the stop
+checks), against one thread of 81ee353, which runs none of it:
+
+| One thread with the threads' code | Chromium | WebKit | Firefox |
+|---|---:|---:|---:|
+| 81ee353 | 0.94 / 0.95 | 0.85 / 0.85 | 0.79 / 0.79 |
+| slots read and written without atomics | 0.99 / 0.99 | 0.97 / 0.97 | 0.93 / 0.92 |
+| the unshared table operations instead | 0.99 / 0.99 | 0.98 / 0.99 | 0.99 / 0.99 |
+| three words (now; a second run) | 0.99 / 0.98 | 0.93 / 0.94 | 0.86 / 0.87 |
+
+On threads, positions a second of 81ee353, and what each variant adds (the three-word rows are
+from the second run, against 81ee353 in it):
+
+| | Chromium | WebKit | Firefox |
+|---|---:|---:|---:|
+| 2 threads, 81ee353 | 9.75M / 9.83M | 8.80M / 8.89M | 8.45M / 8.40M |
+| slots without atomics | +5.1% / +4.7% | +16.2% / +16.6% | +14.7% / +15.5% |
+| unshared operations | +6.4% / +5.9% | +16.9% / +17.9% | +22.1% / +24.2% |
+| three words (now) | +2.4% / +2.1% | +9.9% / +11.4% | +7.0% / +8.7% |
+| 4 threads, 81ee353 | 18.55M / 18.80M | 16.58M / 17.10M | 16.69M / 16.75M |
+| slots without atomics | +4.5% / +5.4% | +15.6% / +16.0% | +9.6% / +11.0% |
+| unshared operations | +5.0% / +6.1% | +18.2% / +17.8% | +18.2% / +19.3% |
+| three words (now) | +2.0% / +1.8% | +10.4% / +11.5% | +5.2% / +5.7% |
+
+- The helpers search as fast as the calling thread: counted alone, the calling thread searched
+  0.99 to 1.00 of an equal share of the positions on 2 and 4 threads in all three browsers. What
+  a thread loses is in the code every thread runs, not in the Workers.
+- Slots without atomics are a data race, and the unshared operations can read half of one entry
+  and half of another, so neither is usable; they bound what fewer accesses can give. The three
+  words get about two thirds of the first bound in WebKit and half of it in Firefox. Firefox also
+  pays for the sequence's own accesses, 6 to 7 points of one thread against 0 to 2 in WebKit and
+  Chromium. With the lock kept, the threads' code still costs one thread about 13% in Firefox,
+  6 to 7% in WebKit, and 1 to 2% in Chromium.
+- Time to a depth, over the 30 positions of the entry of 2026-12-06 searched for 2,000 ms, one
+  run each: on 2, 4, and 8 threads WebKit reaches it 1.44, 2.05, and 2.54 times as fast as one
+  thread, where 81ee353 took 1.27, 1.76, and 2.27, measured the same way the same day; Firefox
+  1.31, 1.83, and 2.31 (1.14, 1.70, 2.11); and Chromium 1.45, 2.19, and 2.61 (1.48, 2.00, 2.47).
+- Not kept: a store that writes only the third word when it replaces the entry of its own key
+  (0.99 to 1.01 of three words in WebKit and Firefox), and the writer reading the slots of the
+  bucket it holds without atomics, which is no data race, since another writer waits for the
+  sequence and a probe only reads: 2.0 to 2.9% more on 2 and 4 threads in WebKit (13 searches),
+  -0.7 to +1.0% in Firefox and Chromium (`build/threads/native-gap/writer-reads-plain.patch`).
+- Natively, one thread searches the same 61,125,638 positions to depth 10 after `d4 c3`, with
+  0.04% fewer instructions and the same cycles. 2 and 4 threads search 0.3 to 1.4% more positions
+  a second (16 MiB table, nine searches of 1,000 ms) and reach a depth as soon: over the 30
+  positions of the entry of 2026-12-06, 1.55 and 2.25 times as fast as one thread in 2,000 ms,
+  where 81ee353 took 1.53 and 2.23, and over 120 searches of 100 ms 1.49 and 2.24, where it took
+  1.47 and 2.16.
+
 ## 2026-12-07: where does the browser package lose a quarter of native speed?
 
 One thread of the package searched about 5.0M positions a second in Chromium 151 and WebKit
