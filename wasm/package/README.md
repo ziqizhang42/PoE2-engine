@@ -29,11 +29,13 @@ const result = engine.analyze(
 
 Successful responses contain ranked `lines`, `completedDepth`, cumulative `nodes`, and `exact`; failures contain a structured `error`. `lines` remains in engine preference order, so do not re-sort it numerically.
 
+An engine keeps what it has searched for the requests that follow, so a later position of the same game is searched sooner. `engine.reset()` forgets it: the next request returns exactly what it would on a new engine. `engine.dispose()` frees the engine's memory and ends its threads' Workers; afterwards `analyze` returns `invalid_request` and `reset` throws. To change `threads` or `hashMb`, dispose of the engine and create another.
+
 `evaluationHalfPoints` is twice Player 1's final points minus Player 2's, less the handicap: positive favors Player 1, and 0 is a draw. `handicapHalfPoints` (0–1000, default 11, the game's 5.5 points) shifts every evaluation and changes no move. `exact` is true when an evaluation is the result of perfect play and false when it is the engine's estimate: always true on 5x5, and true on 7x7 when the search reached the end of the game with every move searched in full.
 
 ## Browser support
 
-The engine uses WebAssembly's 128-bit vector instructions, which browsers have from Chrome 91, Firefox 89, and Safari 16.4 (Node from 16.4). In an older browser `createEngine` downloads nothing and rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`:
+The engine uses WebAssembly's 128-bit vector instructions and a shared memory, which browsers have from Chrome 91, Firefox 89, and Safari 16.4 (Node from 16.4), on any page. In an older browser `createEngine` downloads nothing and rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`:
 
 ```ts
 import createEngine, { EngineLoadError } from "@poe2/engine-wasm";
@@ -55,7 +57,7 @@ const engine = await createEngine({ wasmUrl, hashMb: 256 });
 console.log(engine.info.hashMb); // 256
 ```
 
-When the browser does not give the engine the memory, `createEngine` rejects with an `EngineLoadError` whose `code` is `"out_of_memory"`; a `hashMb` that is not an integer from 1 through 1024 is a `TypeError`. The 5x5 board's search takes 32 MiB whatever `hashMb` is.
+The engine's memory is made once, as large as its options need: the tables, 16 MiB for the rest, 32 MiB more with the 5x5 board, and 2 MiB for each thread after the first. When the browser does not give it, `createEngine` rejects, before it downloads anything, with an `EngineLoadError` whose `code` is `"out_of_memory"`; a `hashMb` that is not an integer from 1 through 1024 is a `TypeError`. The 5x5 board's search takes 32 MiB whatever `hashMb` is.
 
 ## Threads
 
@@ -64,25 +66,24 @@ When the browser does not give the engine the memory, `createEngine` rejects wit
 ```ts
 import createEngine, { threadSupport } from "@poe2/engine-wasm";
 import wasmUrl from "@poe2/engine-wasm/poe2-engine.wasm?url";
-import threadsScriptUrl from "@poe2/engine-wasm/poe2-engine-threads.mjs?url";
-import threadsWasmUrl from "@poe2/engine-wasm/poe2-engine-threads.wasm?url";
+import scriptUrl from "@poe2/engine-wasm/poe2-engine.mjs?url";
 
 console.log(threadSupport()); // { maxThreads: 8 }, or { maxThreads: 1, code: "not_cross_origin_isolated", reason: "…" }
-const engine = await createEngine({ wasmUrl, threadsScriptUrl, threadsWasmUrl, threads: 4 });
+const engine = await createEngine({ wasmUrl, scriptUrl, threads: 4 });
 console.log(engine.info.threads); // 4
 ```
 
-With one thread the engine is `poe2-engine.wasm` and analyzes as before. With more it is `poe2-engine-threads.mjs` and `poe2-engine-threads.wasm`, and each thread after the first is a Worker running that script, which needs a cross-origin isolated page. Send these headers on every response of the site, `304 Not Modified` included:
+The engine is one file, `poe2-engine.mjs` with `poe2-engine.wasm`. With one thread it starts no Worker, runs on any page, and a request on a new engine, or after `reset()`, returns what it returned in 0.8.0. With more, each thread after the first is a Worker running `poe2-engine.mjs`, which needs a cross-origin isolated page; `scriptUrl` names that file where the package's own URL does not. Send these headers on every response of the site, `304 Not Modified` included:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-- The site's own Worker script and `poe2-engine-threads.mjs` need `Cross-Origin-Embedder-Policy` too, and the script must come from the page's origin. When the browser refuses the engine's Workers, `createEngine` rejects with an `EngineLoadError` whose `code` is `"threads_failed"`; an engine with one thread can still be created. Safari refuses them when a `304 Not Modified` response lacks the header, even if the cached response had it.
+- The site's own Worker script and `poe2-engine.mjs` need `Cross-Origin-Embedder-Policy` too, and the script must come from the page's origin. When the browser refuses the engine's Workers, `createEngine` rejects with an `EngineLoadError` whose `code` is `"threads_failed"`; an engine with one thread can still be created. Safari refuses them when a `304 Not Modified` response lacks the header, even if the cached response had it.
 - `Cross-Origin-Embedder-Policy: credentialless` isolates the page in Chrome and Firefox but not in Safari.
 - Under these headers the page loads images, scripts, and frames from other origins only when they send `Cross-Origin-Resource-Policy` or are requested with CORS, and it cannot reach windows of other origins it opens (sign-in and payment pop-ups).
-- Call `analyze` from a module Worker. The threads start with each search and end before `analyze` returns, so it can be called many times in a row. The engine and its Workers last as long as the Worker that created it: create one engine per Worker and terminate that Worker to stop a search or free the threads.
+- Call `analyze` from a module Worker. The threads start with each search and end before `analyze` returns, so it can be called many times in a row. `engine.dispose()` ends the engine's Workers; terminating the Worker that created the engine does too, and is how to stop a search.
 - An engine with more than one thread analyzes one position at a time: `analyze` called from `onProgress` returns `invalid_request`.
 - In Vite, send the headers from `server.headers` and `preview.headers` and name the files with `?url` imports as above. Vite's preview server sends 304 responses without the headers.
 
