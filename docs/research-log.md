@@ -6,41 +6,105 @@ the question, what was measured, and the conclusion drawn from it. Release notes
 
 ## 2026-12-07: what does it cost to reuse an engine for unrelated positions?
 
-Several times the positions once the table is full, because the table keeps the entries of
-earlier searches and a new search has no way to replace them first. A larger table or a new
-game removes the cost; nothing was changed.
+Nothing now. A search whose root reaches nothing that earlier searches left searches exactly as
+on a new engine: the same positions and the same result. Before, ten unrelated late positions in
+a row on one engine took 1.95 times the positions of a new engine for each at 64 MiB, and 4.94
+times with two lines at 16 MiB, as in the browser package, through two faults in how the table
+replaced its entries and, for about a tenth of it, the history scores the engine carried over.
+The table now knows which search stored each entry ([api.md](api.md#transposition-table)). The
+same rules make the positions of one game, searched one after another, cheaper than on new
+engines, though not the same as on them.
 
-Ten unrelated positions of 31 stones (the late positions of the entry of 2026-12-06 below),
-searched one after another to their exact result on one engine and one thread, against a fresh
-engine for each:
+The two faults:
 
-| Engine | Positions searched, times a fresh engine's | Geometric mean |
-|---|---|---:|
-| Native, one line, 64 MiB table | 1.0 1.1 1.2 1.3 1.8 2.0 2.3 3.1 4.0 4.6 | 1.95 |
-| Native, one line, 2,048 MiB table | 1.0 1.1 1.1 0.9 1.1 1.1 1.0 1.2 1.0 1.2 | 1.06 |
-| Native, one line, `newgame` before each | 1.0 for all but the last, 0.9 | 0.98 |
-| Browser package 0.9.0 in Node 24, two lines, 16 MiB table | 1.0 1.8 2.8 4.5 6.0 3.8 7.5 13.1 19.3 9.2 | 4.94 |
+- Old entries crowded out new ones. The table kept the deeper of two entries and knew nothing of
+  age, so the deep entries that earlier searches left refused the mostly shallow entries of a new
+  search. Over the ten unrelated positions at 64 MiB, the share of a search's stores the table
+  refused rose from 13% in the second search to 97% in the tenth, where a new engine refuses 1
+  to 8%, and 99.9% of the table was out of the tenth root's reach. At 16 MiB it reached 99.8%.
+- A deeper reduced score refused a full search's score at the same key, though the full search
+  may not use the reduced one. A depth-7 search between timed searches of the same position, as
+  a site does that shows a quick depth before a timed analysis, had 80 to 94% of its stores
+  refused for this reason on four threads, so the threads shared nothing, and it took 240 to 320
+  ms where a new engine takes about 43.
+- The history scores, halved and not cleared for an unrelated root, cost another 8 to 10%.
 
-- The exact values are the same on a reused and on a fresh engine in every case. A fresh
-  native engine needs 1.8 to 4.0 million positions for these, and a fresh browser engine with
-  two lines 4.2 to 22.6 million, many times what its 16 MiB table holds.
-- It is the table and not the history scores, which `newgame` also clears: the large table
-  alone removes the cost.
-- 0.8.0 does the same: its package needed 192 million positions for the last position after
-  the other nine, where a fresh engine needs 12 million.
-- The browser package never starts a new game, so a site has two ways around it today: a
-  larger table (`hashMb`, from 0.9.0) or a new engine for an unrelated position. A game analyzed
-  move by move is another case, since its positions share most of their tree; it was not
-  measured here.
-- Not built: an age on each entry, which a new search raises, so that a search replaces the
-  entries of older searches first, as chess engines do; or the browser adapter clearing the
-  table when a request does not continue the position before it. Either changes what a reused
-  engine returns at a fixed node count.
-- How it was found: a browser check gives one thread 120 s for each of these positions on one
-  reused engine. The Firefox of the test image, which runs WebAssembly at a sixth of the other
-  browsers' speed, needed 90 s for the last one in one run and more than the 120 s in another
-  (a timed search before them makes the positions it needs vary from run to run), so the check
-  passed twice and then failed with an estimate where it expected the exact result.
+What the engine does now:
+
+- Each entry and each bucket records the search that wrote it, in bytes that were padding. An
+  entry an earlier search left for a position the root cannot reach (no orientation of the
+  root's stones fits in its stones, colour by colour) counts as an empty slot, and each bucket
+  chooses its victims afresh in each search. That gives the identity above. Searches are
+  numbered 1 to 255, and the tests check the identity after more searches than that.
+- When the root does not continue the previous root, that is, does not hold its stones, the
+  earlier entries it does reach are replaced before the depth rule applies, and the history
+  scores are cleared. Otherwise both carry over as before.
+- At one key a full search's score replaces a reduced one whatever their depths. Within one
+  search that decides nothing, so a new engine, and one after `newgame`, searches as before.
+
+Measured by positions searched on one thread, against a new engine for each position, along five
+games of the engine's self-play: exact searches from 30 stones on, and node budgets of 700,000
+and 7 million positions, searched the way timed searches are, standing for 100 ms and 1 s.
+Exact cells give the positions of the whole sequence against new engines and the largest ratio
+for one position of at least 100,000; budget cells give the mean change in completed depth and
+the share of positions a depth shallower. Each rule tried clears the history scores off the
+line:
+
+| Sequence (table, lines) | Before | Clear the table off the line | Age first | Reach only | Age first always | Now |
+|---|---|---|---|---|---|---|
+| exact, five games in a row (16 MiB, 1) | 4.77 / 13.7 | 0.80 / 2.9 | 1.81 / 5.7 | 0.72 / 1.1 | 0.73 / 1.2 | 0.72 / 1.1 |
+| exact, one game forward (16 MiB, 2) | 2.02 / 4.1 | 2.02 / 4.1 | 1.02 / 1.7 | 0.80 / 1.9 | 0.98 / 1.6 | 0.80 / 1.9 |
+| exact, one game backward (16 MiB, 2) | 1.09 / 1.6 | 1.00 / 1.0 | 0.91 / 1.3 | 1.03 / 1.8 | 0.94 / 1.2 | 0.94 / 1.2 |
+| 1 s, one game forward (16 MiB, 1) | −0.14 / 17% | −0.14 / 17% | −0.12 / 13% | +0.25 / 2% | −0.06 / 9% | +0.25 / 2% |
+| 1 s, one game backward (16 MiB, 2) | −0.76 / 62% | 0.00 / 0% | −0.02 / 6% | −0.75 / 63% | −0.04 / 7% | −0.04 / 7% |
+| 1 s, five games in a row (16 MiB, 2) | −0.95 / 60% | −0.47 / 38% | −0.14 / 16% | −0.04 / 9% | −0.13 / 15% | −0.06 / 10% |
+
+- Clearing the table when the root does not continue the previous one gives the identity, but
+  nothing within a game, where the table fills with dead entries too: from the second move of a
+  game at 1 s and 64 MiB, 73 to 97% of the table was out of the root's reach and 77 to 86% of
+  the stores were refused. It also gives up what a backward sequence gains.
+- Age first, every earlier entry replaced before the depth rule, gives up the gains of a forward
+  sequence, whose earlier entries are mostly still of use. (It ran with a 4-bit search number,
+  which came round every 16 searches.)
+- Reach only, the entries the root cannot reach replaced first, fails backward: every entry of
+  a later position is reachable from an earlier one, and the deep ones refuse the new search.
+- Age first always, with reach as now, loses the forward gains of age first. Age first only off
+  the line, which is what the engine does now, is never far from the best rule in any row.
+- At 100 ms no rule loses more than 0.02 of a depth against new engines, and most gain up to
+  half a depth. Before, several games in a row on one engine lost 0.45 of a depth, with 43% of
+  the positions a depth shallower (16 MiB, two lines).
+- The depth-7 search between timed searches now takes 22 to 42 ms on four threads, less than on
+  a new engine, because the timed search before it left what it needs. The timed searches in
+  between reach depth 12, where a new engine reaches 11 and before they climbed to 14, because
+  the depth-limited search could replace nothing of theirs.
+- A new engine searches as fast as before. Over 20 rounds of 1 s searches from two positions,
+  one thread searched 0.995 and 0.998 times the positions a second of 0.8.0's engine. The search
+  runs 0.8% more instructions, and where the code falls in memory outweighs that either way:
+  two builds of a test program that differ only in alignment ran 1.4% slower and 0.4% faster
+  than 0.8.0's code built the same way. Four threads reach depths 10 and 11 in the same time.
+
+What cannot be had:
+
+- The same search as on a new engine for a related position. The entries an earlier search left
+  change the order of moves and the windows, so positions scatter around a new engine's: in
+  exact searches forward the median is 0.32 times a new engine's positions and 2% are above 1.25
+  (one at 2.62), backward the median is 0.66 and the largest 1.23, and in jumps along a game
+  0.58 and 1.62. Removing the scatter means giving up the reuse, which forward is worth 3 to 50
+  times on the positions that gain most.
+- The 2.62 is the second of two lines one move after a position searched to its end (64 MiB),
+  and 0.8.0 needs 2.90 times there. With one line the reused engine needs 0.83 times. The extra
+  positions are in the reduced depths, which meet the exact scores of the search before deep in
+  their tree: 12.1 million positions up to depth 16 against a new engine's 2.8 million, while
+  the full search needs 1.4 million against 2.4. It is not the entries the table keeps (age
+  first gives 2.24, age first always 2.19) nor the history scores, and the reduced depths do
+  better with those scores than without: taking none of an earlier search's scores in them
+  gives 6.65 times.
+- The same on threads: threads that search together count different positions from run to run
+  anyway.
+
+How it was found: a browser check gave one thread 120 s for each of ten late positions on one
+reused engine, and the Firefox of the test image, which runs WebAssembly at a sixth of the other
+browsers' speed, needed 90 s for the last one in one run and more than the 120 s in another.
 
 ## 2026-12-07: can the browser package search on threads?
 
