@@ -72,7 +72,40 @@ The memory is now made by the package, at the size an engine's options need:
 
 The package is 2,909,430 bytes packed, up from 2,863,878 in 0.8.0 and down from 3,057,785 with
 the separate threaded file. Its `.wasm` is 807,528 bytes (184,730 compressed), against 577,288 in
-0.8.0, and its script 62,714 against 47,775.
+0.8.0, and its script 62,747 against 47,775.
+
+How `index.mjs` loads the script. It first imported `poe2-engine.mjs` with `import()` by its URL,
+so that the threads' Workers could load the same file again. That broke a path 0.8.0 loaded on:
+a classic Worker cannot run `import()` in Firefox 89 to 113, and Vite's default worker format
+(`iife`) makes the site's Worker classic. A site built as for 0.8.0 (Vite 8.4, default worker
+format, a classic Worker, no headers) got `engine_unavailable` in Firefox 89 ("Dynamic module
+import is disabled or not supported in this context"), while 0.8.0 analyzed there. So
+`index.mjs` imports the script statically again, and only the threads' Workers load it by its
+URL (`scriptUrl`). That alone did not build: Emscripten 6.0.6 ends a script built with
+`EXPORT_ES6`, threads, and Node with a top-level await, `if (isNode) isPthread = (await
+import("node:worker_threads")).workerData === "em-pthread"`, and Vite refused it in a classic
+Worker ("Module format "iife" does not support top-level await"). The build now makes it the same
+test after a promise (`wasm/thread_start.cmake`); in a browser the Worker's name still decides at
+once. The `.wasm` is byte for byte the same. With that, the 0.8.0 site built and, with the
+package's URLs and with `?url` imports, returned 0.8.0's 206,645 positions at depth 6 after
+`d4 c3` and the 5x5 result in Firefox 89.0 (and 89.0b6), Chromium 93.0.4530 (Playwright 1.12's
+image), WebKit 16.4, Chromium 151, Firefox 153, and WebKit 26.5; in the current three it requested no engine file
+but the `.wasm`. The script bundled into the site's Worker starts nothing by itself: it starts an
+engine only in a Worker named `em-pthread`. Vite also bundles the script's own `new Worker(new
+URL("poe2-engine.mjs", import.meta.url))` as a Worker file of 32 KB that is never started, since
+`createEngine` gives the threads the script's URL; with threads, the requests showed the threads
+loading the copied `poe2-engine-<hash>.mjs`. In Firefox 89 the 5x5 engine of 0.8.0 and of this
+package each once did not answer within 300 s while the machine was loaded, and answered in 8 s
+when run again.
+
+Vite's servers and WebKit: with the static import, WebKit refused the threads of the second
+engine with threads behind Vite's development server too, not only behind its preview server
+(`threads_failed`, twice in a row; the `import()` package passed there). Both servers send
+`304 Not Modified` without the headers of `server.headers` and `preview.headers` (a 200 for
+`poe2-engine.mjs` had `Cross-Origin-Embedder-Policy`, its 304 none), and the static import only
+changes which of WebKit's loads revalidates. Setting the headers in a middleware before Vite's
+own, which then stay on the 304, made the development server and a production build pass in
+Chromium 151, Firefox 153, and WebKit 26.5, so `docs/wasm.md` shows that configuration.
 
 Browsers at the floor, Chrome 91, Firefox 89, and Safari 16.4: Chromium 92.0.4498 (Playwright
 1.12, its oldest), Firefox 89.0 (1.11), and WebKit 16.4 (1.33) each made a shared memory of 1,

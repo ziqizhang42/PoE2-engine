@@ -1,3 +1,5 @@
+import createPoe2EngineModule from "./poe2-engine.mjs";
+
 const packagedScriptUrl = new URL("./poe2-engine.mjs", import.meta.url);
 const packagedWasmUrl = new URL("./poe2-engine.wasm", import.meta.url);
 const packagedTableUrl = new URL("./poe2-table-5x5.bin", import.meta.url);
@@ -309,29 +311,29 @@ function createWatchingWorkers(create, module, scriptUrl) {
   );
 }
 
-// The engine file's script is imported by its URL, which a bundler may have renamed, and stays a
-// file of its own: the Workers of the threads load it again from the same URL.
-async function loadModule(options, memory, helpers) {
-  const scriptUrl = String(options.scriptUrl ?? packagedScriptUrl);
-  let create;
-  try {
-    ({ default: create } = await import(/* @vite-ignore */ /* webpackIgnore: true */ scriptUrl));
-  } catch (error) {
-    throw new EngineLoadError(`${scriptUrl} could not be imported (${error.message})`, "engine_unavailable");
+// A bundler may put the engine file's script into a site's own script, so the Workers of the
+// threads load it from its URL instead, where it stays a file of its own.
+async function threadScript(scriptUrl) {
+  const file = nodeFile(scriptUrl);
+  if (file === undefined) {
+    return isNode() ? undefined : scriptUrl;
   }
+  const { fileURLToPath } = await import("node:url");
+  return file instanceof URL ? fileURLToPath(file) : file;
+}
+
+async function loadModule(options, memory, helpers) {
   const module = {
     locateFile: wasmLocator(options.wasmUrl ?? packagedWasmUrl),
     wasmMemory: memory,
     poe2HelperThreads: helpers,
   };
-  if (!isNode()) {
-    module.mainScriptUrlOrBlob = scriptUrl;
-  } else if (options.scriptUrl !== undefined) {
-    const file = nodeFile(scriptUrl);
-    const { fileURLToPath } = await import("node:url");
-    module.mainScriptUrlOrBlob = file instanceof URL ? fileURLToPath(file) : file;
+  if (helpers === 0) {
+    return createPoe2EngineModule(module);
   }
-  return helpers > 0 ? createWatchingWorkers(create, module, scriptUrl) : create(module);
+  const scriptUrl = String(options.scriptUrl ?? packagedScriptUrl);
+  module.mainScriptUrlOrBlob = await threadScript(scriptUrl);
+  return createWatchingWorkers(createPoe2EngineModule, module, scriptUrl);
 }
 
 export default async function createEngine(options = {}) {

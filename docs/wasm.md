@@ -116,7 +116,7 @@ Under that policy every Worker script needs `Cross-Origin-Embedder-Policy: requi
 
 - With the headers on the page alone, the page is isolated, but every browser refuses to start the site's Worker.
 - When `poe2-engine.mjs` comes without `Cross-Origin-Embedder-Policy`, the browsers refuse its Workers, and `createEngine` rejects with an `EngineLoadError` whose `code` is `"threads_failed"` instead of waiting for them. The Worker can still create an engine with one thread.
-- WebKit checks the header on a `304 Not Modified` response, not on the copy it cached. A server that sends 304 without the headers (Vite's preview server does) makes WebKit refuse the threads of the second engine with threads, or of the first after a reload: `threads_failed`. Chromium and Firefox use the cached headers.
+- WebKit checks the header on a `304 Not Modified` response, not on the copy it cached. A server that sends 304 without the headers (Vite's development and preview servers do with `server.headers` and `preview.headers`) makes WebKit refuse the threads of the second engine with threads, or of the first after a reload: `threads_failed`. Chromium and Firefox use the cached headers.
 - `Cross-Origin-Embedder-Policy: credentialless` isolates the page in Chromium and Firefox but not in WebKit, where `threadSupport()` returns `not_cross_origin_isolated`.
 
 The headers change more than the engine. Under `require-corp` the page loads an image, script, or frame from another origin only when that response has a `Cross-Origin-Resource-Policy` header or is requested with CORS (a `crossorigin` attribute), so embeds, analytics, and images from other hosts can stop loading. Under `same-origin` the page and a window of another origin that it opens, or that opened it, cannot reach each other (`window.opener` is null), which breaks pop-ups that sign in or pay and report back. A site can send the headers on the pages that analyze and nowhere else; the other pages keep working as before.
@@ -131,7 +131,9 @@ The headers change more than the engine. Under `require-corp` the page loads an 
 
 ### Bundlers
 
-`index.mjs` names the engine's files as `new URL("./poe2-engine.mjs", import.meta.url)`, which Vite copies into a build like the other files, and imports the script with an `import()` that bundlers are told to leave alone (`/* @vite-ignore */ /* webpackIgnore: true */`): the script must stay a file of its own, because each thread's Worker loads it again by its URL. It must also come from the page's origin, since a browser runs a Worker only from there. `scriptUrl` names it where the package's own URL does not, as `wasmUrl` names the WebAssembly file. With Vite, name the files with `?url` imports and send the headers from the development and preview servers:
+`index.mjs` imports the engine's script, `poe2-engine.mjs`, as 0.8.0 did, so a bundler puts it into the site's own script, a classic Worker's too (Vite's default worker format, `iife`), and an engine with one thread needs no other file than `poe2-engine.wasm`. The script starts an engine by itself only in a Worker named `em-pthread`, as the threads' Workers are, so in the site's own Worker it does nothing until `createEngine` calls it. The build replaces the top-level `await` with which Emscripten's script tells such a Worker in Node, since a classic Worker's script cannot have one (`wasm/thread_start.cmake`).
+
+Each thread after the first is a Worker that loads `poe2-engine.mjs` again as a file of its own, by its URL, `new URL("./poe2-engine.mjs", import.meta.url)`, which Vite copies into a build like the other files. It must come from the page's origin, since a browser runs a Worker only from there. `scriptUrl` names it where the package's own URL does not, as `wasmUrl` names the WebAssembly file; an engine with one thread never requests it. Vite also builds the script's own `new Worker(new URL("poe2-engine.mjs", import.meta.url))` into a Worker file of its own (about 32 KB), which the engine never starts, since `createEngine` gives the threads the script's URL. With Vite, name the files with `?url` imports, and send the headers from the development and preview servers on every response, which `server.headers` and `preview.headers` do not do for `304 Not Modified`:
 
 ```ts
 import createEngine from "@poe2/engine-wasm";
@@ -147,10 +149,20 @@ const isolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
 };
-export default { server: { headers: isolation }, preview: { headers: isolation }, worker: { format: "es" } };
+// Set before Vite's own middleware, so its 304 responses have them too.
+const isolate = (server) => {
+  server.middlewares.use((request, response, next) => {
+    for (const [name, value] of Object.entries(isolation)) response.setHeader(name, value);
+    next();
+  });
+};
+export default {
+  plugins: [{ name: "isolation", configureServer: isolate, configurePreviewServer: isolate }],
+  worker: { format: "es" },
+};
 ```
 
-This was tested with Vite 8.4, its development server and a production build, in Chromium 151, Firefox 153, and WebKit 26.5; the packaged URLs also worked without the `?url` imports, except in WebKit behind the preview server, whose `304 Not Modified` has no headers (above). Vite warns that the package's `node:url` and `node:fs/promises` are left out of the browser build; the package uses them only in Node. Webpack was not tested.
+This was tested with Vite 8.4, its development server and a production build, in Chromium 151, Firefox 153, and WebKit 26.5, with the `?url` imports and with the packaged URLs. With `server.headers` and `preview.headers` instead, WebKit refused the threads of the second engine with threads behind either server (above). A site built as for 0.8.0, with Vite's default worker format and a classic Worker, builds and analyzes on one thread in the three browsers and in Firefox 89, Chromium 93, and WebKit 16.4, with the `?url` imports and without, and requests no other engine file than `poe2-engine.wasm`. Vite warns that the package's `node:url`, `node:fs/promises`, `node:module`, and `node:worker_threads` are left out of the browser build; the package uses them only in Node. Webpack was not tested.
 
 ### Speed
 
@@ -179,7 +191,7 @@ The engine file, `poe2-engine.wasm`, is 808 KB (185 KB compressed) and its scrip
 
 ## Browser support
 
-The engine file, `poe2-engine.wasm`, computes the layer of a `pattern-gain-v2` net ([nets.md](nets.md#the-layer-of-pattern-gain-v2)) with WebAssembly's 128-bit vector instructions. Browsers have them from Chrome 91, Firefox 89, and Safari 16.4, and Node from 16.4; an older browser cannot compile the file. So `createEngine` first asks whether the browser accepts a 31-byte module that uses a vector instruction (`WebAssembly.validate`, which downloads nothing). Where it does not, `createEngine` rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`, before it downloads the engine file or the 5x5 table. (Its other codes are `"out_of_memory"`, about the [table size](#table-size), `"threads_failed"`, about [threads](#threads), and `"engine_unavailable"`, when the engine's script cannot be loaded.) Through 0.7.0 the engine file had no vector instructions and ran in every browser with WebAssembly.
+The engine file, `poe2-engine.wasm`, computes the layer of a `pattern-gain-v2` net ([nets.md](nets.md#the-layer-of-pattern-gain-v2)) with WebAssembly's 128-bit vector instructions. Browsers have them from Chrome 91, Firefox 89, and Safari 16.4, and Node from 16.4; an older browser cannot compile the file. So `createEngine` first asks whether the browser accepts a 31-byte module that uses a vector instruction (`WebAssembly.validate`, which downloads nothing). Where it does not, `createEngine` rejects with an `EngineLoadError` whose `code` is `"unsupported_browser"`, before it downloads the engine file or the 5x5 table. (Its other codes are `"out_of_memory"`, about the [table size](#table-size), and `"threads_failed"`, about [threads](#threads).) Through 0.7.0 the engine file had no vector instructions and ran in every browser with WebAssembly.
 
 The engine file also runs in a shared memory, with one thread too. Browsers that keep `SharedArrayBuffer` from a page that is not cross-origin isolated still let WebAssembly make a shared memory there, and the engine runs on one thread in it. That was tested at the floor, in Chromium 92 (Playwright's oldest, for Chrome 91), Firefox 89, and WebKit 16.4, each on a page without the headers, where a request returned what 0.8.0 returns; and in Chromium 151, Firefox 153, and WebKit 26.5. Android and iOS were not tested. `createEngine` makes the memory before it downloads anything, and where the browser cannot make a shared memory, it rejects with `"unsupported_browser"` and the reason `this browser's WebAssembly cannot make a shared memory, which the engine runs in`.
 

@@ -183,9 +183,9 @@ export interface CreateEngineOptions {
   /** Override the packaged WASM URL, for example with a Vite `?url` import. */
   readonly wasmUrl?: string | URL;
   /**
-   * Override the packaged URL of `poe2-engine.mjs`, which `createEngine` imports and each of the
-   * engine's threads runs as a Worker, for example with a Vite `?url` import. For threads it must
-   * have the page's origin.
+   * Override the packaged URL of `poe2-engine.mjs`, which each of the engine's threads after the
+   * first runs as a Worker, for example with a Vite `?url` import. It must have the page's origin.
+   * An engine with one thread does not load it.
    */
   readonly scriptUrl?: string | URL;
   /** The bytes of a net file to analyze with instead of the built-in net. */
@@ -233,14 +233,13 @@ export function threadSupport(): ThreadSupport;
  * Rejects `createEngine` where the engine cannot run. Its `code` is `"unsupported_browser"` in a
  * browser without WebAssembly's 128-bit vector instructions, which Chrome 91, Firefox 89, Safari
  * 16.4, and Node 16.4 added, or without a shared WebAssembly memory; `"out_of_memory"` when the
- * browser does not give the engine the memory its options need; `"engine_unavailable"` when
- * `poe2-engine.mjs` cannot be imported; and `"threads_failed"` when the Workers of an engine with
- * threads do not start, for example because `poe2-engine.mjs` is not served with the header
- * `Cross-Origin-Embedder-Policy`: an engine with one thread may still load.
+ * browser does not give the engine the memory its options need; and `"threads_failed"` when the
+ * Workers of an engine with threads do not start, for example because `poe2-engine.mjs` is not
+ * served with the header `Cross-Origin-Embedder-Policy`: an engine with one thread may still load.
  */
 export class EngineLoadError extends Error {
   readonly name: "EngineLoadError";
-  readonly code: "unsupported_browser" | "out_of_memory" | "engine_unavailable" | "threads_failed";
+  readonly code: "unsupported_browser" | "out_of_memory" | "threads_failed";
   readonly reason: string;
 }
 

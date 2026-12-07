@@ -73,7 +73,7 @@ const engine = await createEngine({ wasmUrl, scriptUrl, threads: 4 });
 console.log(engine.info.threads); // 4
 ```
 
-The engine is one file, `poe2-engine.mjs` with `poe2-engine.wasm`. With one thread it starts no Worker, runs on any page, and a request on a new engine, or after `reset()`, returns what it returned in 0.8.0. With more, each thread after the first is a Worker running `poe2-engine.mjs`, which needs a cross-origin isolated page; `scriptUrl` names that file where the package's own URL does not. Send these headers on every response of the site, `304 Not Modified` included:
+The engine is one file, `poe2-engine.mjs` with `poe2-engine.wasm`. With one thread it starts no Worker, runs on any page, and a request on a new engine, or after `reset()`, returns what it returned in 0.8.0. With more, each thread after the first is a Worker running `poe2-engine.mjs`, which needs a cross-origin isolated page; `scriptUrl` names that file where the package's own URL does not, and an engine with one thread never requests it. Send these headers on every response of the site, `304 Not Modified` included:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
@@ -85,7 +85,7 @@ Cross-Origin-Embedder-Policy: require-corp
 - Under these headers the page loads images, scripts, and frames from other origins only when they send `Cross-Origin-Resource-Policy` or are requested with CORS, and it cannot reach windows of other origins it opens (sign-in and payment pop-ups).
 - Call `analyze` from a module Worker. The threads start with each search and end before `analyze` returns, so it can be called many times in a row. `engine.dispose()` ends the engine's Workers; terminating the Worker that created the engine does too, and is how to stop a search.
 - An engine with more than one thread analyzes one position at a time: `analyze` called from `onProgress` returns `invalid_request`.
-- In Vite, send the headers from `server.headers` and `preview.headers` and name the files with `?url` imports as above. Vite's preview server sends 304 responses without the headers.
+- In Vite, name the files with `?url` imports as above, and set the headers in a plugin's `configureServer` and `configurePreviewServer` middleware: `server.headers` and `preview.headers` leave them off 304 responses, and Safari then refuses the threads of a second engine (`docs/wasm.md`, Bundlers, has the configuration).
 
 ## The 5x5 board
 

@@ -114,6 +114,12 @@ set_target_properties(poe2_engine_wasm PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${POE2_WASM_PACKAGE_DIR}"
 )
 
+add_custom_command(TARGET poe2_engine_wasm POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -DSCRIPT=$<TARGET_FILE:poe2_engine_wasm>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/thread_start.cmake
+  VERBATIM
+)
+
 add_custom_target(poe2_engine_wasm_package
   DEPENDS poe2_engine_wasm
 )

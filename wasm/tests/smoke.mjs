@@ -684,16 +684,12 @@ if (support.maxThreads > 1) {
   assert(performance.now() - started < 10000, "Node waits for nothing after dispose()");
 }
 
-// An engine's script and memory. A script that cannot be imported is refused for any engine.
-await assert.rejects(
-  createEngine({ scriptUrl: `${packageDirectory}/poe2-engine.missing.mjs` }),
-  (error) => {
-    assert(error instanceof EngineLoadError);
-    assert.equal(error.code, "engine_unavailable");
-    assert.match(error.reason, /poe2-engine\.missing\.mjs could not be imported/);
-    return true;
-  },
-);
+// Only the Workers of the threads load the engine's script from its URL, so an engine with one
+// thread never needs it there.
+const withoutScript = await createEngine({ scriptUrl: `${packageDirectory}/poe2-engine.missing.mjs` });
+assert.equal(withoutScript.analyze({ moves: ["d4", "c3"], maxDepth: 3, searchTimeMs: 60000 }).ok, true);
+withoutScript.dispose();
+
 // The memory is shared, and is made as large as the options need and no larger: the tables, 16 MiB
 // for the rest, 32 MiB more with the 5x5 board, and 2 MiB for each helper thread.
 const Memory = WebAssembly.Memory;
