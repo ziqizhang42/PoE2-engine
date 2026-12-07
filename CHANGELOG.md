@@ -1,11 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 - 2026-12-07 · net run2/g000
+
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`). Several threads can now search one position together, in the native engine (`--threads`) and in the browser package (`createEngine({ threads })`). One thread is the default everywhere, and a search on one thread to a fixed depth or node count gives what it gave in 0.8.0. Four threads against one thread of the same engine scored 55.0% at 100 ms a move and 53.5% at 1 s a move, about what one thread gets from twice the time. A site can also set the size of the browser engine's table (`hashMb`), and gates and comparisons can set the threads and table size of their engines.
 
 ### Engine
 
 - `--threads <n>`, from 1 through 64, has that many threads search each position together, sharing the table and dividing the moves of each node among them. On the development machine, 2, 4, and 8 threads reach a depth of a timed search about 1.5, 2.2, and 3.2 times as fast as one, and an exact result about 1.7, 2.9, and 4.8 times as fast. The calling thread searches the first depth before it starts the others, so a very short search on many threads still finishes a depth. One thread is the default and searches as 0.8.0 did. A search with a node limit runs on one thread whatever `--threads` says, so its result is the same every time, and the engine refuses `--threads` above 1 with `--hash-mb 0` ([docs/api.md](docs/api.md#minimax-command-line)).
 - `--version` and the handshake add two lines, `threads <n>` and `hash-bytes <bytes>` (the table's size), and the diagnostics line after each search ends with `threads <n> deferredmoves <n>`, the threads that searched and the moves they put off for one another. A runner that does not know the lines ignores them.
+- In games on the balanced holdout book, one engine with four threads against the same engine with one scored 55.0% at 100 ms a move (2,000 games, 1100 to 900, 95% interval 52.5 to 57.6, +51 normalized Elo) and 53.5% at 1 s a move (600 games, 321 to 279, 49.5 to 57.7, +39). Both are rows of kind `comparison` in `eval/results.csv`. One thread given twice the time scored 55.6% at 100 ms ([research log](docs/research-log.md)).
+- `make exact-stress` plays 1,500 games on one engine of the release build and compares every result the search calls exact with a full play-out, once on one thread and once on four; `make release-verify` runs it. `make tsan-check` runs the tests of threads that search together, and a short exactness check on four threads, under ThreadSanitizer ([docs/dev-setup.md](docs/dev-setup.md#thread-sanitizer)).
 
 ### Browser package
 
