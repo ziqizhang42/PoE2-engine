@@ -187,9 +187,9 @@ More positions are not a faster analysis, since threads search some positions tw
 | 4 | 2.07 | 2.88 | 2.18 | 2.66 | 1.79 | 2.47 |
 | 8 | 2.61 | 4.17 | 2.93 | 4.16 | 2.38 | 3.64 |
 
-The native engine gets 1.5, 2.2, and 3.2 to a depth and 1.7, 2.9, and 4.8 to the exact result. The Firefox of these tests (the one in Playwright's image) ran WebAssembly with its baseline compiler only, at a sixth of the other browsers' speed; its ratios are of that compiler. A Mozilla build of Firefox 153, started without remote control, runs it with its optimizing compiler, about as fast as Chromium on one thread; its threads were not measured. One thread is faster than in 0.8.0 because the engine file is built with link-time optimization, which more than makes up for what WebAssembly's threads cost a search, and copies blocks of memory inline; Node searches 1.07 to 1.09 times the positions of 0.8.0 ([research-log.md](research-log.md), 2026-12-07). `createEngine` takes 10 to 28 ms in Chromium with 1 to 16 threads, 26 to 39 in Firefox, and 16 to 32 in WebKit with 1 to 8, once the files are in the browser's cache.
+The native engine gets 1.5, 2.2, and 3.2 to a depth and 1.7, 2.9, and 4.8 to the exact result. The Firefox of these tests (the one in Playwright's image) ran WebAssembly with its baseline compiler only, at a sixth of the other browsers' speed; its ratios are of that compiler. A Mozilla build of Firefox 153, started without remote control, runs it with its optimizing compiler, about as fast as Chromium on one thread; its threads were not measured. One thread is faster than in 0.8.0 because the engine file is built with link-time optimization, which more than makes up for what WebAssembly's threads cost a search, and copies blocks of memory inline with vector instructions; Node searches 1.09 to 1.10 times the positions of 0.8.0 ([research-log.md](research-log.md), 2026-12-07). `createEngine` takes 10 to 28 ms in Chromium with 1 to 16 threads, 26 to 39 in Firefox, and 16 to 32 in WebKit with 1 to 8, once the files are in the browser's cache.
 
-The engine file, `poe2-engine.wasm`, is 852 KB (187 KB compressed) and its script `poe2-engine.mjs` 63 KB, up from 577 KB and 48 KB in 0.8.0.
+The engine file, `poe2-engine.wasm`, is 866 KB (189 KB compressed) and its script `poe2-engine.mjs` 63 KB, up from 577 KB and 48 KB in 0.8.0.
 
 ## Browser support
 
@@ -217,7 +217,7 @@ The instructions are what makes a net with a layer fast in a browser. Positions 
 | with vector instructions | built-in `run2/g000` | 4.91M (0.89) | 4.94M (0.84) |
 | with vector instructions | `run1/g002` given as `net` | 5.56M (1.01) | 5.80M (0.99) |
 
-Only `engines/minimax/src/gain_layer.cpp` is compiled for the instructions, with `-msimd128 -msse4.1`: the layer's 128-bit code is written as x86 SSE4.1, and Emscripten turns it into WebAssembly's instructions. Analyses are the same with either kind of layer code, so two tests guard the vector code. One disassembles the engine file (`llvm-objdump` from the SDK) and fails if it has no vector instruction. The smoke test requires one search with a layer net to give the native engine's move, evaluation, and node count.
+Every file is compiled for the instructions (`-msimd128`), and `engines/minimax/src/gain_layer.cpp` also with `-msse4.1`: the layer's 128-bit code is written as x86 SSE4.1, and Emscripten turns it into WebAssembly's instructions. Elsewhere the compiler uses them where it can, above all to copy and clear memory 16 bytes at a time. Analyses are the same with either kind of layer code, so two tests guard the vector code. One disassembles the engine file (`llvm-objdump` from the SDK) and fails if it has none of the layer's multiply-adds (`i32x4.dot_i16x8_s`, from `_mm_madd_epi16`), which no other code makes. The smoke test requires one search with a layer net to give the native engine's move, evaluation, and node count.
 
 ## Evaluations and handicaps
 

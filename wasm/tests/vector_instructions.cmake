@@ -1,4 +1,5 @@
-# Fails unless a WebAssembly file has vector instructions.
+# Fails unless a WebAssembly file has the gain layer's vector code: every file is compiled for
+# vector instructions, but only the layer's _mm_madd_epi16 makes i32x4.dot_i16x8_s.
 # cmake -DOBJDUMP=<llvm-objdump> -DWASM=<file> -P vector_instructions.cmake
 execute_process(
   COMMAND "${OBJDUMP}" --disassemble "${WASM}"
@@ -9,10 +10,9 @@ execute_process(
 if(NOT result EQUAL 0)
   message(FATAL_ERROR "${OBJDUMP} could not disassemble ${WASM}: ${errors}")
 endif()
-string(REGEX MATCHALL "[ \t](v128|i8x16|i16x8|i32x4|i64x2|f32x4|f64x2)\\.[a-z_0-9]+" vectors
-  "${disassembly}")
-list(LENGTH vectors count)
-message(STATUS "${WASM}: ${count} vector instructions")
+string(REGEX MATCHALL "[ \t]i32x4\\.dot_i16x8_s" products "${disassembly}")
+list(LENGTH products count)
+message(STATUS "${WASM}: ${count} vector multiply-adds of the gain layer")
 if(count EQUAL 0)
-  message(FATAL_ERROR "${WASM} has no vector instructions")
+  message(FATAL_ERROR "${WASM} has no vector multiply-add of the gain layer")
 endif()

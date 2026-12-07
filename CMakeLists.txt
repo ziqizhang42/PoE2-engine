@@ -50,6 +50,11 @@ if(POE2_BUILD_WASM)
   # memory only from objects that were all compiled for one.
   add_compile_options(-pthread)
 
+  # The gain layer needs WebAssembly's 128-bit vector instructions, so every file may use them;
+  # copies and fills then move 16 bytes an instruction.
+  add_compile_options(-msimd128)
+  add_link_options(-msimd128)
+
   # LLVM copies or clears more than 64 bytes with memory.copy or memory.fill, which V8 compiles as
   # a call out of the module, and the search copies and clears blocks of 98 to 206 bytes at every
   # position. With link-time optimization, which the package is built with, LLVM generates the code

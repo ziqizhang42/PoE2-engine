@@ -37,11 +37,11 @@ some functions look three times as costly as native), with Node's code named thr
 | all | 661 | 980 | 1.48 |
 
 No one function holds the gap: every one costs 1.3 to 1.9 times as much. Sorted by kind, the
-extra 1,124 operations a position are mostly stores (+232), loads (+213), lea address arithmetic (+183),
-spills and reloads of V8's frame (+179), register moves (+176), arithmetic (+173), and stack
-checks (+47), less 74 arithmetic operations on memory, which native code does in one instruction
-(`add WORD PTR [r13+r8*2+0x40], dx`) and V8 as a load, an add, and a store. Reading V8's code for
-the hot functions (`--print-wasm-code`) gives the causes:
+extra 1,124 operations a position are mostly stores (+232), loads (+213), lea address arithmetic
+(+183), spills and reloads of V8's frame (+179), register moves (+176), arithmetic (+173), and
+stack checks (+47), less 74 arithmetic operations on memory, which native code does in one
+instruction (`add WORD PTR [r13+r8*2+0x40], dx`) and V8 as a load, an add, and a store. Reading
+V8's code for the hot functions (`--print-wasm-code`) gives the causes:
 
 - V8's WebAssembly functions keep no register for their caller: `advance` uses `rbx`, `r12`,
   `r14`, and `r15` and saves none, so a caller spills whatever lives across a call, and the
@@ -79,14 +79,29 @@ a4`:
 |---|---|---:|---:|---:|---:|---:|
 | copies of up to 32 stores inline | after `d4 c3` | +0.2 (+0.4) | +2.0 (+0.9) | +1.0 (+1.6) | +4.5 (+5.6) | -1.0 (-2.3) |
 | | second | -0.2 (-0.1) | +1.9 (+1.6) | +3.2 (+2.0) | +4.7 (+4.7) | 0.0 (-0.4) |
+| `-msimd128` on every file | after `d4 c3` | +1.2 (+0.7) | +1.9 (+3.1) | +1.6 (+1.1) | +2.4 (+1.5) | -0.7 (0.0) |
+| | second | +0.6 (+0.7) | +2.5 (+1.3) | +0.7 (+1.3) | +1.6 (+1.0) | -1.0 (-2.5) |
+| LLVM's inlining threshold 500 | after `d4 c3` | +1.8 (+2.2) | -0.6 (-1.0) | +2.8 (+2.6) | +1.9 (+3.0) | +1.8 (+2.1) |
+| | second | +1.8 (+2.3) | -1.3 (+0.3) | +1.8 (+2.9) | +1.7 (+1.5) | +0.7 (+3.4) |
 
 - Copies inline: `-mllvm --max-store-memcpy=32` and the same for `memmove` and `memset`, at the
   link, where link-time optimization generates the code. LLVM's limit for WebAssembly is 8 stores
   of 8 bytes, and the search copies 98 bytes in `MoveGains::advance` and 144 in `negamax` for
   each position it visits and clears 206 in each move picker; 255 of the file's 737
-  `memory.copy` and `memory.fill` go. Kept. Chromium gains nothing from it, so its V8 may copy small blocks inline
-  where Node's calls out (not checked). The engine file grows from 807,528 to 851,602 bytes
-  (187,196 compressed) and the package to 2,912,321 bytes packed.
+  `memory.copy` and `memory.fill` go. Kept. Chromium gains nothing from it, so its V8 may copy
+  small blocks inline where Node's calls out (not checked). The engine file grows from 807,528
+  to 851,602 bytes (187,196 compressed) and the package to 2,912,321 bytes packed.
+- `-msimd128` on every file, compiler and link, which the engine file needs for the layer
+  already: with copies inline, LLVM then copies and clears with 16-byte vector loads and stores,
+  half the instructions. Alone it gained nothing (the entry below). Kept, although Firefox's
+  baseline compiler loses up to 2.5% with it. The engine file grows to 866,012 bytes (188,587
+  compressed) and the package to 2,913,723 bytes packed. Against 0.8.0, one thread now searches
+  1.05 and 1.04 times the positions in Chromium, 1.07 and 1.05 in WebKit, 1.19 and 1.20 in
+  Firefox, and 1.09 and 1.10 in Node (9 searches, after `d4 c3` and the second position).
+- LLVM's inlining threshold raised from 225 to 500 (`-mllvm -inline-threshold=500`, compiler and
+  link): Chromium, Node, and Firefox gain about 2%, but WebKit loses (a third run gave -0.2 and
+  -0.2%), so it is not kept; the file would grow to 1,079,030 bytes. At 325 it gained nothing
+  anywhere (Chromium +0.1 and +0.3%, WebKit +0.5 and -1.4%, Node 0.0 and +0.3%).
 - Not kept, each against the package before this entry, in Node: `wasm-opt -O4` on the engine
   file, 0.0 and 0.0%; `wasm-opt -O3` once more, +1.1 and +0.5%; `wasm-opt` inlining functions
   with loops up to 2,000 instructions, +1.6 and +1.8% for a file 2.3 times as large;
