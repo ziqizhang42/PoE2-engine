@@ -99,7 +99,7 @@ The memory is now made by the package, at the size an engine's options need:
   Tested with a `WebAssembly.Memory` that refuses more than 200 MiB, and in Node limited to
   512 MiB a module. A phone was not tested.
 
-The package is 2,909,430 bytes packed, up from 2,863,878 in 0.8.0 and down from 3,057,785 with
+The package is 2,909,600 bytes packed, up from 2,863,878 in 0.8.0 and down from 3,057,785 with
 the separate threaded file. Its `.wasm` is 807,528 bytes (184,730 compressed), against 577,288 in
 0.8.0, and its script 62,747 against 47,775.
 
