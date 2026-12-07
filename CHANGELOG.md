@@ -25,7 +25,7 @@ The built-in net is unchanged: `run2/g000` (`167376a49b9f`). Several threads can
 ### Training
 
 - Engine gates and comparisons take `engine_threads` (1 to 64) and `engine_hash_mb`, which set the threads and table size of both engines. They default to the engine's one thread and 64 MiB, and only a setting that differs is passed to the engines, after `--evaluator pattern-gain`, so a recipe that names neither plays, records, and fingerprints its matches as before. `validate` and `run` refuse a match that would search on more threads (`workers` × `engine_threads`) than the machine has logical processors or hold more tables (2 × `workers` × `engine_hash_mb`) than the workflow's memory limit, and authentication checks the threads and table size each engine reported against the recipe ([docs/training-workflow.md](docs/training-workflow.md#threads-and-table-size)).
-- The data tool's noisy-search trajectories search one position after another on one engine, so the same seed now gives other positions within them. Labels and the positions of opening books, which are searched after `newgame`, are unchanged.
+- The data tool's noisy-search trajectories search one position after another on one engine, so the same seed can now give other positions within them: with searches of 100,000 positions in a 16 MiB table, as in `run2`, about half the samples of a test corpus whose moves were all searched changed, and with 3,000 none did. Labels and the positions of opening books, which are searched after `newgame`, are unchanged.
 
 ## 0.8.0 - 2026-12-05 · net run2/g000
 
