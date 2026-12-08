@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 - 2026-12-08 · net run2/g000
+
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are 7x7 searches. The browser package analyzes the 3x3 board, exactly and at once, from a table of the whole game in the engine file. On the 3x3 and 5x5 boards the default handicap is now the board's value, so that perfect play draws.
 
 ### Browser package
 
 - The 3x3 board is analyzed exactly: `boardSizes: [3]` and `boardSize: 3`, in `a1`–`c3` notation, with `multiPv` from 1 through 9. The table of the whole 3x3 game (504 bytes, `engines/solved/tables/3x3.poe2table`) is in the engine file, so the board downloads nothing more, and every answer comes from the table: `nodes` is 0 and every line reaches the end of the game. `supportedBoardSizes` is `[3, 5, 7]`. The engine file is 34 KB larger (1,093 KB) ([docs/wasm.md](docs/wasm.md#board-sizes)).
 - On a solved board a request without `handicapHalfPoints` gives Player 2 the board's value, so that perfect play draws: 14 half-points on 3x3 and 16 on 5x5, where 5x5's default was 11. A 5x5 request that names no handicap now evaluates 5 half-points lower; one that names 11 returns what it did. The 7x7 default stays 11, and a 7x7 request returns what 0.10.0 returned. The defaults are exported as `defaultHandicapHalfPoints`, `{ 3: 14, 5: 16, 7: 11 }` ([docs/wasm.md](docs/wasm.md#evaluations-and-handicaps)).
+- The type declarations (`index.d.ts`) give 0.10.0's limits, which their comments did not: `hashMb` and `info.hashMb` up to 2048, and `threadSupport()` up to 256 threads. The types themselves are unchanged.
 
 ## 0.10.0 - 2026-12-08 · net run2/g000
 
