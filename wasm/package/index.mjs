@@ -19,9 +19,8 @@ const threadsProbe = Uint8Array.of(
   0, 65, 0, 254, 16, 2, 0, 11,
 );
 
-// Each thread is a Worker with its own instance of the engine, and the search gains less from
-// each thread it adds.
-const largestThreads = 16;
+// The native engine's limit (minimax::kMaximumSearchThreads).
+const largestThreads = 256;
 
 const mebibyte = 2 ** 20;
 const wasmPageBytes = 2 ** 16;
@@ -92,7 +91,7 @@ function requestedBoardSizes(boardSizes) {
   return supportedBoardSizes.filter((size) => boardSizes.includes(size));
 }
 
-const largestHashMb = 1024;
+const largestHashMb = 2048;
 
 function requestedHashMb(hashMb) {
   if (hashMb === undefined) {

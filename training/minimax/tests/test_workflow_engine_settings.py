@@ -81,8 +81,8 @@ class EngineSettingsConfigTest(ChainFixture):
 
     def test_engine_settings_are_checked(self) -> None:
         cases = [
-            ("engine_threads = 0", "engine_threads is outside 1..64"),
-            ("engine_threads = 65", "engine_threads is outside 1..64"),
+            ("engine_threads = 0", "engine_threads is outside 1..256"),
+            ("engine_threads = 257", "engine_threads is outside 1..256"),
             ('engine_threads = "2"', "engine_threads must be an integer"),
             ("engine_hash_mb = 0", "engine_hash_mb is outside 1..max"),
             ('base_engine_args = "--evaluator pattern-gain --threads 2"',
@@ -94,9 +94,9 @@ class EngineSettingsConfigTest(ChainFixture):
             with self.subTest(settings=settings), \
                     self.assertRaisesRegex(WorkflowConfigError, message):
                 self._chain(name=f"bad-{index}.toml", defaults=_gate_defaults(settings))
-        with self.assertRaisesRegex(WorkflowConfigError, "engine_threads is outside 1..64"):
+        with self.assertRaisesRegex(WorkflowConfigError, "engine_threads is outside 1..256"):
             self._chain(CHAIN + '[[comparisons]]\nnew = "g001"\nbase = "g000"\n'
-                        'engine_threads = 65\n', name="bad-comparison.toml")
+                        'engine_threads = 257\n', name="bad-comparison.toml")
 
     def test_table_bytes_are_the_largest_power_of_two_of_buckets_within_the_size(self) -> None:
         self.assertEqual(table_bytes(64), 64 << 20)

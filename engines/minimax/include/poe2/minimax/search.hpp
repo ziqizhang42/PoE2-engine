@@ -27,7 +27,7 @@ inline constexpr int kNodeSearchVersion = 2;
 // A WebAssembly build without threads cannot start one.
 inline constexpr int kMaximumSearchThreads = 1;
 #else
-inline constexpr int kMaximumSearchThreads = 64;
+inline constexpr int kMaximumSearchThreads = 256;
 #endif
 
 enum class Evaluator : std::uint8_t {

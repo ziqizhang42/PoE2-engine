@@ -4,6 +4,59 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-08: can the browser package search on 256 threads, with tables up to 2048 MiB?
+
+Yes. What stops a site is Firefox's limit of Workers per site, not the engine, and only on a
+machine that reports more than about 128 logical processors. WebKit never reports more than 8.
+Measured with the harness's `processors` query, which makes the package read 256 logical
+processors on the development machine's 16.
+
+- Firefox lets a site have 512 Workers (`dom.workers.maxPerDomain`) and queues any past that until
+  another ends. An engine with n threads has n − 1. A Worker that `dispose()` ended still counts
+  for a few milliseconds. In Firefox 162, a third engine of 256 threads beside two others waited
+  and loaded 265 ms after one of them was disposed. Four rounds of creating and disposing two
+  engines of 256 threads and one of 2 (512 Workers with the harness's own) loaded each round
+  without a pause. The browser check passes on 256 threads.
+- Firefox 152, 153.0, and 153.9 ESR freeze the thread that created a queued Worker when that
+  Worker starts. That is the page, or the site's Worker that holds the engine, and it never
+  answers again. Firefox 154, 155, and 162 do not. Shown without the engine, with module and
+  classic Workers and the limit set to 8, in Playwright's Firefox 153 and in Mozilla's builds.
+  In those versions a queued Worker that starts registers with the developer tools' debugger,
+  and its parent waits for that (`WorkerPrivate::EnableRemoteDebugger`). Firefox 154 changed
+  that registration (bug 1944240). Turning the setting it added,
+  `dom.worker.remoteDebugger.enabled`, on in 162 does not bring the freeze back, so the fix is
+  not the setting alone. That cause is read from the source and was not traced further.
+- WebKit reports 8 logical processors on a machine of 8 cores or more and 4 on a smaller one
+  (`NavigatorBase::hardwareConcurrency`), so an engine there never has more than 8 threads. On 4
+  and 8 threads the first search after `createEngine` is as fast as the later ones, in 0.9.0 and
+  now. When the threads take every processor or more, the first two timed searches of 200 ms
+  after `d4 c3` are slow:
+
+  | Threads | 1st search | 2nd | Later |
+  |---:|---:|---:|---:|
+  | 16 | 8.6M/s | 43.4M/s | 35M/s to 40M/s |
+  | 64 | 1.5M/s | 9.8M/s | 30M/s to 41M/s |
+  | 256 | 1.1M/s | 6.9M/s | 30M/s to 43M/s |
+
+  Waiting 3 s after `createEngine` changed nothing. With WebKit's WebAssembly interpreter off
+  (`JSC_useWasmIPInt=0`), the second search is at full speed on 64 and 256 threads. So the
+  helpers start out interpreted, and with every processor busy their code is compiled late. The
+  first search on 256 threads stays slow without the interpreter (0.11M/s), and that part is
+  unexplained. Chromium 151 and Firefox 162 search at full speed from the first search on 256
+  threads.
+- Each helper uses about 1.1 MiB of the 2 MiB that `createEngine` sets aside for it, measured in
+  Node on 64 and 256 threads. Of the most memory that can be given, an engine with a 2048 MiB
+  table, both boards, and 256 threads needs 2,378 MiB of 2,638.
+- Natively, a 2048 MiB table gave nothing over 1024 MiB in searches of 30 s over the 30 positions
+  of the entry of 2026-12-06. 1024 MiB is faster than 64 MiB to the deepest depth 64 MiB reached:
+  1.39 times on 1 thread (95% interval 1.28 to 1.50) and 2.22 on 8 (1.91 to 2.55). 2048 MiB
+  against 1024 is 0.99 (0.94 to 1.05) and 1.06 (0.94 to 1.18). Positions that end within the
+  search end 4 to 8% later with either large table than with 64 MiB, since a larger table is
+  slower per position. One thread fills about 190M positions in 30 s and 8 threads 1.3G, and a
+  browser searches about 0.7 of the native engine's positions. So 2048 MiB can help only in
+  searches of minutes on many threads, which were not measured. It costs a search with a smaller
+  table nothing: one thread is as fast as in 0.9.0 in Chromium, Firefox, WebKit, and Node.
+
 ## 2026-12-08: how large should the browser package's table be?
 
 64 MiB, the native engine's size, where it was 16 through 0.8.0. The size matters from 4 threads

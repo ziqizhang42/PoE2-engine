@@ -25,7 +25,7 @@ CANDIDATE_ENGINE_ARGS = "--evaluator pattern-gain"
 # differs, so matches that keep both run, record, and fingerprint as before they could be set.
 DEFAULT_ENGINE_THREADS = 1
 DEFAULT_ENGINE_HASH_MB = 64
-MAXIMUM_ENGINE_THREADS = 64
+MAXIMUM_ENGINE_THREADS = 256
 ENGINE_SETTINGS = frozenset({"engine_threads", "engine_hash_mb"})
 # The engine's table is the largest power of two of these buckets within --hash-mb.
 TABLE_BUCKET_BYTES = 64

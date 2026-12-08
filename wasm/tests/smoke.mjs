@@ -212,12 +212,13 @@ assert(Object.isFrozen(engine.info) && Object.isFrozen(engine.info.net));
 
 // The 7x7 table takes the largest power of two not above hashMb, 64 MiB unless it is given.
 assert.equal(engine.info.hashMb, 64);
-for (const [hashMb, tableMb] of [[1, 1], [100, 64], [1024, 1024]]) {
+for (const [hashMb, tableMb] of [[1, 1], [100, 64], [2047, 1024], [2048, 2048]]) {
   const sized = await createEngine({ wasmUrl: wasmPath, hashMb });
   assert.equal(sized.info.hashMb, tableMb);
   assert.deepEqual(sized.analyze(request), first);
+  sized.dispose();
 }
-for (const hashMb of [0, 1025, 1.5, "16", null, 2 ** 53]) {
+for (const hashMb of [0, 2049, 1.5, "16", null, 2 ** 53]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, hashMb }), TypeError);
 }
 // Node that lets a module have no more than 512 MiB of memory stands for a browser that will not
@@ -586,7 +587,7 @@ assert(Object.isFrozen(support));
 if (navigator.hardwareConcurrency < 2) {
   assert.equal(support.code, "one_processor");
 } else {
-  assert.deepEqual(support, { maxThreads: Math.min(navigator.hardwareConcurrency, 16) });
+  assert.deepEqual(support, { maxThreads: Math.min(navigator.hardwareConcurrency, 256) });
 }
 assert.equal(engine.info.threads, 1);
 assert.equal(engine.info.maxThreads, support.maxThreads);
@@ -645,16 +646,16 @@ if (support.maxThreads > 1) {
   assert.equal(threaded.analyze(request).ok, true);
   assert.equal(nestedIn(await createEngine()).ok, true);
 
-  // A table of 1024 MiB fits beside both boards on the most threads, and the file's URLs can be
+  // A table of 2048 MiB fits beside both boards on the most threads, and the file's URLs can be
   // given.
   const largest = await createEngine({
-    threads: 16,
-    hashMb: 1024,
+    threads: support.maxThreads,
+    hashMb: 2048,
     boardSizes: [5, 7],
     scriptUrl: pathToFileURL(`${packageDirectory}/poe2-engine.mjs`),
     wasmUrl: `${packageDirectory}/poe2-engine.wasm`,
   });
-  assert.deepEqual([largest.info.hashMb, largest.info.threads], [1024, support.maxThreads]);
+  assert.deepEqual([largest.info.hashMb, largest.info.threads], [2048, support.maxThreads]);
   assert.equal(largest.analyze(request).evaluationHalfPoints, first.evaluationHalfPoints);
   assert.equal(largest.analyze({ ...openingRequest, maxDepth: 6 }).completedDepth, 6);
   largest.dispose();
@@ -729,8 +730,8 @@ try {
   assert.deepEqual(await madeFor({ hashMb: 1 }), memoryOf(16 + 1));
   assert.deepEqual(await madeFor({ boardSizes: [5] }), memoryOf(16 + 32 + 32));
   if (support.maxThreads >= 4) {
-    assert.deepEqual(await madeFor({ threads: 4, hashMb: 1024, boardSizes: [5, 7] }),
-      memoryOf(16 + 1024 + 32 + 32 + 3 * 2));
+    assert.deepEqual(await madeFor({ threads: 4, hashMb: 2048, boardSizes: [5, 7] }),
+      memoryOf(16 + 2048 + 32 + 32 + 3 * 2));
   }
 
   // A browser that does not give the memory refuses the engine before anything is downloaded.

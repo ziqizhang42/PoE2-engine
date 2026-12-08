@@ -50,20 +50,20 @@ const engine = await createEngine({ wasmUrl }).catch((error) => {
 
 ## Table size
 
-The 7x7 search keeps what it has searched in a table of 64 MiB, the native engine's size, which the engine holds for as long as it lives. `hashMb`, an integer from 1 through 1024, sets the most memory the table may take; it takes the largest power of two not above it, and `engine.info.hashMb` reports the size it has (0 for an engine without the 7x7 board):
+The 7x7 search keeps what it has searched in a table of 64 MiB, the native engine's size, which the engine holds for as long as it lives. `hashMb`, an integer from 1 through 2048, sets the most memory the table may take; it takes the largest power of two not above it, and `engine.info.hashMb` reports the size it has (0 for an engine without the 7x7 board):
 
 ```ts
 const engine = await createEngine({ wasmUrl, hashMb: 256 });
 console.log(engine.info.hashMb); // 256
 ```
 
-The engine's memory is made once, as large as its options need: the tables, 16 MiB for the rest, 32 MiB more with the 5x5 board, and 2 MiB for each thread after the first. When the browser does not give it, `createEngine` rejects, before it downloads anything, with an `EngineLoadError` whose `code` is `"out_of_memory"`; a `hashMb` that is not an integer from 1 through 1024 is a `TypeError`. The 5x5 board's search takes 32 MiB whatever `hashMb` is.
+The engine's memory is made once, as large as its options need: the tables, 16 MiB for the rest, 32 MiB more with the 5x5 board, and 2 MiB for each thread after the first. When the browser does not give it, `createEngine` rejects, before it downloads anything, with an `EngineLoadError` whose `code` is `"out_of_memory"`; a `hashMb` that is not an integer from 1 through 2048 is a `TypeError`. The 5x5 board's search takes 32 MiB whatever `hashMb` is.
 
 Through 0.8.0 the table was 16 MiB. With `hashMb: 16` a new engine on one thread returns exactly what 0.8.0 returned; with the default it can return other `nodes`, and in a timed search another depth, move, or evaluation.
 
 ## Threads
 
-`threads`, an integer from 1 (the default), has that many threads search each 7x7 position together. They share the table, and an exact result is the same on any number of them; other results can differ from run to run. `threadSupport()` says, without downloading anything, how many an engine can have: `{ maxThreads }`, the logical processors the browser reports up to 16, or `{ maxThreads: 1, code, reason }` where threads cannot work. Asking for more gives `maxThreads`, so a site can ask without checking; `engine.info.threads` reports what the engine has, and `threads` that is not an integer from 1 is a `TypeError`.
+`threads`, an integer from 1 (the default), has that many threads search each 7x7 position together. They share the table, and an exact result is the same on any number of them; other results can differ from run to run. `threadSupport()` says, without downloading anything, how many an engine can have: `{ maxThreads }`, the logical processors the browser reports up to 256, or `{ maxThreads: 1, code, reason }` where threads cannot work. Asking for more gives `maxThreads`, so a site can ask without checking; `engine.info.threads` reports what the engine has, and `threads` that is not an integer from 1 is a `TypeError`. Each thread after the first is a Worker. Firefox lets a site have 512 Workers and holds back the rest, and up to Firefox 153 a held-back Worker freezes the thread that created it when it starts, so in Firefox keep a site's engines under 512 threads in all.
 
 ```ts
 import createEngine, { threadSupport } from "@poe2/engine-wasm";

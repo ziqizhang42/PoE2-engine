@@ -81,6 +81,8 @@ target_compile_features(poe2_engine_wasm PRIVATE cxx_std_23)
 # need; MAXIMUM_MEMORY bounds what that may be, and INITIAL_MEMORY is the least it may start at,
 # which must hold the engine's data and the calling thread's stack. INITIAL_HEAP cannot be used
 # with shared memory. The JavaScript that growing slows only converts requests and results.
+# MAXIMUM_MEMORY is the most a 32-bit WebAssembly memory can address, which holds the largest table
+# (2048 MiB) beside both boards and the most threads.
 #
 # A search needs about 0.65 KiB of each thread's stack a ply, 32 KiB at 49 plies, and WebAssembly
 # has no guard page to catch an overflow, so each helper gets the calling thread's 1 MiB.
@@ -95,7 +97,7 @@ target_link_options(poe2_engine_wasm
     -sENVIRONMENT=web,worker,node
     -sFILESYSTEM=0
     -sALLOW_MEMORY_GROWTH=1
-    -sMAXIMUM_MEMORY=2147483648
+    -sMAXIMUM_MEMORY=4294967296
     -sINITIAL_MEMORY=16777216
     -sSTACK_SIZE=1048576
     -sDEFAULT_PTHREAD_STACK_SIZE=1048576
