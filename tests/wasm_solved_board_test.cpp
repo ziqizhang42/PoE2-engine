@@ -1,9 +1,12 @@
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -90,6 +93,11 @@ template <int N>
   return 2 * (position.side_to_move() == 0 ? margin : -margin);
 }
 
+template <int N>
+[[nodiscard]] int handicap_of(const AnalysisRequest& request) {
+  return request.handicap_half_points.value_or(poe2::wasm::default_handicap_half_points(N));
+}
+
 // Everything a response for a solved board promises, against a separate search of each move.
 template <int N>
 void require_exact_response(const AnalysisSuccess& success, const AnalysisRequest& request,
@@ -97,6 +105,7 @@ void require_exact_response(const AnalysisSuccess& success, const AnalysisReques
   const Rules<N>& rules = Rules<N>::instance();
   const Position position = position_after<N>(request.moves);
   const bool player_one_to_move = position.side_to_move() == 0;
+  const int handicap = handicap_of<N>(request);
 
   REQUIRE(success.exact);
   REQUIRE(success.completed_depth == Rules<N>::kCellCount - position.ply());
@@ -113,8 +122,7 @@ void require_exact_response(const AnalysisSuccess& success, const AnalysisReques
     REQUIRE(std::ranges::find(line.equivalent_moves, line.move) != line.equivalent_moves.end());
     for (const std::string& move : line.equivalent_moves) {
       const Position after = rules.play(position, square_of<N>(move));
-      REQUIRE(line.evaluation_half_points ==
-              player_one_half_points(solver, after) - request.handicap_half_points);
+      REQUIRE(line.evaluation_half_points == player_one_half_points(solver, after) - handicap);
     }
     if (index > 0) {
       const int before = success.lines[index - 1].evaluation_half_points;
@@ -130,8 +138,7 @@ void require_exact_response(const AnalysisSuccess& success, const AnalysisReques
     end = rules.play(end, square_of<N>(move));
   }
   REQUIRE(end.ply() == Rules<N>::kCellCount);
-  REQUIRE(2 * (end.scores[0] - end.scores[1]) - request.handicap_half_points ==
-          success.evaluation_half_points);
+  REQUIRE(2 * (end.scores[0] - end.scores[1]) - handicap == success.evaluation_half_points);
 }
 
 [[nodiscard]] std::size_t move_count(const AnalysisSuccess& success) {
@@ -217,7 +224,7 @@ TEST_CASE("a handicap shifts every evaluation of a solved board and changes no m
     for (const int handicap : {0, 4, poe2::wasm::kLargestHandicapHalfPoints}) {
       request.handicap_half_points = handicap;
       AnalysisSuccess shifted = require_success(poe2::wasm::analyze_solved(analyzer, request));
-      const int shift = handicap - poe2::kPlayerTwoHandicapHalfPoints;
+      const int shift = handicap - poe2::wasm::default_handicap_half_points(4);
       shifted.evaluation_half_points += shift;
       for (AnalysisLine& line : shifted.lines) {
         line.evaluation_half_points += shift;
@@ -313,14 +320,18 @@ TEST_CASE("a solved board names what is wrong with a request", "[wasm][solved]")
 TEST_CASE("an analyzer answers only for the boards it was created with", "[wasm][solved]") {
   poe2::wasm::Analyzer full_board;
   REQUIRE(full_board.board_sizes() == std::vector<int>{7});
-  REQUIRE(require_error(full_board.analyze(AnalysisRequest{.search_time_ms = 1, .board_size = 5}),
-                        AnalysisErrorCode::kUnsupportedBoardSize, AnalysisErrorField::kBoardSize)
-              .message == "this engine was created without the 5x5 board");
-  for (const int board_size : {0, 3, 4, 6, 8}) {
+  for (const int board_size : {3, 5}) {
     REQUIRE(require_error(
                 full_board.analyze(AnalysisRequest{.search_time_ms = 1, .board_size = board_size}),
                 AnalysisErrorCode::kUnsupportedBoardSize, AnalysisErrorField::kBoardSize)
-                .message == "boardSize must be 5 or 7");
+                .message == "this engine was created without the " + std::to_string(board_size) +
+                                "x" + std::to_string(board_size) + " board");
+  }
+  for (const int board_size : {0, 1, 4, 6, 8}) {
+    REQUIRE(require_error(
+                full_board.analyze(AnalysisRequest{.search_time_ms = 1, .board_size = board_size}),
+                AnalysisErrorCode::kUnsupportedBoardSize, AnalysisErrorField::kBoardSize)
+                .message == "boardSize must be 3, 5, or 7");
   }
 
   poe2::wasm::Analyzer solved_board{
@@ -338,6 +349,131 @@ TEST_CASE("an analyzer answers only for the boards it was created with", "[wasm]
                                                         .solved_search_bytes = kSearchBytes}};
   REQUIRE(both.board_sizes() == std::vector<int>{5, 7});
   REQUIRE(both.hash_storage_bytes() == poe2::wasm::kDefaultHashBytes);
+
+  poe2::wasm::Analyzer smallest{
+      poe2::wasm::AnalyzerOptions{.full_board = false, .smallest_board = true}};
+  REQUIRE(smallest.board_sizes() == std::vector<int>{3});
+  REQUIRE(smallest.hash_storage_bytes() == 0);
+  REQUIRE(smallest.threads() == 1);
+  for (const int board_size : {5, 7}) {
+    REQUIRE(require_error(
+                smallest.analyze(AnalysisRequest{.search_time_ms = 1, .board_size = board_size}),
+                AnalysisErrorCode::kUnsupportedBoardSize, AnalysisErrorField::kBoardSize)
+                .message == "this engine was created without the " + std::to_string(board_size) +
+                                "x" + std::to_string(board_size) + " board");
+  }
+
+  poe2::wasm::Analyzer every{poe2::wasm::AnalyzerOptions{.smallest_board = true,
+                                                         .solved_table = empty_board_table(),
+                                                         .solved_search_bytes = kSearchBytes}};
+  REQUIRE(every.board_sizes() == std::vector<int>{3, 5, 7});
+  for (const int board_size : {3, 5, 7}) {
+    REQUIRE_FALSE(every.board_size_error(board_size).has_value());
+  }
+  REQUIRE(every.board_size_error(4).has_value());
+}
+
+TEST_CASE("every 3x3 position is analyzed exactly from the built-in table", "[wasm][solved]") {
+  poe2::wasm::Analyzer analyzer{
+      poe2::wasm::AnalyzerOptions{.full_board = false, .smallest_board = true}};
+  Solver<3> solver(kSearchBytes);
+  std::size_t positions = 0;
+
+  for (Stones occupied = 0; occupied < Rules<3>::kBoardMask; ++occupied) {
+    const int plies = std::popcount(occupied);
+    const std::vector<int> squares = [occupied] {
+      std::vector<int> found;
+      for (Stones rest = occupied; rest != 0; rest &= rest - 1) {
+        found.push_back(std::countr_zero(rest));
+      }
+      return found;
+    }();
+    // Every way of giving Player 1 its share of the stones, each played in one order.
+    for (Stones player_one = 0; player_one <= occupied; ++player_one) {
+      if ((player_one & ~occupied) != 0 || std::popcount(player_one) != (plies + 1) / 2) {
+        continue;
+      }
+      std::vector<std::string> moves(squares.size());
+      std::array<std::size_t, 2> next{0, 1};
+      for (const int square : squares) {
+        const std::size_t side = ((player_one >> square) & 1) != 0 ? 0 : 1;
+        moves[next[side]] = square_name<3>(square);
+        next[side] += 2;
+      }
+
+      const AnalysisRequest request{
+          .moves = moves,
+          .search_time_ms = 1,
+          .multi_pv = 9,
+          .board_size = 3,
+          .handicap_half_points = static_cast<int>(positions % 3) * 7,
+      };
+      std::vector<AnalysisSuccess> updates;
+      const AnalysisSuccess success = require_success(analyzer.analyze(
+          request, [&updates](const AnalysisSuccess& update) { updates.push_back(update); }));
+      require_exact_response<3>(success, request, solver);
+      REQUIRE(move_count(success) == static_cast<std::size_t>(9 - plies));
+      // The table reaches the end of the game, so nothing is searched and the one report is
+      // already the whole result.
+      REQUIRE(success.nodes == 0);
+      REQUIRE(updates == std::vector<AnalysisSuccess>{success});
+      ++positions;
+    }
+  }
+  REQUIRE(positions == 5920);
+
+  const AnalysisSuccess empty = require_success(
+      analyzer.analyze(AnalysisRequest{.search_time_ms = 1, .multi_pv = 9, .board_size = 3}));
+  std::vector<std::pair<std::string, std::vector<std::string>>> groups;
+  for (const AnalysisLine& line : empty.lines) {
+    REQUIRE(line.evaluation_half_points == (line.move == "b2" ? 0 : line.move == "b1" ? -10 : -16));
+    groups.emplace_back(line.move, line.equivalent_moves);
+  }
+  REQUIRE(groups == std::vector<std::pair<std::string, std::vector<std::string>>>{
+                        {"b2", {"b2"}},
+                        {"b1", {"b1", "a2", "c2", "b3"}},
+                        {"a1", {"a1", "c1", "a3", "c3"}},
+                    });
+
+  const AnalysisError outside = require_error(
+      analyzer.analyze(AnalysisRequest{.moves = {"d1"}, .search_time_ms = 1, .board_size = 3}),
+      AnalysisErrorCode::kMalformedHistoryMove, AnalysisErrorField::kMoves);
+  REQUIRE(outside.message == "history move is not valid a1-c3 notation");
+  REQUIRE(require_error(analyzer.analyze(
+                            AnalysisRequest{.search_time_ms = 1, .multi_pv = 10, .board_size = 3}),
+                        AnalysisErrorCode::kInvalidMultiPv, AnalysisErrorField::kMultiPv)
+              .message == "multiPv must be an integer from 1 through 9");
+}
+
+TEST_CASE("a solved board's default handicap makes perfect play a draw", "[wasm][solved]") {
+  poe2::wasm::Analyzer analyzer{poe2::wasm::AnalyzerOptions{.full_board = false,
+                                                            .smallest_board = true,
+                                                            .solved_table = empty_board_table(),
+                                                            .solved_search_bytes = kSearchBytes}};
+  REQUIRE(require_success(analyzer.analyze(AnalysisRequest{.search_time_ms = 1, .board_size = 3}))
+              .evaluation_half_points == 0);
+
+  // A 5x5 table of the empty board alone leaves the first moves to a search far too slow for a
+  // test, so the 5x5 default is shown on a late position; the package's smoke test, with the
+  // repository's table, shows the empty board.
+  std::mt19937_64 random(15);  // NOLINT(bugprone-random-generator-seed)
+  AnalysisRequest late{
+      .moves = random_history<5>(18, random), .search_time_ms = 1, .multi_pv = 25, .board_size = 5};
+  const AnalysisSuccess standard = require_success(analyzer.analyze(late));
+  late.handicap_half_points = 16;
+  analyzer.new_game();
+  REQUIRE(require_success(analyzer.analyze(late)) == standard);
+
+  poe2::solved::Analyzer<4> analyzer_4 = analyzer_4x4();
+  REQUIRE(
+      require_success(poe2::wasm::analyze_solved(analyzer_4, AnalysisRequest{.search_time_ms = 1}))
+          .evaluation_half_points == 0);
+
+  Solver<3> solver_3(kSearchBytes);
+  REQUIRE(poe2::wasm::default_handicap_half_points(3) == 2 * solver_3.margin(Position{}));
+  REQUIRE(poe2::wasm::default_handicap_half_points(4) ==
+          2 * searched_4x4_table().remaining_margin(Position{}));
+  REQUIRE(poe2::wasm::default_handicap_half_points(7) == poe2::kPlayerTwoHandicapHalfPoints);
 }
 
 TEST_CASE("the 5x5 board is analyzed exactly in its own notation", "[wasm][solved]") {

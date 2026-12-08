@@ -336,10 +336,14 @@ for (const net of ["net.poe2net", [1, 2, 3], null]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, net }), TypeError);
 }
 
-// Board sizes, handicaps and the solved 5x5 board.
-const { supportedBoardSizes, TableLoadError } = await import(pathToFileURL(loaderPath).href);
-assert.deepEqual(supportedBoardSizes, [5, 7]);
+// Board sizes, handicaps and the solved 3x3 and 5x5 boards.
+const { supportedBoardSizes, defaultHandicapHalfPoints, TableLoadError } = await import(
+  pathToFileURL(loaderPath).href
+);
+assert.deepEqual(supportedBoardSizes, [3, 5, 7]);
 assert(Object.isFrozen(supportedBoardSizes));
+assert.deepEqual(defaultHandicapHalfPoints, { 3: 14, 5: 16, 7: 11 });
+assert(Object.isFrozen(defaultHandicapHalfPoints));
 assert.deepEqual(engine.info.boardSizes, [7]);
 assert(Object.isFrozen(engine.info.boardSizes));
 assert.deepEqual(packageMetadata.exports["./poe2-table-5x5.bin"], "./poe2-table-5x5.bin");
@@ -355,12 +359,16 @@ assert.deepEqual(engine.analyze({ moves: [], searchTimeMs: 10, boardSize: 5 }), 
   engineVersion,
   apiVersion: 1,
 });
-for (const boardSize of [0, 6, 5.5, "5", null]) {
+assert.equal(
+  engine.analyze({ moves: [], searchTimeMs: 10, boardSize: 3 }).error.message,
+  "this engine was created without the 3x3 board",
+);
+for (const boardSize of [0, 4, 6, 5.5, "5", null]) {
   const unsupported = engine.analyze({ moves: [], searchTimeMs: 10, boardSize });
   assert.equal(unsupported.ok, false);
   assert.equal(unsupported.error.code, "unsupported_board_size");
   assert.equal(unsupported.error.field, "boardSize");
-  assert.equal(unsupported.error.message, "boardSize must be 5 or 7");
+  assert.equal(unsupported.error.message, "boardSize must be 3, 5, or 7");
 }
 for (const handicapHalfPoints of [-1, 1001, 0.5, "11", null]) {
   for (const boardSize of [undefined, 7]) {
@@ -462,16 +470,21 @@ assert.deepEqual(
   empty5x5,
 );
 
-// The limits are accepted and ignored, and the default handicap is 5.5 points.
+// The limits are accepted and ignored, and the default handicap is the board's 8 points, so that
+// perfect play draws.
 const standard5x5 = solved.analyze({ moves: [], searchTimeMs: 1, maxDepth: 1, boardSize: 5 });
 assert.equal(standard5x5.lines.length, 1);
 assert.equal(standard5x5.bestMove, "c3");
-assert.equal(standard5x5.evaluationHalfPoints, 5);
+assert.equal(standard5x5.evaluationHalfPoints, 0);
 assert.equal(standard5x5.completedDepth, 25);
 assert.deepEqual(standard5x5.principalVariation, empty5x5.principalVariation);
+assert.deepEqual(
+  solved.analyze({ moves: [], searchTimeMs: 1, boardSize: 5, handicapHalfPoints: defaultHandicapHalfPoints[5] }),
+  solved.analyze({ moves: [], searchTimeMs: 1, boardSize: 5 }),
+);
 
 // Past the table the engine searches, and the best line's last position scores what it says.
-const score5x5 = (stones) => {
+const scoreOf = (stones) => {
   const has = (row, col) => stones.some((stone) => stone.row === row && stone.col === col);
   let score = 0;
   for (const { row, col } of stones) {
@@ -495,7 +508,7 @@ const searched = solved.analyze({ moves: tenStones, searchTimeMs: 1, boardSize: 
 assert.equal(searched.ok, true);
 assert(searched.nodes > 0);
 assert.equal(searched.completedDepth, 15);
-assert.equal(searched.evaluationHalfPoints, 5);
+assert.equal(searched.evaluationHalfPoints, 0);
 assert.equal(
   searched.lines.reduce((count, line) => count + line.equivalentMoves.length, 0),
   15,
@@ -504,9 +517,9 @@ const playedOut = [...tenStones, ...searched.principalVariation].map(squareOf);
 assert.equal(playedOut.length, 25);
 assert.equal(
   2 *
-    (score5x5(playedOut.filter((_, index) => index % 2 === 0)) -
-      score5x5(playedOut.filter((_, index) => index % 2 === 1))) -
-    11,
+    (scoreOf(playedOut.filter((_, index) => index % 2 === 0)) -
+      scoreOf(playedOut.filter((_, index) => index % 2 === 1))) -
+    16,
   searched.evaluationHalfPoints,
 );
 
@@ -525,6 +538,90 @@ for (const [solvedRequest, code, message] of [
   assert.equal(refused.error.message, message);
 }
 
+// The table of the whole 3x3 game is in the engine file: an engine with the 3x3 board downloads
+// nothing more and searches nothing. The empty board is worth 7 points to Player 1, and every move
+// is in one of three lines.
+const smallest = await createEngine({
+  wasmUrl: wasmPath,
+  boardSizes: [3],
+  tableUrl: `${tablePath}.missing`,
+});
+assert.deepEqual(smallest.info.boardSizes, [3]);
+assert.deepEqual([smallest.info.hashMb, smallest.info.threads], [0, 1]);
+for (const boardSize of [5, 7]) {
+  assert.equal(
+    smallest.analyze({ moves: [], searchTimeMs: 1, boardSize }).error.message,
+    `this engine was created without the ${boardSize}x${boardSize} board`,
+  );
+}
+const smallestRequest = { moves: [], searchTimeMs: 1, boardSize: 3, multiPv: 9, handicapHalfPoints: 0 };
+const smallestUpdates = [];
+const empty3x3 = smallest.analyze(smallestRequest, {
+  onProgress(update) {
+    smallestUpdates.push(update);
+  },
+});
+assert.equal(empty3x3.ok, true);
+assert.deepEqual(
+  empty3x3.lines.map((line) => [line.rank, line.move, line.evaluationHalfPoints, line.equivalentMoves]),
+  [
+    [1, "b2", 14, ["b2"]],
+    [2, "b1", 4, ["b1", "a2", "c2", "b3"]],
+    [3, "a1", -2, ["a1", "c1", "a3", "c3"]],
+  ],
+);
+assert(empty3x3.lines.every((line) => line.exact));
+assert.deepEqual(
+  [empty3x3.exact, empty3x3.bestMove, empty3x3.evaluationHalfPoints, empty3x3.completedDepth, empty3x3.nodes],
+  [true, "b2", 14, 9, 0],
+);
+// The table reaches the end of the game, so the one report is already the result, and the best
+// line scores what it says.
+assert.deepEqual(smallestUpdates, [empty3x3]);
+assert.equal(new Set(empty3x3.principalVariation).size, 9);
+const playedOut3x3 = empty3x3.principalVariation.map(squareOf);
+assert.equal(
+  2 *
+    (scoreOf(playedOut3x3.filter((_, index) => index % 2 === 0)) -
+      scoreOf(playedOut3x3.filter((_, index) => index % 2 === 1))),
+  empty3x3.evaluationHalfPoints,
+);
+
+// The default handicap is the board's 7 points, so that perfect play draws, and the limits are
+// accepted and ignored.
+const standard3x3 = smallest.analyze({ moves: [], searchTimeMs: 1, maxDepth: 1, boardSize: 3 });
+assert.deepEqual(
+  [standard3x3.lines.length, standard3x3.bestMove, standard3x3.evaluationHalfPoints, standard3x3.nodes],
+  [1, "b2", 0, 0],
+);
+assert.deepEqual(standard3x3.principalVariation, empty3x3.principalVariation);
+assert.deepEqual(
+  smallest.analyze({ moves: [], searchTimeMs: 1, boardSize: 3, handicapHalfPoints: defaultHandicapHalfPoints[3] }),
+  standard3x3,
+);
+const lateSmall = smallest.analyze({ moves: ["b2", "a1", "c3", "a3"], searchTimeMs: 1, boardSize: 3, multiPv: 9 });
+assert.deepEqual([lateSmall.ok, lateSmall.completedDepth, lateSmall.nodes], [true, 5, 0]);
+assert.equal(lateSmall.lines.reduce((count, line) => count + line.equivalentMoves.length, 0), 5);
+
+const fullSmall = ["a1", "b1", "c1", "a2", "b2", "c2", "a3", "b3", "c3"];
+for (const [smallRequest, code, message] of [
+  [{ moves: ["d1"] }, "malformed_history_move", "history move is not valid a1-c3 notation"],
+  [{ moves: [5] }, "malformed_history_move", "each history move must be an a1-c3 string"],
+  [{ moves: [...fullSmall, "a1"] }, "invalid_history", "moves cannot contain more than 9 entries"],
+  [{ moves: fullSmall }, "terminal_position", "the reconstructed position has no legal move"],
+  [{ moves: [], multiPv: 10 }, "invalid_multi_pv", "multiPv must be an integer from 1 through 9"],
+  [{ moves: [], handicapHalfPoints: 1001 }, "invalid_handicap",
+    "handicapHalfPoints must be an integer from 0 through 1000"],
+  [{ moves: ["b2", "b2"] }, "illegal_history_move", "history move is illegal in the reconstructed position"],
+]) {
+  const refused = smallest.analyze({ searchTimeMs: 1, boardSize: 3, ...smallRequest });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error.code, code);
+  assert.equal(refused.error.message, message);
+}
+smallest.reset();
+assert.deepEqual(smallest.analyze(smallestRequest), empty3x3);
+
 // One engine may hold both boards, and gives each the answers of an engine holding one.
 const both = await createEngine({ wasmUrl: wasmPath, boardSizes: [7, 5, 7], tableUrl: tablePath });
 assert.deepEqual(both.info.boardSizes, [5, 7]);
@@ -539,8 +636,17 @@ const fileUrlEngine = await createEngine({
   tableUrl: pathToFileURL(tablePath),
 });
 assert.deepEqual(fileUrlEngine.info.boardSizes, [5]);
+const everyBoard = await createEngine({ wasmUrl: wasmPath, boardSizes: [7, 3, 5], tableUrl: tablePath });
+assert.deepEqual(everyBoard.info.boardSizes, [3, 5, 7]);
+assert.deepEqual(everyBoard.analyze(smallestRequest), empty3x3);
+assert.deepEqual(
+  everyBoard.analyze({ moves: [], searchTimeMs: 1, boardSize: 5, multiPv: 25, handicapHalfPoints: 0 }),
+  empty5x5,
+);
+assert.deepEqual(everyBoard.analyze(request), first);
+everyBoard.dispose();
 
-for (const boardSizes of [[], [6], [5, 6], "5", 5, null]) {
+for (const boardSizes of [[], [4], [6], [3, 4], [5, 6], "5", 5, null]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, boardSizes }), TypeError);
 }
 const table = new Uint8Array(await readFile(tablePath));
@@ -702,7 +808,8 @@ assert.deepEqual([toTheEnd.ok, toTheEnd.exact, toTheEnd.lines.length], [true, tr
 heaviest.dispose();
 
 // The memory is shared, and is made as large as the options need and no larger: the tables, 16 MiB
-// for the rest, 32 MiB more with the 5x5 board, and 2 MiB for each helper thread.
+// for the rest, the 3x3 board included, 32 MiB more with the 5x5 board, and 2 MiB for each helper
+// thread.
 const Memory = WebAssembly.Memory;
 const madeMemories = [];
 let refuseMemoryAbove = Infinity;
@@ -729,6 +836,8 @@ try {
   assert.deepEqual(await madeFor({ hashMb: 40 }), memoryOf(16 + 32));
   assert.deepEqual(await madeFor({ hashMb: 1 }), memoryOf(16 + 1));
   assert.deepEqual(await madeFor({ boardSizes: [5] }), memoryOf(16 + 32 + 32));
+  assert.deepEqual(await madeFor({ boardSizes: [3] }), memoryOf(16));
+  assert.deepEqual(await madeFor({ boardSizes: [3, 7] }), memoryOf(16 + 64));
   if (support.maxThreads >= 4) {
     assert.deepEqual(await madeFor({ threads: 4, hashMb: 2048, boardSizes: [5, 7] }),
       memoryOf(16 + 2048 + 32 + 32 + 3 * 2));

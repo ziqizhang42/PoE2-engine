@@ -28,15 +28,20 @@ const defaultHashMb = 64;
 // The 5x5 board's search table (AnalyzerOptions::solved_search_bytes).
 const solvedSearchMb = 32;
 // The memory the engine's options need besides its search tables, with room to spare: the engine's
-// data, the calling thread's 1 MiB stack, a net, and what searches allocate (3 MiB measured); with
-// the 5x5 board, its table unpacked (12 MB) and the copies of the file it is unpacked from (26 MiB
-// measured); and for each helper thread, its 1 MiB stack and what its search allocates (1.07 MiB
-// measured over 15 helpers).
+// data, the calling thread's 1 MiB stack, a net, the 3x3 board's table (2 KB unpacked), and what
+// searches allocate (3 MiB measured); with the 5x5 board, its table unpacked (12 MB) and the copies
+// of the file it is unpacked from (26 MiB measured); and for each helper thread, its 1 MiB stack and
+// what its search allocates (1.07 MiB measured over 15 helpers).
 const baseMemoryBytes = 16 * mebibyte;
 const solvedBoardMemoryBytes = 32 * mebibyte;
 const helperThreadMemoryBytes = 2 * mebibyte;
 
-export const supportedBoardSizes = Object.freeze([5, 7]);
+export const supportedBoardSizes = Object.freeze([3, 5, 7]);
+
+// What Player 2 starts with on each board when a request does not say, as the engine's
+// default_handicap_half_points gives it: on a solved board twice the value of the empty board, so
+// that perfect play draws, and on the 7x7 board the game's 5.5 points.
+export const defaultHandicapHalfPoints = Object.freeze({ 3: 14, 5: 16, 7: 11 });
 
 export class EngineLoadError extends Error {
   constructor(reason, code = "unsupported_browser") {

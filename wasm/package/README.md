@@ -1,6 +1,6 @@
 # @poe2/engine-wasm
 
-Browser WebAssembly package for the PoE2 engine: the 7x7 board by search, and the 5x5 board solved.
+Browser WebAssembly package for the PoE2 engine: the 7x7 board by search, and the 3x3 and 5x5 boards solved.
 
 ## Use
 
@@ -31,7 +31,7 @@ Successful responses contain ranked `lines`, `completedDepth`, cumulative `nodes
 
 An engine keeps what it has searched for the requests that follow, so a later position of the same game is searched sooner. `engine.reset()` forgets it: the next request returns exactly what it would on a new engine. `engine.dispose()` frees the engine's memory and ends its threads' Workers; afterwards `analyze` returns `invalid_request` and `reset` throws. To change `threads` or `hashMb`, dispose of the engine and create another.
 
-`evaluationHalfPoints` is twice Player 1's final points minus Player 2's, less the handicap: positive favors Player 1, and 0 is a draw. `handicapHalfPoints` (0–1000, default 11, the game's 5.5 points) shifts every evaluation and changes no move. `exact` is true when an evaluation is the result of perfect play and false when it is the engine's estimate: always true on 5x5, and true on 7x7 when the search reached the end of the game with every move searched in full.
+`evaluationHalfPoints` is twice Player 1's final points minus Player 2's, less the handicap: positive favors Player 1, and 0 is a draw. `handicapHalfPoints` (0–1000) shifts every evaluation and changes no move. Its default depends on the board and is exported as `defaultHandicapHalfPoints`, `{ 3: 14, 5: 16, 7: 11 }`: the game's 5.5 points on 7x7, and on a solved board its value under perfect play, so that perfect play draws (5x5's was 11 through 0.10.0). `exact` is true when an evaluation is the result of perfect play and false when it is the engine's estimate: always true on 3x3 and 5x5, and true on 7x7 when the search reached the end of the game with every move searched in full.
 
 ## Browser support
 
@@ -57,7 +57,7 @@ const engine = await createEngine({ wasmUrl, hashMb: 256 });
 console.log(engine.info.hashMb); // 256
 ```
 
-The engine's memory is made once, as large as its options need: the tables, 16 MiB for the rest, 32 MiB more with the 5x5 board, and 2 MiB for each thread after the first. When the browser does not give it, `createEngine` rejects, before it downloads anything, with an `EngineLoadError` whose `code` is `"out_of_memory"`; a `hashMb` that is not an integer from 1 through 2048 is a `TypeError`. The 5x5 board's search takes 32 MiB whatever `hashMb` is.
+The engine's memory is made once, as large as its options need: the tables, 16 MiB for the rest (the 3x3 board included), 32 MiB more with the 5x5 board, and 2 MiB for each thread after the first. When the browser does not give it, `createEngine` rejects, before it downloads anything, with an `EngineLoadError` whose `code` is `"out_of_memory"`; a `hashMb` that is not an integer from 1 through 2048 is a `TypeError`. The 5x5 board's search takes 32 MiB whatever `hashMb` is.
 
 Through 0.8.0 the table was 16 MiB. With `hashMb: 16` a new engine on one thread returns exactly what 0.8.0 returned; with the default it can return other `nodes`, and in a timed search another depth, move, or evaluation.
 
@@ -89,20 +89,23 @@ Cross-Origin-Embedder-Policy: require-corp
 - An engine with more than one thread analyzes one position at a time: `analyze` called from `onProgress` returns `invalid_request`.
 - In Vite, name the files with `?url` imports as above, and set the headers in a plugin's `configureServer` and `configurePreviewServer` middleware: `server.headers` and `preview.headers` leave them off 304 responses, and Safari then refuses the threads of a second engine (`docs/wasm.md`, Bundlers, has the configuration).
 
-## The 5x5 board
+## The 3x3 and 5x5 boards
 
-The 5x5 board is solved: every evaluation on it is exact. An engine analyzes the board sizes it was created with, `[7]` by default:
+The 3x3 and 5x5 boards are solved: every evaluation on them is exact. An engine analyzes the board sizes it was created with, `[7]` by default (`supportedBoardSizes` is `[3, 5, 7]`):
 
 ```ts
 import createEngine, { supportedBoardSizes } from "@poe2/engine-wasm";
 import wasmUrl from "@poe2/engine-wasm/poe2-engine.wasm?url";
 import tableUrl from "@poe2/engine-wasm/poe2-table-5x5.bin?url";
 
-const engine = await createEngine({ wasmUrl, tableUrl, boardSizes: [5] });
+const engine = await createEngine({ wasmUrl, tableUrl, boardSizes: [3, 5] });
 const result = engine.analyze({ moves: ["c3", "b2"], searchTimeMs: 1, boardSize: 5, multiPv: 25 });
 ```
 
-With 5 in `boardSizes`, `createEngine` downloads the 2.7 MB table and unpacks it before it resolves; `engine.info.boardSizes` lists what the engine holds. On the 5x5 board `moves` is in `a1`–`e5` notation, `multiPv` accepts 1–25, `searchTimeMs` and `maxDepth` are checked and then ignored, and `onProgress` is called once, as soon as every evaluation is known: `analyze` then only carries the first line on to the end of the game. An analysis cannot be interrupted, and a new engine unpacks the table again, so let a running 5x5 analysis finish instead of terminating its Worker.
+On both boards `searchTimeMs` and `maxDepth` are checked and then ignored, and `onProgress` is called once, as soon as every evaluation is known: `analyze` then only carries the first line on to the end of the game. `engine.info.boardSizes` lists what the engine holds.
+
+- **3x3**: the table of the whole game is in the engine file, so 3 in `boardSizes` downloads nothing more. `moves` is in `a1`–`c3` notation and `multiPv` accepts 1–9. Nothing is searched (`nodes` is 0), and every line already reaches the end of the game.
+- **5x5**: with 5 in `boardSizes`, `createEngine` downloads the 2.7 MB table and unpacks it before it resolves. `moves` is in `a1`–`e5` notation and `multiPv` accepts 1–25. An analysis cannot be interrupted, and a new engine unpacks the table again, so let a running 5x5 analysis finish instead of terminating its Worker.
 
 ## Nets
 

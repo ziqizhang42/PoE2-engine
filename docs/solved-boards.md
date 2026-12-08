@@ -16,7 +16,9 @@ handicap:
 | 5x5   | 8     | c3 8, b2 7, c2 7, b1 2, c1 2, a1 -1 |
 
 A first move stands for the moves it turns or mirrors into. With the 5.5-point handicap
-Player 1 wins 3x3 by 1.5 and 5x5 by 2.5, and Player 2 wins 4x4 by 5.5.
+Player 1 wins 3x3 by 1.5 and 5x5 by 2.5, and Player 2 wins 4x4 by 5.5. So the browser package
+gives Player 2 a board's value when a request names no handicap, 7 points on 3x3 and 8 on 5x5,
+and perfect play draws ([wasm.md](wasm.md#evaluations-and-handicaps)).
 
 On a board with an even side, Player 2 can answer every move on the square opposite it
 through the centre, which ends with equal scores, so the value is at most 0. On a board with
@@ -196,3 +198,23 @@ build/release/engines/solved/poe2_solved_table cut 5 build/solved/db 8 5x5-8.poe
 
 The first command needs 162 GB of disk and most of an hour; the second reads only the
 first nine plies (97 MB) and takes a few seconds. The result is the same file byte for byte.
+
+## The 3x3 table in the repository
+
+`engines/solved/tables/3x3.poe2table` is the whole 3x3 game, every position through the full
+board: 1,372 positions in 504 bytes, SHA-256
+`c31bb4a73738ae26a565e3562b9eb8fcc8628df7895e69d68377603008490703`. It is compiled into the
+engine byte for byte, as the built-in net is (`poe2::solved::built_in_3x3_table()`), and the
+browser package analyzes the 3x3 board with it, so a site downloads nothing more for that board
+([wasm.md](wasm.md#board-sizes)). The table answers every position, so a 3x3 analysis searches
+nothing.
+
+It is made by the same commands as the 5x5 table, in milliseconds:
+
+```bash
+build/release/engines/solved/poe2_solved_table database 3 build/solved/db3
+build/release/engines/solved/poe2_solved_table cut 3 build/solved/db3 9 3x3.poe2table
+```
+
+The test `solved_table_3x3` runs both and compares the result with the file byte for byte, and
+a unit test compares the compiled-in bytes with a table of every position found by search.

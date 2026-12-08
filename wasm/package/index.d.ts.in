@@ -7,26 +7,37 @@ export type Move = `${"a" | "b" | "c" | "d" | "e" | "f" | "g"}${
   | 6
   | 7}`;
 
-/** A board the package can analyze: 7x7 by search, 5x5 exactly. */
-export type BoardSize = 5 | 7;
+/** A board the package can analyze: 7x7 by search, 3x3 and 5x5 exactly. */
+export type BoardSize = 3 | 5 | 7;
 
 /** Every board size this package version can analyze. */
-export const supportedBoardSizes: readonly [5, 7];
+export const supportedBoardSizes: readonly [3, 5, 7];
+
+/**
+ * What Player 2 starts with on each board when a request does not say, in half-points: on 3x3
+ * and 5x5 twice the value of the empty board, so that perfect play draws, and on 7x7 the game's
+ * 5.5 points.
+ */
+export const defaultHandicapHalfPoints: { readonly 3: 14; readonly 5: 16; readonly 7: 11 };
 
 export interface AnalysisRequest {
-  /** A legal history in `a1`–`g7` notation, or `a1`–`e5` on the 5x5 board. */
+  /**
+   * A legal history in `a1`–`g7` notation, or `a1`–`c3` on the 3x3 board and `a1`–`e5` on the
+   * 5x5 board.
+   */
   readonly moves: readonly Move[];
-  /** Required on every board. The 5x5 board has no time limit and ignores it. */
+  /** Required on every board. The 3x3 and 5x5 boards have no time limit and ignore it. */
   readonly searchTimeMs: number;
-  /** 1–49. The 5x5 board ignores it. */
+  /** 1–49. The 3x3 and 5x5 boards ignore it. */
   readonly maxDepth?: number;
-  /** 1–5 on the 7x7 board and 1–25 on the 5x5 board; the default is 1. */
+  /** 1–5 on the 7x7 board, 1–9 on the 3x3 board, and 1–25 on the 5x5 board; the default is 1. */
   readonly multiPv?: number;
   /** The default is 7. The engine must have been created with the size. */
   readonly boardSize?: BoardSize;
   /**
-   * What Player 2 starts with, in half-points: an integer from 0 through 1000, 11 by default.
-   * It shifts every evaluation and changes no move.
+   * What Player 2 starts with, in half-points: an integer from 0 through 1000. The default
+   * depends on the board, `defaultHandicapHalfPoints[boardSize]`: 14 on 3x3, 16 on 5x5, and 11
+   * on 7x7. It shifts every evaluation and changes no move.
    */
   readonly handicapHalfPoints?: number;
 }
@@ -44,9 +55,9 @@ export interface AnalysisLine {
   /** A legal prefix beginning with `move`. */
   readonly principalVariation: readonly Move[];
   /**
-   * Whether the evaluation is the result of perfect play. Always true on the 5x5 board; on the
-   * 7x7 board, true when the search reached the end of the game with every move searched in
-   * full.
+   * Whether the evaluation is the result of perfect play. Always true on the 3x3 and 5x5 boards;
+   * on the 7x7 board, true when the search reached the end of the game with every move searched
+   * in full.
    */
   readonly exact: boolean;
 }
@@ -58,11 +69,11 @@ export interface AnalysisSuccess {
   readonly evaluationHalfPoints: number;
   readonly principalVariation: readonly Move[];
   readonly lines: readonly AnalysisLine[];
-  /** On the 5x5 board, the number of empty squares. */
+  /** On the 3x3 and 5x5 boards, the number of empty squares. */
   readonly completedDepth: number;
   /**
-   * On the 5x5 board, the positions searched to find the evaluations: 0 when the table held
-   * them.
+   * On the 3x3 and 5x5 boards, the positions searched to find the evaluations: 0 when the table
+   * held them, which on 3x3 it always does.
    */
   readonly nodes: number;
   /** The first line's `exact`. */
@@ -114,9 +125,9 @@ export interface AnalyzeOptions {
   /**
    * Called synchronously after each fully completed common search depth. A timed 7x7 search that
    * reaches the end of the game reports its last depth twice: the second report has searched
-   * every move in full and is the `exact` one. On the 5x5 board it is called once, as soon as
-   * every evaluation is known; the result of `analyze` then differs only in carrying the first
-   * line's `principalVariation` on to the end of the game.
+   * every move in full and is the `exact` one. On the 3x3 and 5x5 boards it is called once, as
+   * soon as every evaluation is known; the result of `analyze` then differs only in carrying the
+   * first line's `principalVariation` on to the end of the game (on 3x3 it already reaches it).
    */
   readonly onProgress?: (update: AnalysisSuccess) => void;
 }
@@ -192,7 +203,8 @@ export interface CreateEngineOptions {
   readonly net?: ArrayBuffer | ArrayBufferView;
   /**
    * The boards to analyze; the default is `[7]`. With 5 the engine downloads and unpacks the
-   * 5x5 table before `createEngine` resolves.
+   * 5x5 table before `createEngine` resolves. The 3x3 board's table is in the engine file, so 3
+   * downloads nothing more.
    */
   readonly boardSizes?: readonly BoardSize[];
   /** Override the packaged 5x5 table URL, for example with a Vite `?url` import. */

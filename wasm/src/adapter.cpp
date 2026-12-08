@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <utility>
 
+#include "poe2/solved/built_in_table.hpp"
 #include "poe2/solved/rules.hpp"
 #include "poe2/transposition_table.hpp"
 #include "poe2/wasm/version.hpp"
@@ -14,6 +15,13 @@ namespace poe2::wasm {
 namespace {
 
 constexpr int kLargestFullBoardMultiPv = 5;
+// The 3x3 table holds every position, so the search beside it never runs and gets the least
+// memory a search can have.
+constexpr std::size_t kSmallestBoardSearchBytes = 0;
+
+[[nodiscard]] int handicap_half_points(const AnalysisRequest& request, int board_size) noexcept {
+  return request.handicap_half_points.value_or(default_handicap_half_points(board_size));
+}
 
 [[nodiscard]] AnalysisError make_error(AnalysisErrorCode code, std::string message,
                                        std::optional<AnalysisErrorField> field = std::nullopt) {
@@ -54,8 +62,8 @@ constexpr int kLargestFullBoardMultiPv = 5;
 // What a request may ask of a board of this size, apart from the moves themselves.
 [[nodiscard]] std::optional<AnalysisError> limits_error(const AnalysisRequest& request,
                                                         int board_size) {
-  if (request.handicap_half_points < 0 ||
-      request.handicap_half_points > kLargestHandicapHalfPoints) {
+  const int handicap = handicap_half_points(request, board_size);
+  if (handicap < 0 || handicap > kLargestHandicapHalfPoints) {
     return make_error(AnalysisErrorCode::kInvalidHandicap,
                       "handicapHalfPoints must be an integer from 0 through " +
                           std::to_string(kLargestHandicapHalfPoints),
@@ -174,7 +182,7 @@ template <int N>
         .rank = static_cast<int>(index) + 1,
         .move = format_square<N>(source.square),
         .equivalent_moves = format_squares<N>(source.equivalent_squares),
-        .evaluation_half_points = 2 * player_one_margin - request.handicap_half_points,
+        .evaluation_half_points = 2 * player_one_margin - handicap_half_points(request, N),
         .principal_variation = format_squares<N>(source.best_line),
         .exact = true,
     });
@@ -184,8 +192,9 @@ template <int N>
 }
 
 [[nodiscard]] AnalysisError unsupported_board_size_error(int board_size) {
-  if (board_size != kBoardSize && board_size != kSolvedBoardSize) {
-    return make_error(AnalysisErrorCode::kUnsupportedBoardSize, "boardSize must be 5 or 7",
+  if (board_size != kBoardSize && board_size != kSolvedBoardSize &&
+      board_size != kSmallestBoardSize) {
+    return make_error(AnalysisErrorCode::kUnsupportedBoardSize, "boardSize must be 3, 5, or 7",
                       AnalysisErrorField::kBoardSize);
   }
   const std::string board = std::to_string(board_size) + "x" + std::to_string(board_size);
@@ -220,7 +229,7 @@ template <int N>
   }
 
   const Player root_player = position.side_to_move();
-  const int handicap = request.handicap_half_points;
+  const int handicap = handicap_half_points(request, kBoardSize);
   const engine::EngineLimits limits{
       .depth = request.max_depth,
       .move_time = std::chrono::milliseconds{request.search_time_ms},
@@ -264,6 +273,9 @@ Analyzer::Analyzer(AnalyzerOptions options) : net_(std::move(options.net)) {
   if (options.solved_table != nullptr) {
     solved_.emplace(std::move(options.solved_table), options.solved_search_bytes);
   }
+  if (options.smallest_board) {
+    smallest_.emplace(solved::built_in_3x3_table(), kSmallestBoardSearchBytes);
+  }
 }
 
 AnalysisResponse Analyzer::analyze(const AnalysisRequest& request,
@@ -273,6 +285,9 @@ AnalysisResponse Analyzer::analyze(const AnalysisRequest& request,
   }
   if (request.board_size == kSolvedBoardSize && solved_.has_value()) {
     return analyze_solved(*solved_, request, progress);
+  }
+  if (request.board_size == kSmallestBoardSize && smallest_.has_value()) {
+    return analyze_solved(*smallest_, request, progress);
   }
   return unsupported_board_size_error(request.board_size);
 }
@@ -284,13 +299,14 @@ void Analyzer::new_game() noexcept {
   if (solved_.has_value()) {
     solved_->new_game();
   }
+  if (smallest_.has_value()) {
+    smallest_->new_game();
+  }
 }
 
 std::optional<AnalysisError> Analyzer::board_size_error(int board_size) const {
-  const bool answers = board_size == kBoardSize
-                           ? search_.has_value()
-                           : board_size == kSolvedBoardSize && solved_.has_value();
-  if (answers) {
+  const std::vector<int> sizes = board_sizes();
+  if (std::ranges::find(sizes, board_size) != sizes.end()) {
     return std::nullopt;
   }
   return unsupported_board_size_error(board_size);
@@ -342,6 +358,9 @@ template AnalysisResponse analyze_solved<5>(solved::Analyzer<5>&, const Analysis
 
 std::vector<int> Analyzer::board_sizes() const {
   std::vector<int> sizes;
+  if (smallest_.has_value()) {
+    sizes.push_back(kSmallestBoardSize);
+  }
   if (solved_.has_value()) {
     sizes.push_back(kSolvedBoardSize);
   }
@@ -371,6 +390,19 @@ const minimax::Net& Analyzer::net() const noexcept {
 
 int largest_multi_pv(int board_size) noexcept {
   return board_size == kBoardSize ? kLargestFullBoardMultiPv : board_size * board_size;
+}
+
+int default_handicap_half_points(int board_size) noexcept {
+  switch (board_size) {
+    case 3:
+      return 14;
+    case 4:
+      return 0;
+    case 5:
+      return 16;
+    default:
+      return kPlayerTwoHandicapHalfPoints;
+  }
 }
 
 std::string square_range(int board_size) {

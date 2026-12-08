@@ -37,10 +37,10 @@ using SolvedTable = solved::Table<kSolvedBoardSize>;
 class BrowserAnalyzer final {
  public:
   // `options` holds `boardSizes`, an array of the board sizes to analyze, and optionally `net`
-  // and `table`, each a Uint8Array holding a file, `hashMb`, the 7x7 table's size in MiB, and
-  // `threads`, the threads that search each 7x7 position. A file the engine cannot use, or
-  // tables the memory cannot hold, leave the analyzer unable to analyze and the reason in
-  // net_error(), table_error(), or memory_error().
+  // and `table` (the 5x5 board's), each a Uint8Array holding a file, `hashMb`, the 7x7 table's
+  // size in MiB, and `threads`, the threads that search each 7x7 position. A file the engine
+  // cannot use, or tables the memory cannot hold, leave the analyzer unable to analyze and the
+  // reason in net_error(), table_error(), or memory_error().
   explicit BrowserAnalyzer(const val& options);
 
   [[nodiscard]] std::string net_error() const { return net_error_; }
@@ -97,7 +97,10 @@ class RunningAnalysis final {
 
 BrowserAnalyzer::BrowserAnalyzer(const val& options) {
   const val board_sizes = options["boardSizes"];
-  AnalyzerOptions analyzer_options{.full_board = includes(board_sizes, kBoardSize)};
+  AnalyzerOptions analyzer_options{
+      .full_board = includes(board_sizes, kBoardSize),
+      .smallest_board = includes(board_sizes, kSmallestBoardSize),
+  };
   if (!options["hashMb"].isUndefined()) {
     analyzer_options.hash_bytes = options["hashMb"].as<std::size_t>() * minimax::kMebibyte;
   }
@@ -328,7 +331,7 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
     return error_value(*error);
   }
 
-  int handicap_half_points = kPlayerTwoHandicapHalfPoints;
+  std::optional<int> handicap_half_points;
   if (const std::optional<val> handicap_value = given(request_value, "handicapHalfPoints");
       handicap_value.has_value()) {
     if (!is_integer_within(*handicap_value, 0, kLargestHandicapHalfPoints)) {

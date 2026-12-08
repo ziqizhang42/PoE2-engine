@@ -27,6 +27,8 @@ inline constexpr std::size_t kDefaultHashBytes = minimax::kDefaultHashBytes;
 inline constexpr std::size_t kDefaultSolvedSearchBytes = std::size_t{32} * minimax::kMebibyte;
 // The board that is analyzed exactly, from a table of its early positions.
 inline constexpr int kSolvedBoardSize = 5;
+// The board that is analyzed exactly from the table of the whole game built into the engine.
+inline constexpr int kSmallestBoardSize = 3;
 inline constexpr int kLargestHandicapHalfPoints = 1000;
 
 enum class AnalysisErrorCode : std::uint8_t {
@@ -59,8 +61,9 @@ struct AnalysisRequest {
   std::optional<int> max_depth;
   int multi_pv = 1;
   int board_size = kBoardSize;
-  // What Player 2 starts with. It shifts every evaluation and changes no move.
-  int handicap_half_points = kPlayerTwoHandicapHalfPoints;
+  // What Player 2 starts with, default_handicap_half_points() of the board when it is not given.
+  // It shifts every evaluation and changes no move.
+  std::optional<int> handicap_half_points;
 };
 
 struct AnalysisError {
@@ -105,7 +108,9 @@ struct AnalyzerOptions {
   std::shared_ptr<const minimax::Net> net;
   // Whether the 7x7 board is analyzed. Its search takes `hash_bytes` only when it is.
   bool full_board = true;
-  // The solved board is analyzed when its table is given.
+  // Whether the 3x3 board is analyzed.
+  bool smallest_board = false;
+  // The 5x5 board is analyzed when its table is given.
   std::shared_ptr<const solved::Table<kSolvedBoardSize>> solved_table;
   std::size_t solved_search_bytes = kDefaultSolvedSearchBytes;
   // The threads that search each 7x7 position, from 1 through minimax::kMaximumSearchThreads.
@@ -137,6 +142,7 @@ class Analyzer final {
   std::shared_ptr<const minimax::Net> net_;
   std::optional<minimax::Search> search_;
   std::optional<solved::Analyzer<kSolvedBoardSize>> solved_;
+  std::optional<solved::Analyzer<kSmallestBoardSize>> smallest_;
 };
 
 // Answers a request for the solved N x N board; `request.board_size` is not read. Every
@@ -162,6 +168,10 @@ extern template AnalysisResponse analyze_solved<5>(solved::Analyzer<5>&, const A
 
 // The most lines a request may ask for: 5 on the 7x7 board, every move on a solved one.
 [[nodiscard]] int largest_multi_pv(int board_size) noexcept;
+// What Player 2 starts with when a request does not say. On a solved board it is twice the value
+// of the empty board (docs/solved-boards.md), so that perfect play draws; on the 7x7 board it is
+// the game's 5.5 points.
+[[nodiscard]] int default_handicap_half_points(int board_size) noexcept;
 // The squares of a board as the messages name them, for example "a1-g7".
 [[nodiscard]] std::string square_range(int board_size);
 
