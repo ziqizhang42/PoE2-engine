@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 - 2026-12-07 · net run2/g000
+## 0.9.0 - 2026-12-08 · net run2/g000
 
 The built-in net is unchanged: `run2/g000` (`167376a49b9f`). Several threads can now search one position together, in the native engine (`--threads`) and in the browser package (`createEngine({ threads })`). One thread is the default everywhere, and a search on one thread to a fixed depth or node count gives what it gave in 0.8.0 on a new engine, or after `newgame`; in the browser package that takes `reset()` and the table of 0.8.0 (`hashMb: 16`), since the package's table is now 64 MiB by default, as the native engine's. An engine reused for one position after another no longer slows down as its table fills. Four threads against one thread of the same engine scored 55.0% at 100 ms a move and 53.5% at 1 s a move, about what one thread gets from twice the time. A site can also set the size of the browser engine's table (`hashMb`), reset an engine or dispose of it, and gates and comparisons can set the threads and table size of their engines.
 
