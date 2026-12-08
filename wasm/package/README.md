@@ -61,7 +61,7 @@ The engine's memory is made once, as large as its options need: the tables, 16 M
 
 ## Threads
 
-`threads`, an integer from 1 (the default), has that many threads search each 7x7 position together. They share the table, and an exact result is the same on any number of them; other results can differ from run to run. `threadSupport()` says, without downloading anything, how many an engine can have: `{ maxThreads }`, the logical processors the browser reports up to 16, or `{ maxThreads: 1, code, reason }` where threads cannot work. Asking for more gives `maxThreads`, so a site can ask without checking; `engine.info.threads` reports what the engine has, and `threads` that is not an integer from 1 is a `TypeError`.
+`threads`, an integer from 1 (the default), has that many threads search each 7x7 position together. They share the table, and an exact result is the same on any number of them; other results can differ from run to run. `threadSupport()` says, without downloading anything, how many an engine can have: `{ maxThreads }`, the logical processors the browser reports up to 16, or `{ maxThreads: 1, code, reason }` where threads cannot work. Asking for more gives `maxThreads`, so a site can ask without checking; `engine.info.threads` reports what the engine has, and `threads` that is not an integer from 1 is a `TypeError`. With 4 or more threads, ask for a larger table too: with `hashMb: 64`, 8 threads reached a depth a tenth to a fifth sooner than with the default 16 MiB on the development machine.
 
 ```ts
 import createEngine, { threadSupport } from "@poe2/engine-wasm";

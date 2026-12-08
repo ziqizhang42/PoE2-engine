@@ -4,6 +4,41 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-08: does the table's size matter on threads?
+
+Yes, from 4 threads on, and it was hiding in a comparison: the browser package's threads looked
+slower to a depth than the native engine's (2.3 to 2.6 times one thread on 8 threads against
+3.2) only because the package's table is 16 MiB by default and the native engine's 64. Time to
+the deepest depth one thread reaches in 2,000 ms and to the exact result, geometric mean over
+the 30 positions of the entry of 2026-12-06 (the exact result over the 10 where one thread
+reached it), each against one thread with 16 MiB:
+
+| Threads | Table | Native depth | exact | Chromium depth | exact | Firefox depth | exact | WebKit depth | exact |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 64 MiB | 0.93 | 1.06 | 0.97 | 1.11 | 0.97 | 1.09 | 0.96 | 1.08 |
+| 2 | 16 MiB | 1.40 | 1.66 | 1.48 | 1.67 | 1.48 | 1.65 | 1.42 | 1.59 |
+| 2 | 64 MiB | 1.44 | 1.75 | 1.46 | 1.77 | 1.53 | 1.77 | 1.47 | 1.80 |
+| 4 | 16 MiB | 2.04 | 2.76 | 2.09 | 2.94 | 2.09 | 2.78 | 2.03 | 2.58 |
+| 4 | 64 MiB | 2.19 | 3.21 | 2.17 | 3.22 | 2.19 | 3.10 | 2.11 | 2.86 |
+| 8 | 16 MiB | 2.50 | 3.99 | 2.43 | 4.36 | 2.63 | 4.27 | 2.34 | 3.73 |
+| 8 | 64 MiB | 2.96 | 5.05 | 3.05 | 4.94 | 2.87 | 4.49 | 2.79 | 4.38 |
+
+- Like for like the browsers' threads gain what the native engine's gain. The package of 9bd6657
+  in a Worker of an isolated page, Firefox a Mozilla build of 153; the native release build with
+  `TIMING_HASH_MB` in `build/threads/timing`.
+- One run each, and runs differ: two more runs of Chromium with 16 MiB gave 2.61 and 2.62 on 8
+  threads and 4.31 and 4.22 to the exact result, one more of Firefox 2.57 and 4.11, and one more
+  of WebKit 2.39 and 3.82.
+- With 64 MiB, 8 threads reach a depth a tenth to a fifth sooner than with 16 MiB and 4 threads a
+  few percent sooner, and the exact result comes 5 to 27% sooner on every number of threads. One
+  thread reaches a depth 3 to 7% later with the larger table, since it searches fewer positions
+  a second in it (natively 7.30M against 7.88M after `d4 c3`).
+- 256 MiB gave Chromium no more than 64: 0.96, 1.47, 2.19, and 3.04 to a depth on 1, 2, 4, and 8
+  threads, and 1.07, 1.84, 3.28, and 4.83 to the exact result. Natively 512 MiB gave no more
+  than 64 on 8 threads either (2026-12-06). Searches longer than 2,000 ms were not measured.
+- The package's default is 16 MiB, with which one thread returns what 0.8.0 returned; a site
+  that asks for threads can ask for 64 MiB with them ([wasm.md](wasm.md#speed)).
+
 ## 2026-12-07: why does a thread search fewer positions in WebKit and Firefox?
 
 Mostly because of the table's atomic accesses, of which there were many. In the package of
@@ -24,6 +59,23 @@ only when the first matches and the third word only for its own key, so it takes
 atomic accesses, and 3 for most misses; a store takes at most 12. On 2 and 4 threads WebKit
 searches 10 to 12% more positions a second, Firefox 5 to 9% more, and Chromium 2% more; one
 thread and the native engine are unchanged.
+
+The stores that remained cost Firefox most. SpiderMonkey compiles a WebAssembly atomic store for
+x86-64 as a move followed by `mfence`, and an atomic exchange as one `xchg`
+(`MacroAssembler::memoryBarrier` and `wasmAtomicExchange64`, as its source is today); WebKit
+already makes the store an exchange (`emitAtomicStoreOp`). So the WebAssembly build now stores
+the table's words, an entry's three and the bucket's sequence, with an exchange whose result it
+drops, and the native build keeps the release store, a plain move, which an exchange is not.
+Against the three-word package, each engine file in its own Firefox session and two sessions
+each, 2 threads searched 10.0M to 10.2M positions a second where they had searched 9.0M to 9.1M
+(11% more) and 4 threads 19.1M to 19.3M where 17.4M to 17.7M (9% more), and one thread the same.
+Chromium and WebKit, nine searches interleaved, searched between 0.5% fewer and 1.8% more on 1,
+2, and 4 threads. A test of the package fails when the engine file has no 64-bit exchange, which
+only the table makes, because a compiler that turned them back into stores would show in nothing
+but Firefox's speed on threads. With both changes each of 2 and 4 threads searches 0.93 and 0.88
+of one thread's positions a second in Chromium, 0.94 and 0.89 in Firefox, and 0.91 and 0.86 in
+WebKit (the package of 9bd6657, after `d4 c3`), and natively 0.89 and 0.84 with the same 16 MiB
+table.
 
 Measured with experiment builds, never committed, in the harness of the entries below: a Worker
 of an isolated page, positions searched in 1,000 ms after `d4 c3` and from 10 stones (`a1 g7 d4
@@ -65,11 +117,26 @@ from the second run, against 81ee353 in it):
   run each: on 2, 4, and 8 threads WebKit reaches it 1.44, 2.05, and 2.54 times as fast as one
   thread, where 81ee353 took 1.27, 1.76, and 2.27, measured the same way the same day; Firefox
   1.31, 1.83, and 2.31 (1.14, 1.70, 2.11); and Chromium 1.45, 2.19, and 2.61 (1.48, 2.00, 2.47).
+  With the exchanges too, another run each: WebKit 1.42, 2.03, and 2.34, Firefox 1.48, 2.09, and
+  2.63, and Chromium 1.48, 2.09, and 2.43. Chromium searches as fast with a store as with an
+  exchange, so the 2.61 and 2.43 of its 8 threads show how far two runs differ.
 - Not kept: a store that writes only the third word when it replaces the entry of its own key
   (0.99 to 1.01 of three words in WebKit and Firefox), and the writer reading the slots of the
-  bucket it holds without atomics, which is no data race, since another writer waits for the
-  sequence and a probe only reads: 2.0 to 2.9% more on 2 and 4 threads in WebKit (13 searches),
+  bucket it holds without atomics: 2.0 to 2.9% more on 2 and 4 threads in WebKit (13 searches),
   -0.7 to +1.0% in Firefox and Chromium (`build/threads/native-gap/writer-reads-plain.patch`).
+  It is no data race, since another writer finds the bucket taken and drops its value, and a
+  probe only reads. But `std::atomic_ref` requires every access to an object to go through such
+  a reference while one exists, and a probe's does while the writer reads.
+- One thread runs none of this code, and its eight search functions are the same bytes in the
+  engine file before and after (`wasm-dis`); of what it runs, two helpers that choose a slot
+  changed, by one byte load that moved. Yet in Firefox one thread read 2 to 3% slower on the
+  position of 10 stones, and not after `d4 c3`, in three sessions that had loaded both engine
+  files. Loaded alone, as a site loads it, the new file searched 5.35M to 5.41M positions a
+  second there over four sessions and the old one 5.38M to 5.40M over three; in a session that
+  loaded twelve engine files the two searched the same (5.40M and 5.39M); and in a session of
+  three files it was a copy of the old one that read low (5.32M). So a Firefox session that has
+  compiled several engine files can run one of them 1 to 3% slower on some positions, and speeds
+  in Firefox are compared with one engine file a session.
 - Natively, one thread searches the same 61,125,638 positions to depth 10 after `d4 c3`, with
   0.04% fewer instructions and the same cycles. 2 and 4 threads search 0.3 to 1.4% more positions
   a second (16 MiB table, nine searches of 1,000 ms) and reach a depth as soon: over the 30
@@ -77,13 +144,19 @@ from the second run, against 81ee353 in it):
   where 81ee353 took 1.53 and 2.23, and over 120 searches of 100 ms 1.49 and 2.24, where it took
   1.47 and 2.16.
 
-## 2026-12-07: where does the browser package lose a quarter of native speed?
+## 2026-12-07: where does the browser package lose a third of native speed?
 
 One thread of the package searched about 5.0M positions a second in Chromium 151 and WebKit
-26.5 and 5.1M in Node 24, against 6.9M for the native engine built for this processor and 6.5M
-built for x86-64-v2, about what a browser's code may assume. So the instruction set explains
-about 5 points of the gap and WebAssembly itself about 23. The search is the same: to depth 9
-after `d4 c3` with a 16 MiB table, both visit 21,420,047 positions.
+26.5 and 5.1M in Node 24, against 7.4M for the native engine built for this processor and 7.0M
+built for x86-64-v2, about what a browser's code may assume, each with the package's table of
+16 MiB. So the browser searched 0.68 of the native engine's positions, of which the instruction
+set explains about 4 points and WebAssembly itself about 28. (This entry first set the browser
+against the native engine with its default table of 64 MiB, 6.9M and 6.5M, and so said a
+quarter: the native engine searches about 8% more positions a second with 16 MiB.) The search is
+the same: to depth 9 after `d4 c3` with a 16 MiB table, both visit 21,420,047 positions. What
+this entry and the one above changed did not move that share, because the source changes sped
+up the native engine as well: with them one thread searches 5.4M in the three browsers and 7.9M
+natively (7.5M for x86-64-v2), again 0.68 and 0.72.
 
 WebAssembly runs more instructions at the same rate. Counted with `perf stat` on one core, the
 x86-64-v2 build ran that search in 55.1 billion instructions and 16.5 billion cycles, Node 24.20
@@ -299,8 +372,9 @@ Node 24.18 in one process:
   and -0.7%, +0.9 and -0.1%, 0 and -0.7%. Nothing.
 - With two options in a row giving nothing measurable, the search for more stopped there:
   the optimization levels of the link and of `wasm-opt` (both `-O3`) and `wasm-opt`'s other
-  passes were not tried. Natively one thread searches about 6.9M positions a second; the
-  browsers search about 5.0M (Firefox's baseline compiler 0.8M).
+  passes were not tried. Natively one thread searches about 6.9M positions a second with its
+  default table of 64 MiB and 7.4M with the package's 16 MiB; the browsers search about 5.0M
+  (Firefox's baseline compiler 0.8M).
 - 2, 4, and 8 threads search more positions a second than with the separate threaded file
   (1.88, 3.55, and 6.42 times 0.8.0's one thread in Chromium, against 1.80, 3.40, and 6.11).
   Against its own one thread, which is faster now, they reach a depth about as much sooner as

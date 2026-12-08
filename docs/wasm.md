@@ -73,7 +73,7 @@ An engine keeps what it has searched for the requests that follow, so a later po
 
 ## Table size
 
-The 7x7 search keeps what it has searched in a transposition table, which the engine makes when it is created and holds for as long as it lives. `createEngine({ hashMb })` sets the most memory it may take, an integer from 1 through 1024 MiB, 16 by default; the table takes the largest power of two not above it, as the native engine's `--hash-mb` does, and `engine.info.hashMb` reports the size it has, 0 for an engine without the 7x7 board. The 5x5 board's search takes 32 MiB whatever `hashMb` is. A `hashMb` that is not an integer from 1 through 1024 is a `TypeError`, as for the other options.
+The 7x7 search keeps what it has searched in a transposition table, which the engine makes when it is created and holds for as long as it lives. `createEngine({ hashMb })` sets the most memory it may take, an integer from 1 through 1024 MiB, 16 by default; the table takes the largest power of two not above it, as the native engine's `--hash-mb` does, and `engine.info.hashMb` reports the size it has, 0 for an engine without the 7x7 board. The 5x5 board's search takes 32 MiB whatever `hashMb` is. A `hashMb` that is not an integer from 1 through 1024 is a `TypeError`, as for the other options. With 4 or more threads a table of 64 MiB reaches a depth sooner than the default ([Speed](#speed)).
 
 The engine's memory is shared between its threads, so it cannot move when it grows, and a browser sets aside its largest size when it is made. `createEngine` makes it as large as the engine's options need and no larger: the tables, 16 MiB for the rest, 32 MiB more with the 5x5 board, and 2 MiB for each thread after the first, so 32 MiB by default and 1,134 MiB at most (a 1024 MiB table, both boards, and 16 threads). Measured in Node, those engines need 19 and 1,088 MiB, also for the heaviest requests: five lines from the empty board for 10 s and from a late position to the end of the game, a 10 s search on one thread and on 16, 30 analyses in a row, a net given as `net`, and 25 lines of a 5x5 position of 8 stones after other positions. A longer search or more lines needs no more; what grows with the options is the tables and, on threads, a 1 MiB stack for each helper while a search runs. The memory starts at that size and never grows, since Emscripten grows a memory by at least 5% of its size, room that a memory sized to a large table does not have; a browser takes a page from the system only when the engine first writes it. A browser can refuse the memory, on a phone for example. Then `createEngine` rejects, before it downloads the engine file or the 5x5 table, with an `EngineLoadError` whose `code` is `"out_of_memory"` and whose `reason` names the memory the tables need; another engine with a smaller `hashMb` or fewer threads can then be created. The smoke test shows this with a `WebAssembly.Memory` that refuses more than 200 MiB, and in Node limited to 512 MiB a module (`--wasm-max-mem-pages=8192`), where a 1024 MiB table is refused and a 256 MiB one works. A phone was not tested.
 
@@ -172,22 +172,37 @@ Measured with the package of 0.9.0 in a Worker of an isolated page on the develo
 
 | Engine | Chromium 151 | Firefox 153 | WebKit 26.5 |
 |---|---:|---:|---:|
-| 0.8.0 | 4.86M | 0.76M | 4.88M |
-| one thread | 5.03M (1.03) | 0.80M (1.05) | 4.92M (1.01) |
-| 2 threads | 9.16M (1.88) | 1.44M (1.89) | 8.36M (1.71) |
-| 4 threads | 17.27M (3.55) | 2.76M (3.63) | 15.87M (3.25) |
-| 8 threads | 31.22M (6.42) | 4.79M (6.28) | 28.61M (5.86) |
-| 16 threads | 38.45M (7.90) | 5.47M (7.18) | |
+| 0.8.0 | 4.88M | 4.31M | 4.89M |
+| one thread | 5.40M (1.10) | 5.38M (1.25) | 5.38M (1.10) |
+| 2 threads | 10.04M (2.06) | 10.08M (2.34) | 9.75M (1.99) |
+| 4 threads | 19.02M (3.89) | 19.11M (4.43) | 18.52M (3.79) |
+| 8 threads | 34.31M (7.02) | 34.61M (8.03) | 33.03M (6.75) |
+| 16 threads | 41.23M (8.44) | 41.05M (9.52) | |
 
-More positions are not a faster analysis, since threads search some positions twice. How much sooner a timed search reaches a depth, as the geometric mean over 30 positions of the time one thread takes to reach its deepest depth in 2,000 ms divided by the time the threads take, and the same for the exact result, over the 10 positions where one thread reached it (2 in Firefox):
+Firefox here is a Mozilla build started without remote control, each engine file in a session of its own and the median of three sessions; the Firefox of Playwright's image runs WebAssembly with its baseline compiler only, at a sixth of the speed (0.8M on one thread). With the same table of 16 MiB the native engine searches 7.88M positions a second on one thread, 14.02M on 2, and 26.33M on 4, so a browser searches about 0.68 of its positions on one thread and 0.70 to 0.73 on 2 and 4.
+
+More positions are not a faster analysis, since threads search some positions twice. How much sooner a timed search reaches a depth, as the geometric mean over 30 positions of the time one thread takes to reach its deepest depth in 2,000 ms divided by the time the threads take, and the same for the exact result, over the 10 positions where one thread reached it:
 
 | Threads | Chromium depth | exact | Firefox depth | exact | WebKit depth | exact |
 |---:|---:|---:|---:|---:|---:|---:|
-| 2 | 1.36 | 1.63 | 1.43 | 1.61 | 1.32 | 1.44 |
-| 4 | 2.07 | 2.88 | 2.18 | 2.66 | 1.79 | 2.47 |
-| 8 | 2.61 | 4.17 | 2.93 | 4.16 | 2.38 | 3.64 |
+| 2 | 1.48 | 1.67 | 1.48 | 1.65 | 1.42 | 1.59 |
+| 4 | 2.09 | 2.94 | 2.09 | 2.78 | 2.03 | 2.58 |
+| 8 | 2.43 | 4.36 | 2.63 | 4.27 | 2.34 | 3.73 |
 
-The native engine gets 1.5, 2.2, and 3.2 to a depth and 1.7, 2.9, and 4.8 to the exact result. The Firefox of these tests (the one in Playwright's image) ran WebAssembly with its baseline compiler only, at a sixth of the other browsers' speed; its ratios are of that compiler. A Mozilla build of Firefox 153, started without remote control, runs it with its optimizing compiler, about as fast as Chromium on one thread; its threads were not measured. One thread is faster than in 0.8.0 because the engine file is built with link-time optimization, which more than makes up for what WebAssembly's threads cost a search, and copies blocks of memory inline with vector instructions, and because the search now inlines three calls it makes at every node and updates gains without branches; Node searches 1.15 to 1.16 times the positions of 0.8.0 ([research-log.md](research-log.md), 2026-12-07). `createEngine` takes 10 to 28 ms in Chromium with 1 to 16 threads, 26 to 39 in Firefox, and 16 to 32 in WebKit with 1 to 8, once the files are in the browser's cache.
+Two more runs of Chromium gave 2.61 and 2.62 on 8 threads, so read these to about 0.2. The native engine with the same table of 16 MiB gets 1.4, 2.0, and 2.5 to a depth and 1.7, 2.8, and 4.0 to the exact result; the 1.5, 2.2, and 3.2 and the 1.7, 2.9, and 4.8 of its own documentation are with its default table of 64 MiB.
+
+A larger table pays on threads. The same measurement with `hashMb: 64`, still against one thread with the default 16 MiB:
+
+| Threads, 64 MiB | Chromium depth | exact | Firefox depth | exact | WebKit depth | exact |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.97 | 1.11 | 0.97 | 1.09 | 0.96 | 1.08 |
+| 2 | 1.46 | 1.77 | 1.53 | 1.77 | 1.47 | 1.80 |
+| 4 | 2.17 | 3.22 | 2.19 | 3.10 | 2.11 | 2.86 |
+| 8 | 3.05 | 4.94 | 2.87 | 4.49 | 2.79 | 4.38 |
+
+So with 4 or more threads a site does well to ask for 64 MiB: 8 threads reach a depth a tenth to a fifth sooner than with 16 MiB. One thread reaches a depth a little later with it and an exact result a little sooner. 256 MiB gave Chromium no more than 64 in these searches of 2,000 ms (3.04 and 4.83 on 8 threads); longer searches were not measured.
+
+One thread is faster than in 0.8.0 because the engine file is built with link-time optimization, which more than makes up for what WebAssembly's threads cost a search, and copies blocks of memory inline with vector instructions, and because the search now inlines three calls it makes at every node and updates gains without branches; Node searches 1.14 times the positions of 0.8.0. Each of 2 and 4 threads searches 0.93 and 0.88 of one thread's positions in Chromium, 0.94 and 0.89 in Firefox, and 0.91 and 0.86 in WebKit, where the native engine's search 0.89 and 0.84: threads that search together read and write a table entry as three atomic words and store them with exchanges, since every atomic access of WebAssembly costs WebKit and Firefox more than it costs native code ([research-log.md](research-log.md), 2026-12-07 and 2026-12-08). `createEngine` takes 11 to 29 ms in Chromium with 1 to 16 threads, 14 to 22 in Firefox, and 17 to 28 in WebKit with 1 to 8, once the files are in the browser's cache.
 
 The engine file, `poe2-engine.wasm`, is 1,059 KB (207 KB compressed) and its script `poe2-engine.mjs` 63 KB, up from 577 KB and 48 KB in 0.8.0.
 
