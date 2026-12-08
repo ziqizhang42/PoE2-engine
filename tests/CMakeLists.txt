@@ -135,6 +135,15 @@ set_tests_properties(solved_table_5x5 PROPERTIES
 )
 
 add_test(
+  NAME solved_table_3x3
+  COMMAND ${CMAKE_COMMAND}
+          -DTABLE_TOOL=$<TARGET_FILE:poe2_solved_table>
+          -DTABLE=${PROJECT_SOURCE_DIR}/engines/solved/tables/3x3.poe2table
+          -DWORK=${CMAKE_CURRENT_BINARY_DIR}/solved-table-3x3-test
+          -P ${PROJECT_SOURCE_DIR}/tests/solved_table_3x3_test.cmake
+)
+
+add_test(
   NAME minimax_label_data_reproducible
   COMMAND ${CMAKE_COMMAND}
           -DMINIMAX_DATA=$<TARGET_FILE:poe2_minimax_data>

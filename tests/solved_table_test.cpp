@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -6,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "poe2/solved/built_in_table.hpp"
 #include "poe2/solved/rules.hpp"
 #include "poe2/solved/solver.hpp"
 #include "poe2/solved/table.hpp"
@@ -50,6 +52,18 @@ TEST_CASE("a table of the whole 3x3 game survives its file", "[solved]") {
   REQUIRE(read.has_value());
   REQUIRE(*read == table);
   REQUIRE(file.size() < table.entry_count());
+}
+
+TEST_CASE("the built-in 3x3 table is the whole game found by search, byte for byte", "[solved]") {
+  Solver<3> solver(kTestTable);
+  const Table<3> searched = searched_table<3>(Rules<3>::kCellCount, solver);
+  REQUIRE(std::ranges::equal(poe2::solved::built_in_3x3_table_file(), searched.to_file()));
+
+  const Table<3>& built_in = *poe2::solved::built_in_3x3_table();
+  REQUIRE(built_in == searched);
+  REQUIRE(built_in.last_ply() == Rules<3>::kCellCount);
+  REQUIRE(built_in.remaining_margin(Position{}) == 7);
+  REQUIRE(poe2::solved::built_in_3x3_table() == poe2::solved::built_in_3x3_table());
 }
 
 TEST_CASE("a damaged table file is refused", "[solved]") {
