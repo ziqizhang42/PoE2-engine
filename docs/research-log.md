@@ -4,11 +4,13 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
-## 2026-12-08: does the table's size matter on threads?
+## 2026-12-08: how large should the browser package's table be?
 
-Yes, from 4 threads on, and it was hiding in a comparison: the browser package's threads looked
-slower to a depth than the native engine's (2.3 to 2.6 times one thread on 8 threads against
-3.2) only because the package's table is 16 MiB by default and the native engine's 64. Time to
+64 MiB, the native engine's size, where it was 16 through 0.8.0. The size matters from 4 threads
+on and, on one thread, in searches longer than a few seconds, and it was hiding in a comparison:
+the browser package's threads looked slower to a depth than the native engine's (2.3 to 2.6
+times one thread on 8 threads against 3.2) only because the package's table was 16 MiB and the
+native engine's 64. Time to
 the deepest depth one thread reaches in 2,000 ms and to the exact result, geometric mean over
 the 30 positions of the entry of 2026-12-06 (the exact result over the 10 where one thread
 reached it), each against one thread with 16 MiB:
@@ -35,9 +37,32 @@ reached it), each against one thread with 16 MiB:
   a second in it (natively 7.30M against 7.88M after `d4 c3`).
 - 256 MiB gave Chromium no more than 64: 0.96, 1.47, 2.19, and 3.04 to a depth on 1, 2, 4, and 8
   threads, and 1.07, 1.84, 3.28, and 4.83 to the exact result. Natively 512 MiB gave no more
-  than 64 on 8 threads either (2026-12-06). Searches longer than 2,000 ms were not measured.
-- The package's default is 16 MiB, with which one thread returns what 0.8.0 returned; a site
-  that asks for threads can ask for 64 MiB with them ([wasm.md](wasm.md#speed)).
+  than 64 on 8 threads either (2026-12-06).
+- One thread turns with the length of the search, since a search fills 16 MiB within a second.
+  Over the same 30 positions, to the deepest depth one thread reaches with both tables within
+  the time, 64 MiB is 0.97, 0.96, and 0.98 times as fast as 16 MiB in searches of 500, 1,000,
+  and 2,000 ms in Chromium, and 1.02 and 1.14 times as fast in searches of 5,000 and 10,000 ms,
+  where it is sooner in 17 of the 20 positions not near the end of the game (the other 10 end
+  within 0.3 s), and 1.10 times as fast to the exact result. Natively 0.91, 0.92, 0.91, 1.03,
+  and 1.12, and 1.06 to the exact result. To depth 10 after `d4 c3` the larger table needs
+  61.1M positions and the smaller 81.5M. Threads were not timed in searches over 2,000 ms.
+- Positions a second with 64 MiB after `d4 c3`: on one thread 5.02M in Chromium, 5.04M in
+  Firefox, and 5.13M in WebKit (5.40M, 5.38M, and 5.38M with 16 MiB), which is 1.03 to 1.06
+  times 0.8.0 in Chromium and WebKit, 1.18 in Firefox, and 1.03 to 1.09 in Node; natively
+  7.29M, 13.37M, and 24.91M on 1, 2, and 4 threads (7.90M on one with 16 MiB), so a browser
+  searches 0.69 to 0.70 of the native engine's positions on one thread, as with 16 MiB.
+- With 64 MiB, against one thread with 64 MiB, 2, 4, and 8 threads reach a depth 1.60, 2.23, and
+  3.09 times as fast in Chromium (the exact result 1.74, 2.84, and 4.45), 1.56, 2.29, and 3.02
+  in Firefox (1.71, 2.96, and 4.15), and 1.48, 2.23, and 2.99 in WebKit (1.60, 2.67, and 4.07).
+- To a fixed depth the two tables return the same moves and evaluations: of 65 requests, 9
+  differ in the positions searched and 3 in the length of a principal variation. With
+  `hashMb: 16` the package returns what 0.8.0 returned (66 requests, 188 progress reports).
+- The owner chose 64 MiB for the package's default on 2026-12-08, on every number of threads, so
+  that the package and the native engine have one default. One thread in a search under about
+  3 s reaches a depth 2 to 4% later for it, and everything else comes sooner. The engine's
+  memory is 80 MiB instead of 32, and `createEngine` takes about 15 ms longer, since the engine
+  clears the table (9, 24, and 79 ms in Node with 16, 64, and 256 MiB; `reset()` 0.3, 2, and
+  9 ms) ([wasm.md](wasm.md#speed)).
 
 ## 2026-12-07: why does a thread search fewer positions in WebKit and Firefox?
 

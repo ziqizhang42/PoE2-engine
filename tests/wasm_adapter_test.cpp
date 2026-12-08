@@ -56,12 +56,13 @@ void require_aliases(const poe2::wasm::AnalysisSuccess& success) {
 
 }  // namespace
 
-TEST_CASE("WASM adapter exposes stable versions and a 16 MiB hash", "[wasm][adapter]") {
+TEST_CASE("WASM adapter exposes stable versions and the native engine's hash size",
+          "[wasm][adapter]") {
   const poe2::wasm::Analyzer analyzer;
 
   REQUIRE(poe2::wasm::engine_version() == POE2_PROJECT_VERSION);
   REQUIRE(poe2::wasm::kApiVersion == 1);
-  REQUIRE(analyzer.hash_storage_bytes() == 16 * poe2::minimax::kMebibyte);
+  REQUIRE(analyzer.hash_storage_bytes() == 64 * poe2::minimax::kMebibyte);
 }
 
 TEST_CASE("WASM adapter makes the largest table that fits the size it is given",

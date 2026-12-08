@@ -25,7 +25,7 @@ const largestThreads = 16;
 
 const mebibyte = 2 ** 20;
 const wasmPageBytes = 2 ** 16;
-const defaultHashMb = 16;
+const defaultHashMb = 64;
 // The 5x5 board's search table (AnalyzerOptions::solved_search_bytes).
 const solvedSearchMb = 32;
 // The memory the engine's options need besides its search tables, with room to spare: the engine's

@@ -21,7 +21,7 @@
 namespace poe2::wasm {
 
 inline constexpr int kApiVersion = 1;
-inline constexpr std::size_t kDefaultHashBytes = std::size_t{16} * minimax::kMebibyte;
+inline constexpr std::size_t kDefaultHashBytes = minimax::kDefaultHashBytes;
 // Positions with 8 stones, the slowest the table leaves to search, gain nothing from more;
 // 8 MiB makes the slowest of them half again as slow.
 inline constexpr std::size_t kDefaultSolvedSearchBytes = std::size_t{32} * minimax::kMebibyte;

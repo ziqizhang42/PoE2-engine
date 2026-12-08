@@ -198,7 +198,7 @@ export interface CreateEngineOptions {
   /** Override the packaged 5x5 table URL, for example with a Vite `?url` import. */
   readonly tableUrl?: string | URL;
   /**
-   * The most memory, in MiB, for the 7x7 search's table: an integer from 1 through 1024, 16 by
+   * The most memory, in MiB, for the 7x7 search's table: an integer from 1 through 1024, 64 by
    * default. The table takes the largest power of two not above it, which `info.hashMb` reports.
    */
   readonly hashMb?: number;

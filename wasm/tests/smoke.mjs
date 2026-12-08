@@ -210,8 +210,8 @@ assert(engine.info.designs.includes(defaultDesign));
 assert.match(engine.info.net.id, /^[0-9a-f]{12}$/);
 assert(Object.isFrozen(engine.info) && Object.isFrozen(engine.info.net));
 
-// The 7x7 table takes the largest power of two not above hashMb, 16 MiB unless it is given.
-assert.equal(engine.info.hashMb, 16);
+// The 7x7 table takes the largest power of two not above hashMb, 64 MiB unless it is given.
+assert.equal(engine.info.hashMb, 64);
 for (const [hashMb, tableMb] of [[1, 1], [100, 64], [1024, 1024]]) {
   const sized = await createEngine({ wasmUrl: wasmPath, hashMb });
   assert.equal(sized.info.hashMb, tableMb);
@@ -724,8 +724,8 @@ try {
     return madeMemories.filter((descriptor) => descriptor.maximum > 1);
   };
   const memoryOf = (mebibytes) => [{ initial: pages(mebibytes), maximum: pages(mebibytes), shared: true }];
-  assert.deepEqual(await madeFor({}), memoryOf(16 + 16));
-  assert.deepEqual(await madeFor({ hashMb: 100 }), memoryOf(16 + 64));
+  assert.deepEqual(await madeFor({}), memoryOf(16 + 64));
+  assert.deepEqual(await madeFor({ hashMb: 40 }), memoryOf(16 + 32));
   assert.deepEqual(await madeFor({ hashMb: 1 }), memoryOf(16 + 1));
   assert.deepEqual(await madeFor({ boardSizes: [5] }), memoryOf(16 + 32 + 32));
   if (support.maxThreads >= 4) {
