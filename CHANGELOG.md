@@ -1,9 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 - 2026-12-08 · net run2/g000
 
-- Up to 256 threads can search one position together, where 64 could: the native engine's `--threads`, `engine_threads` in gates and comparisons, and in the browser package `createEngine({ threads })`, whose `threadSupport()` now gives the logical processors the browser reports up to 256 instead of 16. Each thread after the first still adds 2 MiB to the engine's memory (about 1.1 MiB is used, measured on up to 256 threads). Each is a Worker, and Firefox lets a site have 512 Workers and holds back the rest, so keep a site's engines under 512 threads in all there: Firefox up to 153, ESR 153 included, freezes when a held-back Worker starts ([docs/wasm.md](docs/wasm.md#workers)). WebKit reports at most 8 logical processors, so an engine has at most 8 threads there.
-- The browser package's 7x7 table can be up to 2048 MiB (`hashMb` from 1 through 2048) instead of 1024: the engine file allows a memory of up to 4 GiB, the most a 32-bit WebAssembly memory can address, instead of 2 GiB, so the largest engine (a 2048 MiB table, both boards, and 256 threads) takes 2,638 MiB. One thread with the default table searches as many positions a second as in 0.9.0 in Chromium 151, Firefox 153, WebKit 26.5, and Node 24.
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are searches. Up to 256 threads can now search one position together, natively, in gates, and in the browser package, where 64 could natively and 16 in the browser. The browser package's table can be up to 2048 MiB, where it could be 1024.
+
+### Engine
+
+- `--threads <n>` goes up to 256 instead of 64, and so does `SearchOptions::threads`. On 256 threads the exactness check found nothing wrong: 1,500 games, and every one of 16,783 results the search called exact matched a full play-out. ThreadSanitizer found no race either. Nothing above 16 threads was timed, since the development machine has 16 logical processors ([docs/api.md](docs/api.md#minimax-command-line)).
+
+### Browser package
+
+- `createEngine({ threads })` goes up to 256 threads: `threadSupport()` gives the logical processors the browser reports, up to 256 instead of 16. Each thread after the first still adds 2 MiB to the engine's memory, of which about 1.1 MiB is used (measured in Node on up to 256 threads).
+- Each thread after the first is a Worker. Firefox lets a site have 512 Workers and holds back the rest, so in Firefox keep a site's engines under 512 threads in all. Firefox up to 153, ESR 153 included, freezes the thread that created a held-back Worker when it starts. From 154, a held-back engine loads once others are disposed. WebKit reports at most 8 logical processors, so an engine there has at most 8 threads. Chromium 151 ran three engines of 256 threads at once ([docs/wasm.md](docs/wasm.md#workers)).
+- `hashMb` goes up to 2048 instead of 1024. The engine file allows a memory of up to 4 GiB, the most a 32-bit WebAssembly memory can address, instead of 2 GiB. The largest engine (a 2048 MiB table, both boards, and 256 threads) is given 2,638 MiB and needs 2,378. Natively, a 2048 MiB table reached a depth no sooner than a 1024 MiB one in searches of 30 s on 1 and 8 threads. It may help in searches of minutes on many threads, which were not measured ([docs/research-log.md](docs/research-log.md)).
+- An engine with options 0.9.0 accepted searches as it did in 0.9.0. One thread with the default table searches 0.99 to 1.01 times the positions a second of 0.9.0 in Chromium 151, Firefox 153, WebKit 26.5, and Node 24. The engine file still loads in the oldest browsers the package supports (tested in Chromium 93, Firefox 89, and WebKit 16.4). `apiVersion` is still 1. The `.wasm` file is the same size, 1,059 KB, and `poe2-engine.mjs` is 2.8 KB larger, for addresses above 2 GiB.
+
+### Training
+
+- `engine_threads` in gates and comparisons goes up to 256 instead of 64. A recipe that names neither `engine_threads` nor `engine_hash_mb` plays, records, and fingerprints its matches as before: `train-plan`, `train-validate`, and `train-status` of `pilot`, `run1`, and `run2` print what they printed before ([docs/training-workflow.md](docs/training-workflow.md#threads-and-table-size)).
 
 ## 0.9.0 - 2026-12-08 · net run2/g000
 
