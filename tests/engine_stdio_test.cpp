@@ -63,6 +63,23 @@ TEST_CASE("go command parser accepts engine limits", "[engine_stdio]") {
   REQUIRE(output.str().empty());
 }
 
+TEST_CASE("a move time the clock cannot count from its start is no deadline", "[engine][time]") {
+  using Clock = std::chrono::steady_clock;
+  using std::chrono::milliseconds;
+  const Clock::time_point start{std::chrono::hours{48}};
+
+  REQUIRE(poe2::engine::deadline_after(start, milliseconds{250}) == start + milliseconds{250});
+
+  const auto room = std::chrono::duration_cast<milliseconds>(Clock::time_point::max() - start);
+  const milliseconds longest = room - milliseconds{1};
+  REQUIRE(poe2::engine::deadline_after(start, longest) == start + longest);
+  REQUIRE_FALSE(poe2::engine::deadline_after(start, room).has_value());
+  REQUIRE_FALSE(poe2::engine::deadline_after(start, milliseconds::max()).has_value());
+  REQUIRE_FALSE(poe2::engine::deadline_after(Clock::time_point::max() - std::chrono::seconds{1},
+                                             std::chrono::seconds{2})
+                    .has_value());
+}
+
 TEST_CASE("go command parser rejects malformed limits", "[engine_stdio]") {
   std::ostringstream output;
 

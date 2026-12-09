@@ -67,13 +67,16 @@ struct SearchBudget {
 
 [[nodiscard]] SearchBudget make_search_budget(const engine::EngineLimits& limits) noexcept {
   SearchBudget budget;
-  if (limits.move_time.has_value() && limits.move_time->count() > 0) {
-    budget.deadline = Clock::now() + *limits.move_time;
+  // A move time the clock cannot represent keeps the time point's maximum, a deadline that
+  // never arrives, and still makes this a timed search.
+  const bool has_deadline = limits.move_time.has_value() && limits.move_time->count() > 0;
+  if (has_deadline) {
+    budget.deadline =
+        engine::deadline_after(Clock::now(), *limits.move_time).value_or(Clock::time_point::max());
   }
   if (limits.nodes.has_value() && *limits.nodes > 0) {
     budget.node_limit = *limits.nodes;
   }
-  const bool has_deadline = budget.deadline != Clock::time_point::max();
   const bool has_node_budget = budget.node_limit != std::numeric_limits<std::uint64_t>::max();
   // A requested depth means that depth for every move.
   budget.reduce_late_moves = (has_deadline || has_node_budget) && !limits.depth.has_value();

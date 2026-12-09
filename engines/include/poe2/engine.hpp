@@ -44,6 +44,19 @@ struct EngineResult {
 
 using InfoSink = std::function<void(std::string_view)>;
 
+// The time move_time after start, or nullopt when the clock cannot represent it: a time limit
+// that never runs out. Adding the two directly overflows the clock's signed count of nanoseconds
+// for a move time of about 292 years or more, which the protocol accepts.
+[[nodiscard]] inline std::optional<std::chrono::steady_clock::time_point> deadline_after(
+    std::chrono::steady_clock::time_point start, std::chrono::milliseconds move_time) noexcept {
+  const auto room = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::time_point::max() - start);
+  if (move_time >= room) {
+    return std::nullopt;
+  }
+  return start + move_time;
+}
+
 class Engine {
  public:
   virtual ~Engine() = default;

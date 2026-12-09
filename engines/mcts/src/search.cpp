@@ -59,7 +59,7 @@ class Budget final {
  public:
   explicit Budget(const engine::EngineLimits& limits) noexcept : playouts_{limits.nodes} {
     if (limits.move_time.has_value()) {
-      deadline_ = deadline_after(*limits.move_time);
+      deadline_ = engine::deadline_after(Clock::now(), *limits.move_time);
     }
   }
 
@@ -72,18 +72,6 @@ class Budget final {
   }
 
  private:
-  // A time too long for the clock to represent is no deadline at all.
-  [[nodiscard]] static std::optional<Clock::time_point> deadline_after(
-      std::chrono::milliseconds move_time) noexcept {
-    const Clock::time_point now = Clock::now();
-    const auto room =
-        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::time_point::max() - now);
-    if (move_time >= room) {
-      return std::nullopt;
-    }
-    return now + move_time;
-  }
-
   std::optional<std::uint64_t> playouts_;
   std::optional<Clock::time_point> deadline_;
 };

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Engine
+
+- A `go movetime` of about 292 years or more (above about 9.2 trillion ms; the protocol accepts up to 2^63 − 1) is now a time limit that never runs out. Through 0.11.0 it overflowed minimax's deadline, which then fell anywhere: `go movetime 9223372036854775807` answered the first empty square at once without finishing a depth, and `go movetime 288230376151716744` searched for 5 seconds. Shorter times search as before, and the runner, gates, and the browser package never send such a time. The engines share the one function that makes a deadline (`poe2::engine::deadline_after`).
+
 ### MCTS engine
 
 - `engines/mcts` is a second engine for the 7x7 game, `poe2_mcts`: a Monte Carlo tree search in its textbook form, UCT with uniformly random playouts, an experiment to improve in measured steps. Selection maximizes the win rate (`--objective win`, the default) or the mean point margin (`--objective margin`), and every node keeps both. It plays through the engine protocol, so the runner can match it against minimax (`mcts/poe2_mcts` in eval). A search with a playout limit gives the same result for a position every time. The release build runs about 0.7 million playouts a second on one thread. Minimax and the browser package are unchanged ([docs/mcts.md](docs/mcts.md)).

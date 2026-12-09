@@ -468,6 +468,34 @@ TEST_CASE("node and time limits stop at whichever budget is reached first",
   require_legal_principal_variation(position, result);
 }
 
+TEST_CASE("a move time too long for the clock is a time limit that never runs out",
+          "[minimax][nodes][time]") {
+  const poe2::Position position;
+  constexpr std::uint64_t kNodeLimit = 20000;
+  poe2::minimax::Search hour_search;
+  const poe2::engine::EngineResult hour = hour_search.run(position,
+                                                          poe2::engine::EngineLimits{
+                                                              .move_time = std::chrono::hours{1},
+                                                              .nodes = kNodeLimit,
+                                                          },
+                                                          {});
+  poe2::minimax::Search longest_search;
+  const poe2::engine::EngineResult longest =
+      longest_search.run(position,
+                         poe2::engine::EngineLimits{
+                             .move_time = std::chrono::milliseconds::max(),
+                             .nodes = kNodeLimit,
+                         },
+                         {});
+
+  REQUIRE(longest.nodes == kNodeLimit);
+  REQUIRE(longest.depth > 0);
+  REQUIRE(longest.best_move == hour.best_move);
+  REQUIRE(longest.score == hour.score);
+  REQUIRE(longest.depth == hour.depth);
+  REQUIRE(longest.principal_variation == hour.principal_variation);
+}
+
 TEST_CASE("depth-only search completes without consulting a clock or node budget",
           "[minimax][depth][determinism]") {
   const poe2::Position position;
