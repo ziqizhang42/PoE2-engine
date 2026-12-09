@@ -79,6 +79,7 @@ target_link_libraries(poe2_mcts_tests
 target_compile_definitions(poe2_mcts_tests
   PRIVATE
     POE2_PROJECT_VERSION="${PROJECT_VERSION}"
+    POE2_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
 
 add_executable(poe2_exact_stress

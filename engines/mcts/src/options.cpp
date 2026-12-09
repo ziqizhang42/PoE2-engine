@@ -3,9 +3,13 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
+#include <memory>
 #include <string>
 #include <system_error>
+
+#include "poe2/minimax/net.hpp"
 
 namespace poe2::mcts {
 
@@ -35,6 +39,28 @@ template <typename Number>
   error = "--objective must be win or margin: ";
   error += text;
   return std::nullopt;
+}
+
+[[nodiscard]] std::optional<Value> parse_value(std::string_view text, std::string& error) {
+  if (text == "playout") {
+    return Value::kPlayout;
+  }
+  if (text == "net") {
+    return Value::kNet;
+  }
+  error = "--value must be playout or net: ";
+  error += text;
+  return std::nullopt;
+}
+
+[[nodiscard]] std::shared_ptr<const minimax::Net> load_net(std::string_view path,
+                                                           std::string& error) {
+  try {
+    return minimax::load_net_file(std::filesystem::path{path});
+  } catch (const minimax::NetError& failure) {
+    error = failure.what();
+    return nullptr;
+  }
 }
 
 [[nodiscard]] std::optional<double> parse_exploration(std::string_view text, std::string& error) {
@@ -76,8 +102,8 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
 
   for (std::size_t index = 0; index < arguments.size(); ++index) {
     const std::string_view argument = arguments[index];
-    if (argument != "--objective" && argument != "--exploration" && argument != "--seed" &&
-        argument != "--tree-mb") {
+    if (argument != "--objective" && argument != "--value" && argument != "--net" &&
+        argument != "--exploration" && argument != "--seed" && argument != "--tree-mb") {
       error = "unknown argument: ";
       error += argument;
       return std::nullopt;
@@ -97,6 +123,17 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
         return std::nullopt;
       }
       options.objective = *objective;
+    } else if (argument == "--value") {
+      const std::optional<Value> search_value = parse_value(value, error);
+      if (!search_value.has_value()) {
+        return std::nullopt;
+      }
+      options.value = *search_value;
+    } else if (argument == "--net") {
+      options.net = load_net(value, error);
+      if (options.net == nullptr) {
+        return std::nullopt;
+      }
     } else if (argument == "--exploration") {
       const std::optional<double> exploration = parse_exploration(value, error);
       if (!exploration.has_value()) {

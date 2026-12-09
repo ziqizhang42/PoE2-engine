@@ -19,9 +19,11 @@ target_include_directories(poe2_mcts_engine
     ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
 
+# The net value scores positions with minimax's pattern-gain evaluator and nets.
 target_link_libraries(poe2_mcts_engine
   PUBLIC
     poe2::engine_common
+    poe2::minimax_engine
 )
 
 target_compile_features(poe2_mcts_engine PUBLIC cxx_std_23)

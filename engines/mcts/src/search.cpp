@@ -13,13 +13,17 @@
 #include <utility>
 #include <vector>
 
+#include "poe2/minimax/evaluation.hpp"
+
 namespace poe2::mcts {
+
+static_assert(kMarginUnitsPerHalfPoint == minimax::kPatternGainScale);
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr std::uint64_t kPlayoutsPerClockCheck = 64;
+constexpr std::uint64_t kSimulationsPerClockCheck = 64;
 
 // SplitMix64 (Steele, Lea, and Flood, 2014). The standard library's distributions differ between
 // implementations, so with them one seed would not give the same moves under GCC, Clang, and
@@ -57,22 +61,22 @@ class Random final {
 
 class Budget final {
  public:
-  explicit Budget(const engine::EngineLimits& limits) noexcept : playouts_{limits.nodes} {
+  explicit Budget(const engine::EngineLimits& limits) noexcept : simulations_{limits.nodes} {
     if (limits.move_time.has_value()) {
       deadline_ = engine::deadline_after(Clock::now(), *limits.move_time);
     }
   }
 
-  [[nodiscard]] bool exhausted(std::uint64_t playouts) const noexcept {
-    if (playouts_.has_value() && playouts >= *playouts_) {
+  [[nodiscard]] bool exhausted(std::uint64_t simulations) const noexcept {
+    if (simulations_.has_value() && simulations >= *simulations_) {
       return true;
     }
-    return deadline_.has_value() && playouts % kPlayoutsPerClockCheck == 0 &&
+    return deadline_.has_value() && simulations % kSimulationsPerClockCheck == 0 &&
            Clock::now() >= *deadline_;
   }
 
  private:
-  std::optional<std::uint64_t> playouts_;
+  std::optional<std::uint64_t> simulations_;
   std::optional<Clock::time_point> deadline_;
 };
 
@@ -83,11 +87,23 @@ class Budget final {
   return 2 * (scores.player_one - scores.player_two) - kPlayerTwoHandicapHalfPoints;
 }
 
-[[nodiscard]] std::uint64_t win_points(Score margin) noexcept {
+[[nodiscard]] double win_value(std::int64_t margin) noexcept {
   if (margin > 0) {
-    return 2;
+    return 1.0;
   }
-  return margin == 0 ? 1 : 0;
+  return margin == 0 ? 0.5 : 0.0;
+}
+
+// What a simulation found, for player one.
+struct Outcome {
+  double win = 0.0;
+  // In margin units.
+  std::int64_t margin = 0;
+};
+
+[[nodiscard]] Outcome outcome_of_final_margin(Score margin) noexcept {
+  const std::int64_t units = std::int64_t{margin} * kMarginUnitsPerHalfPoint;
+  return Outcome{.win = win_value(units), .margin = units};
 }
 
 [[nodiscard]] int random_square(Bitboard squares, Random& random) noexcept {
@@ -122,19 +138,20 @@ class Budget final {
 class TreeSearch final {
  public:
   TreeSearch(std::vector<TreeNode>& nodes, std::size_t capacity, const SearchOptions& options,
-             const Position& root)
+             const minimax::PatternGainTables& net, const Position& root)
       : nodes_{nodes},
         capacity_{capacity},
         options_{options},
+        net_{net},
         root_{root},
         random_{options.seed ^ root.hash()} {
     nodes_.clear();
     nodes_.push_back(TreeNode{.untried_moves = root.legal_moves()});
   }
 
-  [[nodiscard]] std::uint64_t playouts() const noexcept { return playouts_; }
+  [[nodiscard]] std::uint64_t simulations() const noexcept { return simulations_; }
 
-  void run_playout() {
+  void run_simulation() {
     Position position = root_;
     std::array<std::uint32_t, kCellCount + 1> path{};
     std::size_t length = 0;
@@ -152,18 +169,18 @@ class TreeSearch final {
       path[length++] = node;
     }
 
-    const Score margin = play_out(position, random_);
-    lowest_margin_ = std::min(lowest_margin_, margin);
-    highest_margin_ = std::max(highest_margin_, margin);
-    back_up(std::span{path}.first(length), margin);
-    ++playouts_;
+    const Outcome outcome = judge(position);
+    lowest_margin_ = std::min(lowest_margin_, outcome.margin);
+    highest_margin_ = std::max(highest_margin_, outcome.margin);
+    back_up(std::span{path}.first(length), outcome);
+    ++simulations_;
   }
 
   [[nodiscard]] SearchResult result() const {
-    SearchResult result{.playouts = playouts_, .tree_nodes = nodes_.size()};
-    if (playouts_ > 0) {
-      result.lowest_margin = lowest_margin_;
-      result.highest_margin = highest_margin_;
+    SearchResult result{.simulations = simulations_, .tree_nodes = nodes_.size()};
+    if (simulations_ > 0) {
+      result.lowest_margin = half_points(lowest_margin_);
+      result.highest_margin = half_points(highest_margin_);
     }
 
     for (std::uint32_t child = nodes_.front().first_child; child != kNoNode;
@@ -173,8 +190,8 @@ class TreeSearch final {
       result.root_moves.push_back(RootMove{
           .move = move_of(node),
           .visits = node.visits,
-          .win_rate = static_cast<double>(node.win_points) / (2.0 * visits),
-          .mean_margin = static_cast<double>(node.margin_sum) / visits,
+          .win_rate = node.win_sum / visits,
+          .mean_margin = half_points(node.margin_sum) / visits,
       });
     }
     std::ranges::sort(result.root_moves, [](const RootMove& left, const RootMove& right) {
@@ -198,6 +215,29 @@ class TreeSearch final {
   }
 
  private:
+  [[nodiscard]] static double half_points(std::int64_t margin) noexcept {
+    return static_cast<double>(margin) / kMarginUnitsPerHalfPoint;
+  }
+
+  [[nodiscard]] Outcome judge(const Position& position) {
+    if (options_.value == Value::kPlayout) {
+      return outcome_of_final_margin(play_out(position, random_));
+    }
+
+    const Bitboard legal_moves = position.legal_moves();
+    const int empty_squares = std::popcount(legal_moves);
+    const minimax::FixedEvaluation score =
+        minimax::evaluate_pattern_gain_fixed(position, legal_moves, empty_squares, net_);
+    const double win =
+        empty_squares <= kExactEmptySquares
+            ? win_value(score)
+            : win_chance(static_cast<double>(score) / kMarginUnitsPerHalfPoint, empty_squares);
+    if (position.side_to_move() == Player::kOne) {
+      return Outcome{.win = win, .margin = score};
+    }
+    return Outcome{.win = 1.0 - win, .margin = -std::int64_t{score}};
+  }
+
   [[nodiscard]] std::uint32_t select_child(std::uint32_t parent) const noexcept {
     const double log_visits = std::log(static_cast<double>(nodes_[parent].visits));
     // Margins are divided by the range of final margins seen so far, so that the means of a
@@ -225,7 +265,7 @@ class TreeSearch final {
   [[nodiscard]] double mean(const TreeNode& node, double margin_scale) const noexcept {
     const auto visits = static_cast<double>(node.visits);
     if (options_.objective == Objective::kWin) {
-      return static_cast<double>(node.win_points) / (2.0 * visits);
+      return node.win_sum / visits;
     }
     return static_cast<double>(node.margin_sum) / visits / margin_scale;
   }
@@ -246,14 +286,14 @@ class TreeSearch final {
     return child;
   }
 
-  void back_up(std::span<const std::uint32_t> path, Score margin) noexcept {
+  void back_up(std::span<const std::uint32_t> path, const Outcome& outcome) noexcept {
     Player mover = opponent(root_.side_to_move());
     for (const std::uint32_t index : path) {
       TreeNode& node = nodes_[index];
-      const Score margin_for_mover = mover == Player::kOne ? margin : -margin;
+      const bool player_one = mover == Player::kOne;
       ++node.visits;
-      node.win_points += win_points(margin_for_mover);
-      node.margin_sum += margin_for_mover;
+      node.win_sum += player_one ? outcome.win : 1.0 - outcome.win;
+      node.margin_sum += player_one ? outcome.margin : -outcome.margin;
       mover = opponent(mover);
     }
   }
@@ -274,11 +314,12 @@ class TreeSearch final {
   std::vector<TreeNode>& nodes_;
   std::size_t capacity_;
   const SearchOptions& options_;
+  const minimax::PatternGainTables& net_;
   const Position& root_;
   Random random_;
-  std::uint64_t playouts_ = 0;
-  Score lowest_margin_ = std::numeric_limits<Score>::max();
-  Score highest_margin_ = std::numeric_limits<Score>::min();
+  std::uint64_t simulations_ = 0;
+  std::int64_t lowest_margin_ = std::numeric_limits<std::int64_t>::max();
+  std::int64_t highest_margin_ = std::numeric_limits<std::int64_t>::min();
 };
 
 }  // namespace
@@ -287,13 +328,43 @@ std::string_view objective_name(Objective objective) noexcept {
   return objective == Objective::kWin ? "win" : "margin";
 }
 
+std::string_view value_name(Value value) noexcept {
+  return value == Value::kPlayout ? "playout" : "net";
+}
+
+// Fitted to the outcomes of 1,600 games of minimax with run2/g000 at 100,000 positions a move from
+// development-v2 openings, and checked on 400 more (tools/mcts_win_chance.py; docs/research-log.md,
+// 2026-12-09). The steepness is quadratic in the number of empty squares, and two offsets are
+// linear in it: one for the side to move, which the net overrates early in the game, and one for
+// Player 1, which it overrates later.
+double win_chance(double score, int empty_squares) noexcept {
+  constexpr std::array<double, 3> kSteepness{0.471598, -0.529950, 0.668508};
+  constexpr std::array<double, 2> kMoverOffset{0.129661, 0.318512};
+  constexpr std::array<double, 2> kPlayerOneOffset{0.235646, -0.474394};
+  constexpr double kMiddle = 24.0;
+
+  const double x = (static_cast<double>(empty_squares) - kMiddle) / kMiddle;
+  const double steepness = kSteepness[0] + (x * (kSteepness[1] + (x * kSteepness[2])));
+  const double mover_offset = kMoverOffset[0] + (x * kMoverOffset[1]);
+  const double player_one_offset = kPlayerOneOffset[0] + (x * kPlayerOneOffset[1]);
+  // Player 1 moves first on a board of an odd number of squares, so it is to move when an odd
+  // number are empty.
+  const bool player_one_to_move = empty_squares % 2 == 1;
+  const double logit = (score * steepness) - mover_offset -
+                       (player_one_to_move ? player_one_offset : -player_one_offset);
+  return 1.0 / (1.0 + std::exp(-logit));
+}
+
 Search::Search(const SearchOptions& options)
     : options_{options},
+      net_{options.net != nullptr ? options.net : minimax::default_net()},
       node_capacity_{std::clamp<std::size_t>(options.tree_bytes / sizeof(TreeNode), 1, kNoNode)} {
   nodes_.reserve(node_capacity_);
 }
 
 const SearchOptions& Search::options() const noexcept { return options_; }
+
+const minimax::Net& Search::net() const noexcept { return *net_; }
 
 std::size_t Search::node_capacity() const noexcept { return node_capacity_; }
 
@@ -312,9 +383,9 @@ SearchResult Search::search(const Position& position, const engine::EngineLimits
   }
 
   const Budget budget{limits};
-  TreeSearch tree{nodes_, node_capacity_, options_, position};
-  while (!budget.exhausted(tree.playouts())) {
-    tree.run_playout();
+  TreeSearch tree{nodes_, node_capacity_, options_, net_->pattern_gain(), position};
+  while (!budget.exhausted(tree.simulations())) {
+    tree.run_simulation();
   }
   return tree.result();
 }

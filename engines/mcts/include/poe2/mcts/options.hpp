@@ -13,8 +13,8 @@ namespace poe2::mcts {
 
 inline constexpr std::size_t kMaximumTreeMegabytes = 65536;
 
-// Parses --objective, --exploration, --seed, and --tree-mb. Returns nullopt and sets error for
-// anything else or a malformed value.
+// Parses --objective, --value, --net, --exploration, --seed, and --tree-mb. Returns nullopt and
+// sets error for anything else, a malformed value, or a net file that does not load.
 [[nodiscard]] std::optional<SearchOptions> parse_search_options(
     std::span<const std::string_view> arguments, std::string& error);
 

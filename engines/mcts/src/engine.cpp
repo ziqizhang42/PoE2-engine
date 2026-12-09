@@ -30,37 +30,45 @@ namespace {
 
 std::string_view engine_version() noexcept { return kEngineVersion; }
 
-std::vector<std::string> engine_identity(const SearchOptions& options, std::size_t tree_bytes) {
-  return {
+std::vector<std::string> engine_identity(const Search& search) {
+  const SearchOptions& options = search.options();
+  std::vector<std::string> lines{
       "version " + std::string{kEngineVersion},
       "objective " + std::string{objective_name(options.objective)},
-      "exploration " + format_shortest(options.exploration),
-      "seed " + std::to_string(options.seed),
-      "tree-bytes " + std::to_string(tree_bytes),
+      "value " + std::string{value_name(options.value)},
   };
+  if (options.value == Value::kNet) {
+    const minimax::Net& net = search.net();
+    lines.push_back("net " + std::string{net.name()} + ' ' + std::string{net.id()} + ' ' +
+                    std::string{net.sha256()});
+  }
+  lines.push_back("exploration " + format_shortest(options.exploration));
+  lines.push_back("seed " + std::to_string(options.seed));
+  lines.push_back("tree-bytes " + std::to_string(search.tree_storage_bytes()));
+  return lines;
 }
 
 std::string search_diagnostics(const SearchResult& result, const Search& search) {
   std::string line = "objective ";
   line += objective_name(search.options().objective);
+  line += " value ";
+  line += value_name(search.options().value);
   if (!result.root_moves.empty()) {
     const RootMove& best = result.root_moves.front();
     line += " winrate " + format_fixed(best.win_rate, 4);
     line += " meanmargin " + format_fixed(best.mean_margin, 2);
   }
-  line += " playouts " + std::to_string(result.playouts);
+  line += " simulations " + std::to_string(result.simulations);
   line += " treenodes " + std::to_string(result.tree_nodes);
   line += " treecapacity " + std::to_string(search.node_capacity());
-  line += " lowestmargin " + std::to_string(result.lowest_margin);
-  line += " highestmargin " + std::to_string(result.highest_margin);
+  line += " lowestmargin " + format_shortest(result.lowest_margin);
+  line += " highestmargin " + format_shortest(result.highest_margin);
   return line;
 }
 
 MctsEngine::MctsEngine(const SearchOptions& options) : search_{options} {}
 
-std::vector<std::string> MctsEngine::identity() const {
-  return engine_identity(search_.options(), search_.tree_storage_bytes());
-}
+std::vector<std::string> MctsEngine::identity() const { return engine_identity(search_); }
 
 engine::EngineResult MctsEngine::choose_move(const Position& position,
                                              const engine::EngineLimits& limits,
@@ -71,13 +79,13 @@ engine::EngineResult MctsEngine::choose_move(const Position& position,
   }
 
   const SearchResult result = search_.search(position, limits);
-  if (info && result.playouts > 0) {
+  if (info && result.simulations > 0) {
     info(search_diagnostics(result, search_));
   }
 
   engine::EngineResult engine_result{
       .best_move = result.best_move,
-      .nodes = result.playouts,
+      .nodes = result.simulations,
       .principal_variation = result.principal_variation,
   };
   if (!result.root_moves.empty()) {
