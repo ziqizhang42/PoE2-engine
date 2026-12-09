@@ -40,6 +40,16 @@ opening position grows 26 to 34 moves deep in one second (11 to 12 at √2), and
 compares the moves of every node on its way down. After 16 moves the two are close (0.88 and
 0.92 million).
 
+The `mcts-gate` of build `000255-de17a2b1bc99` (without fused multiply-adds) against
+`000254-f3194cfe52ac`, both with the net value, at 100 ms on the shuffled `holdout-v2` book with 6
+workers, played all 2,000 games without a decision: 1,002 to 998, 50.1% (95% interval 49.8% to
+50.5%). In 998 of the 1,000 opening pairs each build won one game, so the two played practically
+the same games and the side the opening favored won; the other 2 pairs went to the new build
+twice. The net value's play at 100 ms changes little from run to run, which leaves a gate between
+two nearly equal versions of it little to measure. Against minimax with `run2/g000`, 200 games on
+the same book, the new build scored 30.0% (21.9% to 36.8%), where the screen at 0.5 on
+`000249-1b42802ca934` scored 32.0%.
+
 ## 2026-12-09: which exploration constant does MCTS keep?
 
 0.5, for both values: it beat √2 in a gate with random playouts, and with the net value no
