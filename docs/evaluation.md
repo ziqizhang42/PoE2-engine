@@ -105,6 +105,25 @@ make eval-gate \
 
 Each worker runs two engines that take turns to search, so this match searches on 8 threads at once and holds four 256 MiB tables; keep `WORKERS` times the threads within the machine's physical cores. An engine from before 0.9.0 has no `--threads`. The ledger records the arguments in `new_engine_args` and `base_engine_args`, and the manifest what each engine reported. In the training workflow, `engine_threads` and `engine_hash_mb` set both sides of a gate or comparison at once ([training-workflow.md](training-workflow.md#threads-and-table-size)).
 
+## MCTS Gates
+
+A change to the MCTS engine ([mcts.md](mcts.md)) is gated against the MCTS before it with the settings of a minimax gate, and recorded with kind `mcts-gate`. Rows of kinds `gate` and `training-gate` are minimax's, and only they decide its champion; the current MCTS is the newest accepted `mcts-gate` row. The two sides are often one build with different engine arguments, which the row records in `new_engine_args` and `base_engine_args`. `eval-gate` always records kind `gate`, so run the runner directly:
+
+```bash
+BUILD=build/by-commit/BUILD_ID/release
+$BUILD/runner/poe2_runner eval \
+  --new-build $BUILD --base BUILD_ID --preset release \
+  --new-engine mcts/poe2_mcts --new-engine-args '--exploration 0.5' \
+  --base-engine mcts/poe2_mcts \
+  --kind mcts-gate \
+  --opening-book eval/openings/holdout-v2.txt --shuffle-openings \
+  --games 2000 --workers 6 --timeout-ms 1000 --go-movetime-ms 100 \
+  --sequential-stop --sequential-null 0 --sequential-alt 20 \
+  --sequential-alpha 0.05 --sequential-beta 0.05 --require-accept-alt
+```
+
+The derived opening seed does not depend on the engine arguments, so every `mcts-gate` between two sides of one build plays the same openings in the same order.
+
 ## Release Comparison
 
 When a release holds more than one gated change, each gate compares one step with the step before it and none compares the release with the previous release. One fixed-length match does, recorded in the ledger with kind `comparison`:

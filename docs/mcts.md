@@ -139,7 +139,8 @@ build/release/runner/poe2_runner match \
 ```
 
 How it fares against random, greedy, and minimax opponents: `docs/research-log.md`,
-2026-12-09.
+2026-12-09. A change to it is gated against the MCTS before it and recorded in
+`eval/results.csv` with kind `mcts-gate` ([evaluation.md](evaluation.md#mcts-gates)).
 
 ## Not yet
 
