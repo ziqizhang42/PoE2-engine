@@ -86,7 +86,12 @@ Each search draws its random numbers from the seed and the position's hash. So a
 searched for the same number of simulations gives the same result every time, whatever the engine
 searched before; the debug and release builds give the same result too. The random numbers are
 SplitMix64 and Lemire's bounded integers, written out rather than taken from the standard
-library, whose distributions differ between compilers.
+library, whose distributions differ between compilers. The engine's code is compiled without
+fused multiply-adds (`-ffp-contract=off`), which round `a * b + c` once instead of twice and
+which only a build for a processor that has them would use: selection compares means that can
+agree to the last digits, so one rounding difference changes the rest of a search. With the net
+value it did in 11 of 150 searches between the release and debug builds, from the empty board
+and after `d4 c3` ([research log](research-log.md), 2026-12-09).
 
 ## Memory
 
@@ -109,8 +114,8 @@ bestmove d4
 With `--value net`:
 
 ```text
-info objective win value net winrate 0.6549 meanmargin 5.08 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -34.84375 highestmargin 43.8125
-info score 5 nodes 100000 pv d4 e4 d5 d3 c3 e5 e3 c2 f5 c5 d2 d6 f4 b4 e6 c4 b5 f3 e2 f2 c6 b3 a1
+info objective win value net winrate 0.7183 meanmargin 6.47 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -43.34375 highestmargin 43.8125
+info score 6 nodes 100000 pv d4 d3 e4 c4 c3 e5 d5 f3 b5 f4 d6 f5 f2 e3 d2 f6 g5
 bestmove d4
 ```
 
@@ -122,10 +127,14 @@ net value: its name, ID, and SHA-256, as minimax reports it), `exploration`, `se
 
 ## Speed
 
-On the development machine the release build runs 0.67 to 0.82 million simulations a second on
-one thread with playouts and 0.65 to 0.79 million with the net (searches of one second from the
-empty board, after `d4 c3`, and after 16 moves; 2026-12-09). A playout from the empty board is 49
-moves; the net judges a position with one evaluation, as at a minimax leaf.
+On the development machine the release build runs 0.61 to 0.83 million simulations a second on
+one thread with playouts. With the net it runs 0.23 to 0.34 million from the empty board,
+depending on the seed, 0.30 million after `d4 c3`, and 0.88 million after 16 moves (searches of
+one second; 2026-12-09). A playout from the empty board is 49 moves; the net judges a position
+with one evaluation, as at a minimax leaf, so its speed depends on how deep the tree grows. With
+`c` at 0.5 the tree of an early position grows deep (principal variations of 26 to 34 moves
+after one second), and each simulation compares the moves of every node on its way down; with
+`c` at √2 the net runs 0.72 to 0.92 million in the same searches.
 
 ## Matches
 

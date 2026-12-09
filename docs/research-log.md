@@ -4,6 +4,42 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-09: why did MCTS's release and debug builds search differently?
+
+Fused multiply-adds. The release build is compiled for this processor (`-march=native`), and
+Clang used its fused multiply-add, which rounds `a * b + c` once instead of twice, in 7 places of
+the MCTS search: selection's `mean + c * sqrt(ln N / n)` and the net value's win chance. The
+debug build cannot use it. A difference in the last digit decides only between two moves whose
+values agree to the last digits, but from then on every simulation differs, so the two builds
+grew different trees, as two seeds do. Minimax is not affected: its search and nets are integer
+arithmetic.
+
+Each value searched 63 positions (the empty board, after `d4 c3`, after 16 moves, and 60 openings
+of `holdout-v2` of 2 to 14 plies) with seeds 1 and 2 at 20,000 simulations, and the first three
+again with seeds 1 to 8 at 100,000: 150 searches. With the net value, release and debug
+differed in 11, all from the empty board (10) or after `d4 c3` (1), none in the openings, and
+each pair chose the same move. With random playouts none differed. The likely reason: after `d4`
+the replies `d3`, `c4`, `e4`, and `d5` are mirror images that the net scores the same, so their
+sums differ only in the last digits, while playouts score 0, ½, or 1, whose sums are exact. From
+the empty board at 100,000 simulations, the win rate release reported ranged over the 8 seeds
+from 0.655 to 0.751 (mean 0.703) and debug's from 0.643 to 0.726 (mean 0.688): the means differ
+by less than the standard error of their difference (0.016), so neither build was more
+optimistic.
+
+Compiling the MCTS library with `-ffp-contract=off` removed all 7, and release and debug then
+agreed on all 300 searches. It cost no speed. In one-second searches where both builds grow the
+same tree (playouts, and the net after `d4 c3` and after 16 moves), the median speeds of 8
+alternating rounds were within 0.2%. From the empty board with the net the trees differ, and
+speed follows the tree: 0.23 to 0.34 million simulations a second over 24 seeds in either build,
+the build without fused multiply-adds at 0.999 of the other's on average (median 1.002, faster
+for 13 of the 24 seeds).
+
+The same timings showed what `c` does to the net value's speed: at 0.5 it runs 0.27 to 0.30
+million simulations a second in the opening, at √2 0.72 to 0.77 million. At 0.5 the tree of an
+opening position grows 26 to 34 moves deep in one second (11 to 12 at √2), and each simulation
+compares the moves of every node on its way down. After 16 moves the two are close (0.88 and
+0.92 million).
+
 ## 2026-12-09: which exploration constant does MCTS keep?
 
 0.5, for both values: it beat √2 in a gate with random playouts, and with the net value no

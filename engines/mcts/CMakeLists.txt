@@ -28,6 +28,12 @@ target_link_libraries(poe2_mcts_engine
 
 target_compile_features(poe2_mcts_engine PUBLIC cxx_std_23)
 
+# A fused multiply-add rounds once where a multiply and an add round twice, and only a build for
+# a processor that has one uses it (the release build's -march=native). Selection compares
+# floating-point means, so one such difference changes the rest of a search: without this, a
+# search's result would depend on the build (docs/mcts.md, Limits).
+target_compile_options(poe2_mcts_engine PRIVATE -ffp-contract=off)
+
 add_executable(poe2_mcts
   src/main.cpp
 )
