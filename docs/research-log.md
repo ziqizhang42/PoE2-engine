@@ -4,6 +4,56 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-09: how should MCTS explore, and how sure is a net score?
+
+MCTS with random playouts explores too much at UCT's √2, and the net's score turns into a chance
+of winning by a curve whose steepness changes over the game.
+
+The exploration constant was screened with random playouts and the win objective against minimax
+with `run1/g000`, 200 games each at 100 ms on the shuffled `holdout-v2` book (build
+`000246-6e1ee78d9f5a`, nothing in the ledger):
+
+| c | Score | 95% interval |
+|---:|---:|---:|
+| 0.25 | 45.5% | 34.6% to 56.6% |
+| 0.5 | 69.0% | 59.8% to 78.1% |
+| 1 | 63.0% | 51.6% to 73.8% |
+| √2 (the default) | 57.5% | 47.6% to 67.3% |
+| 2 | 54.0% | 44.0% to 63.9% |
+
+The intervals overlap, but the scores fall on both sides of 0.5.
+
+For the net as a node's value, minimax with `run2/g000` played 2,000 games at 100,000 positions
+a move from shuffled `development-v2` openings. Each position after the opening with 3 or more
+empty squares was scored by the net and paired with whether the side to move won; 1,600 games
+were fitted and 400 held out (`tools/mcts_win_chance.py`). Held-out log loss of the chance the
+side to move wins:
+
+| Curve | Log loss |
+|---|---:|
+| No score, an even chance | 0.6931 |
+| One logistic scale for every position | 0.4164 |
+| Scale quadratic in the number of empty squares | 0.3942 |
+| That, with a side-to-move and a Player 1 offset, each linear in it (kept) | 0.3883 |
+| A free scale and offset for each number of empty squares (86 numbers) | 0.3853 |
+
+The scale (the score at which the chance reaches about 73%) is 0.7 half-points at 3 empty
+squares, 2.6 to 2.8 from 30 to 35, and 1.9 at 45. The free fit's offsets change sign from one
+move to the next, so the net's errors depend on who is to move. In the kept curve the side to
+move's offset is about 0 up to 20 empty squares and 0.5 to 0.8 half-points from 30 up, and
+Player 1's is about 0.5 half-points up to 20 and reaches 0 at 35: the net rates the side to move
+too high early in the game and Player 1 too high later. Smooth curves without those offsets
+cannot follow them. A cubic or quartic scale fitted no better on held-out games and
+turned away from the data beyond 45 empty squares, which the games never reached and MCTS
+searches from the first move. The kept curve's predictions in fifths, against the held-out
+outcomes: 0.068 against 0.067, 0.300 against 0.277, 0.501 against 0.482, 0.702 against 0.712, and
+0.930 against 0.942.
+
+With that curve the net value runs 0.65 to 0.79 million simulations a second, as random
+playouts do, and its margins span about 100 half-points where playouts' span about 600.
+Conclusion: gate c = 0.5 against √2, then the net value against playouts, then screen c again
+for the net value, whose means differ less than playouts' 0-or-1 results.
+
 ## 2026-12-09: how strong is MCTS with random playouts?
 
 Between minimax with no net and minimax with the oldest net, and stronger with the win
