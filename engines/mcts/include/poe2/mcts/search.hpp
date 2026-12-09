@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <numbers>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -54,9 +53,10 @@ struct SearchOptions {
   // The net of the net value; null selects the built-in net.
   std::shared_ptr<const minimax::Net> net;
   // The constant c of UCB1, mean + c * sqrt(ln(parent visits) / visits), with every mean in
-  // [0, 1]. sqrt(2) is the value of Auer, Cesa-Bianchi, and Fischer (2002), which UCT
-  // (Kocsis and Szepesvari, 2006) uses.
-  double exploration = std::numbers::sqrt2;
+  // [0, 1]. UCT (Kocsis and Szepesvari, 2006) takes sqrt(2) from Auer, Cesa-Bianchi, and
+  // Fischer (2002); 0.5 beat it in a gate with random playouts (docs/research-log.md,
+  // 2026-12-09).
+  double exploration = 0.5;
   // Each search draws from this seed and the position's hash, so one position searched for the
   // same number of simulations gives the same result whatever was searched before.
   std::uint64_t seed = 1;

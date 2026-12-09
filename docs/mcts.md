@@ -20,7 +20,8 @@ Each simulation takes four steps from the position being searched:
 
 1. **Select.** While a node has tried every move, go to the child with the highest
    `mean + c * sqrt(ln(parent visits) / child visits)` (UCB1; Auer, Cesa-Bianchi, and Fischer,
-   2002, applied to trees as UCT by Kocsis and Szepesvari, 2006).
+   2002, applied to trees as UCT by Kocsis and Szepesvari, 2006). `c` is 0.5 by default, which
+   beat UCT's √2 in a gate with random playouts ([research log](research-log.md), 2026-12-09).
 2. **Expand.** At the first node with an untried move, add one: a random untried move.
 3. **Judge.** Find a final margin and a chance of winning for the position reached, by the
    value (`--value`):
@@ -70,7 +71,7 @@ positions, and it runs on one thread.
 | `--objective win\|margin` | `win` | what selection maximizes |
 | `--value playout\|net` | `playout` | how a simulation judges the position it reaches |
 | `--net <file>` | built in | the net of the `net` value, a net file as minimax takes it ([nets](nets.md)) |
-| `--exploration <c>` | √2 | the constant `c` above, any number from 0; 0 always takes the best mean |
+| `--exploration <c>` | 0.5 | the constant `c` above, any number from 0; 0 always takes the best mean |
 | `--seed <n>` | 1 | the seed of the random numbers, 0 through 2^64 − 1 |
 | `--tree-mb <size>` | 256 | the most memory the tree may take, 1 through 65536 MiB |
 
@@ -100,16 +101,16 @@ After each search the engine reports two lines before `bestmove`. From the empty
 `go nodes 100000` and the default options:
 
 ```text
-info objective win value playout winrate 0.6342 meanmargin 20.45 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -283 highestmargin 311
-info score 20 nodes 100000 pv d4 c4 b2 a1
+info objective win value playout winrate 0.6189 meanmargin 17.95 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -303 highestmargin 329
+info score 18 nodes 100000 pv d4 e3 b5 e4 a1
 bestmove d4
 ```
 
 With `--value net`:
 
 ```text
-info objective win value net winrate 0.8227 meanmargin 10.61 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -34.28125 highestmargin 43.8125
-info score 11 nodes 100000 pv d4 c4 d3 d5 a1
+info objective win value net winrate 0.6549 meanmargin 5.08 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -34.84375 highestmargin 43.8125
+info score 5 nodes 100000 pv d4 e4 d5 d3 c3 e5 e3 c2 f5 c5 d2 d6 f4 b4 e6 c4 b5 f3 e2 f2 c6 b3 a1
 bestmove d4
 ```
 

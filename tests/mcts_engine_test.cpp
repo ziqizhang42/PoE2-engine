@@ -53,7 +53,7 @@ TEST_CASE("mcts reports its version and settings", "[mcts][engine]") {
               "value net",
               "net " + std::string{built_in.name()} + ' ' + std::string{built_in.id()} + ' ' +
                   std::string{built_in.sha256()},
-              "exploration 1.4142135623730951",
+              "exploration 0.5",
               "seed 1",
               "tree-bytes " + tree_bytes,
           });

@@ -1,7 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <initializer_list>
-#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,7 +45,7 @@ TEST_CASE("mcts options have stable defaults", "[mcts][cli]") {
   REQUIRE(value.objective == poe2::mcts::Objective::kWin);
   REQUIRE(value.value == poe2::mcts::Value::kPlayout);
   REQUIRE(value.net == nullptr);
-  REQUIRE(value.exploration == std::numbers::sqrt2);
+  REQUIRE(value.exploration == 0.5);
   REQUIRE(value.seed == 1);
   REQUIRE(value.tree_bytes == 256 * poe2::mcts::kMebibyte);
   REQUIRE(error.empty());
@@ -56,7 +55,7 @@ TEST_CASE("mcts options read explicit values", "[mcts][cli]") {
   std::string error;
   const std::string net = reference_net(poe2::minimax::kPatternGainDesign);
   const std::optional<poe2::mcts::SearchOptions> options =
-      parse({"--objective", "margin", "--value", "net", "--net", net, "--exploration", "0.5",
+      parse({"--objective", "margin", "--value", "net", "--net", net, "--exploration", "0.25",
              "--seed", "18446744073709551615", "--tree-mb", "16"},
             error);
 
@@ -69,7 +68,7 @@ TEST_CASE("mcts options read explicit values", "[mcts][cli]") {
   REQUIRE(value.value == poe2::mcts::Value::kNet);
   REQUIRE(value.net != nullptr);
   REQUIRE(value.net->sha256() == poe2::minimax::load_net_file(net)->sha256());
-  REQUIRE(value.exploration == 0.5);
+  REQUIRE(value.exploration == 0.25);
   REQUIRE(value.seed == 18446744073709551615ULL);
   REQUIRE(value.tree_bytes == 16 * poe2::mcts::kMebibyte);
   REQUIRE(error.empty());
