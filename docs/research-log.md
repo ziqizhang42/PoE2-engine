@@ -4,6 +4,71 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-09: which exploration constant does MCTS keep?
+
+0.5, for both values: it beat √2 in a gate with random playouts, and with the net value no
+constant from 0.25 to √2 stood out. With the net, MCTS still loses about two thirds of its games
+to minimax with the same net.
+
+The first `mcts-gate` (`docs/evaluation.md`, MCTS Gates) played `--exploration 0.5` against the
+default √2 on build `000249-1b42802ca934`, both with random playouts and the win objective, at
+100 ms on the shuffled `holdout-v2` book with 6 workers and the alternative at 20 normalized Elo.
+It decided `accept_alt` after 164 games: 107 to 57, 65.2% (95% interval 55.7% to 75.0%), an
+estimated 135 normalized Elo. The default is 0.5 since.
+
+The net value was screened against minimax with `run2/g000`, the net it judges by, 200 games
+each at 100 ms on the same book and build, nothing in the ledger:
+
+| c | Score | 95% interval |
+|---:|---:|---:|
+| 0.25 | 33.0% | 24.6% to 40.7% |
+| 0.5 | 32.0% | 23.6% to 39.8% |
+| 1 | 28.5% | 20.4% to 35.5% |
+| √2 | 29.5% | 21.2% to 37.1% |
+
+Against the same minimax, random playouts scored 23.0% (15.0% to 31.0%) at √2 and 27.0% (19.0%
+to 34.1%) at 0.5. Against minimax with `run1/g000`, the net value at 0.5 scored 79.0% (70.9% to
+86.9%), where playouts at 0.5 scored 69.0%. A playout's 0-or-1 result is noisy, so too little
+exploration settles on a lucky move, which fits 0.25's fall to 45.5% with playouts; the net's
+chances are smooth, and the constant mattered little. Conclusion: keep 0.5 for both values; the
+net value's gate against playouts is the next step when it is taken up.
+
+## 2026-12-09: where does the net's score differ from the games' results?
+
+In the first two moves after a 2-move opening, by far; after that by at most 1.6 half-points on
+average, with the side to move rated too high early and Player 1 too high later.
+
+In the 2,000 games of the win-chance fit (the previous entry), Player 1 won 51.1% and finished
+0.06 half-points ahead on average. Were the net's score the expected final margin, its mean for
+Player 1 would match that at every stage. Means in half-points, for Player 1:
+
+| Empty squares | To move | Net's score | Final margin | Difference |
+|---:|:--|---:|---:|---:|
+| 47 | Player 1 | −17.07 | +1.92 | −19.00 |
+| 46 | Player 2 | +14.84 | +1.92 | +12.92 |
+| 45 | Player 1 | +1.00 | +0.26 | +0.74 |
+| 44 | Player 2 | −0.33 | +0.26 | −0.59 |
+| 33 | Player 1 | +0.73 | +0.06 | +0.67 |
+| 32 | Player 2 | −0.63 | +0.06 | −0.69 |
+| 21 | Player 1 | +1.67 | +0.06 | +1.61 |
+| 20 | Player 2 | +1.25 | +0.06 | +1.19 |
+| 10 | Player 2 | +1.03 | +0.06 | +0.96 |
+| 3 | Player 1 | +0.38 | +0.06 | +0.32 |
+| 2 or fewer | | +0.06 | +0.06 | 0 |
+
+The rows at 47 and 46 come from the 26 games that opened with 2 moves, of which Player 1 won 73%:
+there the net rates the side to move 13 to 19 half-points too low, and by 44 empty squares it is
+close again. Why is not known; one guess is that its training data holds few or no positions that
+early. From 45 to about 28 empty squares the difference changes sign with the side to move, a
+tempo effect that the curve's side-to-move offset absorbs; from about 26 down it is positive for
+both sides, the curve's Player 1 offset. Right after the opening the net is close to even on
+average (−0.24 half-points), so Player 1's edge at the handicap of 5.5 from the empty board does
+not explain the drift by itself. These errors depend only on the stage and the side to move, so
+they cancel where minimax compares positions at one depth; MCTS compares leaves at different
+depths, which is why its curve has the offsets. The early error reaches MCTS in the first moves
+from a 2-move opening (64 of the 4,006 `holdout-v2` openings) or from the empty board. Nothing
+was changed for it.
+
 ## 2026-12-09: how should MCTS explore, and how sure is a net score?
 
 MCTS with random playouts explores too much at UCT's √2, and the net's score turns into a chance
