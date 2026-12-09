@@ -14,6 +14,7 @@ NEW_ENGINE_ARGS ?=
 BASE_ENGINE_ARGS ?=
 BASE ?=
 BOOK ?= eval/openings/holdout-v2.txt
+KIND ?= gate
 SMOKE_BOOK ?= eval/openings/development-v2.txt
 OPENING_SEED ?=
 GAMES ?= 2000
@@ -186,7 +187,7 @@ eval-gate: require-base require-eval-engines git-test
 	  $(if $(NEW_ENGINE_ARGS),--new-engine-args '$(NEW_ENGINE_ARGS)',) \
 	  $(if $(BASE_ENGINE_ARGS),--base-engine-args '$(BASE_ENGINE_ARGS)',) \
 	  --preset $(PRESET) \
-	  --kind gate \
+	  --kind $(KIND) \
 	  --opening-book $(BOOK) \
 	  --shuffle-openings \
 	  $(if $(OPENING_SEED),--opening-seed $(OPENING_SEED),) \

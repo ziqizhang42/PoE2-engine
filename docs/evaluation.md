@@ -45,6 +45,7 @@ Default gate settings:
 
 ```text
 BOOK=eval/openings/holdout-v2.txt
+KIND=gate
 GAMES=2000
 WORKERS=1
 SEQUENTIAL_NULL=0
@@ -107,20 +108,15 @@ Each worker runs two engines that take turns to search, so this match searches o
 
 ## MCTS Gates
 
-A change to the MCTS engine ([mcts.md](mcts.md)) is gated against the MCTS before it with the settings of a minimax gate, and recorded with kind `mcts-gate`. Rows of kinds `gate` and `training-gate` are minimax's, and only they decide its champion; the current MCTS is the newest accepted `mcts-gate` row. The two sides are often one build with different engine arguments, which the row records in `new_engine_args` and `base_engine_args`. `eval-gate` always records kind `gate`, so run the runner directly:
+A change to the MCTS engine ([mcts.md](mcts.md)) is gated against the MCTS before it with the settings of a minimax gate, and recorded with kind `mcts-gate`. Rows of kinds `gate` and `training-gate` are minimax's, and only they decide its champion; the current MCTS is the newest accepted `mcts-gate` row. `KIND` sets the kind `eval-gate` records:
 
 ```bash
-BUILD=build/by-commit/BUILD_ID/release
-$BUILD/runner/poe2_runner eval \
-  --new-build $BUILD --base BUILD_ID --preset release \
-  --new-engine mcts/poe2_mcts --new-engine-args '--exploration 0.5' \
-  --base-engine mcts/poe2_mcts \
-  --kind mcts-gate \
-  --opening-book eval/openings/holdout-v2.txt --shuffle-openings \
-  --games 2000 --workers 6 --timeout-ms 1000 --go-movetime-ms 100 \
-  --sequential-stop --sequential-null 0 --sequential-alt 20 \
-  --sequential-alpha 0.05 --sequential-beta 0.05 --require-accept-alt
+make eval-gate KIND=mcts-gate PRESET=release WORKERS=6 \
+  BASE=<base-build-id> \
+  NEW_ENGINE=mcts/poe2_mcts BASE_ENGINE=mcts/poe2_mcts
 ```
+
+A change of settings is gated on one build, with different engine arguments for the two sides, which the row records in `new_engine_args` and `base_engine_args`: `BASE` is then the build ID of `HEAD`, which `eval-gate` builds first, and `NEW_ENGINE_ARGS='--exploration 0.25'` gives the new side its setting.
 
 The derived opening seed does not depend on the engine arguments, so every `mcts-gate` between two sides of one build plays the same openings in the same order.
 
