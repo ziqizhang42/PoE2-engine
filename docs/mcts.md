@@ -104,6 +104,9 @@ build/release/runner/poe2_runner match \
   --timeout-ms 1000 --go-movetime-ms 100
 ```
 
+How it fares against random, greedy, and minimax opponents: `docs/research-log.md`,
+2026-12-09.
+
 ## Not yet
 
 Each of these is a possible next step, to be measured before it is kept: keeping the tree from

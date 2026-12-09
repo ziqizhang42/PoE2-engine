@@ -4,6 +4,54 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-09: how strong is MCTS with random playouts?
+
+Between minimax with no net and minimax with the oldest net, and stronger with the win
+objective than with the margin objective. `poe2_mcts` as first built (`docs/mcts.md`: UCT with
+an exploration constant of √2, one node added per playout, uniformly random playouts to the end
+of the game, about 0.7M playouts a second) played opponents of rising strength. Every engine
+came from the release build of `000246-6e1ee78d9f5a` (0.11.0 with the MCTS engine). The games
+used the shuffled `holdout-v2` book, 6 at a time, and nothing was recorded in the ledger. The
+handicap of 5.5 points means no game is drawn, so a score is the share of games won.
+
+Against random legal moves and the greedy engine, 100 games each at 100 ms a move, both
+objectives won every game. Against minimax, 200 games each:
+
+| Minimax with | Objective | 100 ms | 95% interval | 1 s | 95% interval |
+|---|---|---:|---:|---:|---:|
+| `static` evaluator | win | 99.5% | 94.2% to 100% | 97.5% | 91.7% to 99.7% |
+| `static` evaluator | margin | 95.0% | 88.8% to 98.7% | 89.0% | 79.1% to 95.8% |
+| net `run1/g000` | win | 57.5% | 47.6% to 67.3% | 52.0% | 42.2% to 61.8% |
+| net `run1/g000` | margin | 34.5% | 24.1% to 45.5% | 23.0% | 14.6% to 32.0% |
+| net `run2/g000` (0.11.0's) | win | 23.0% | 15.0% to 31.0% | 24.5% | 16.6% to 31.8% |
+| net `run2/g000` (0.11.0's) | margin | 4.5% | 1.1% to 10.7% | 6.5% | 2.1% to 13.0% |
+
+The win objective beat the margin objective 165-35 at 100 ms (82.5%, 95% interval 74.4% to
+89.9%) and 183-17 at 1 s (91.5%, 84.7% to 96.6%).
+
+- The win objective wins narrowly and loses by more. Against either net its median winning
+  margin is 0.5 to 1.5 points (0.5 is the smallest a game can end with) and its median losing
+  margin 5.5 to 7.5. The margin objective loses by less (medians 3.5 to 4.5) but loses many
+  more games. Against the `static` evaluator it wins by more (median 13.5 points at 100 ms,
+  against 5.5) and still wins fewer games.
+- Ten times the time did not clearly move the win objective against any minimax opponent: each
+  score at 1 s is inside the interval of the same match at 100 ms. Minimax gains from the time
+  too, so this shows that the two gain about alike, not how much either gains. The margin
+  objective scored 6 to 11.5 points less at 1 s in three of its four matches, including against
+  the win objective; no single drop is clear at 200 games.
+- The margin objective divides margins by the range of final margins the search has seen, and
+  random playouts end far apart: after `d4 c3 e5 b2 f6 c5` the range is 586 half-points after
+  70,000 playouts (-279 to 307) and 642 after 700,000, while the chosen move's mean margin is
+  about 25. If the means of the root's moves differ by tens of half-points, the exploration
+  term weighs far more than it does with win rates, and the search goes wider and less deep.
+  Those means were not measured, so this is untested.
+
+Conclusion: random playouts beat minimax without a net but not minimax with either net tried,
+and with margin as its objective MCTS loses games it could win. The next step in the owner's
+order is the `pattern-gain` net as a node's value; how margins are scaled needs a fresh look
+then. The logs and per-game records are in `build/mcts-v0/matrix/`, and each log names its run
+folder under `build/eval/runs/`.
+
 ## 2026-12-08: can the browser package search on 256 threads, with tables up to 2048 MiB?
 
 Yes. What stops a site is Firefox's limit of Workers per site, not the engine, and only on a
