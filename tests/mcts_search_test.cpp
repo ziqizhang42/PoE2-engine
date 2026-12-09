@@ -1,0 +1,320 @@
+#include <algorithm>
+#include <bit>
+#include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <limits>
+#include <optional>
+#include <random>
+#include <string_view>
+#include <vector>
+
+#include "poe2/engine.hpp"
+#include "poe2/mcts/search.hpp"
+#include "poe2/move.hpp"
+
+namespace {
+
+using poe2::Bitboard;
+using poe2::Position;
+using poe2::Score;
+using poe2::engine::EngineLimits;
+using poe2::mcts::Objective;
+using poe2::mcts::Search;
+using poe2::mcts::SearchOptions;
+using poe2::mcts::SearchResult;
+
+[[nodiscard]] SearchOptions small_tree(Objective objective = Objective::kWin) {
+  return SearchOptions{.objective = objective, .tree_bytes = poe2::mcts::kMebibyte};
+}
+
+[[nodiscard]] Position position_after(std::initializer_list<std::string_view> moves) {
+  Position position;
+  for (const std::string_view text : moves) {
+    const std::optional<poe2::Move> move = poe2::parse_move(text);
+    REQUIRE(move.has_value());
+    const bool played = move.has_value() && position.play(move->square);
+    REQUIRE(played);
+  }
+  return position;
+}
+
+[[nodiscard]] int nth_square(Bitboard squares, std::uint64_t skip) {
+  for (; skip > 0; --skip) {
+    squares &= squares - 1;
+  }
+  return std::countr_zero(squares);
+}
+
+[[nodiscard]] Position random_position(std::uint64_t seed, int stones) {
+  std::mt19937_64 random{seed};
+  Position position;
+  while (position.ply() < stones) {
+    const Bitboard legal_moves = position.legal_moves();
+    const auto choices = static_cast<std::uint64_t>(std::popcount(legal_moves));
+    const bool played =
+        position.play(poe2::square_from_index(nth_square(legal_moves, random() % choices)));
+    REQUIRE(played);
+  }
+  return position;
+}
+
+[[nodiscard]] Score player_one_margin(const Position& position) {
+  const poe2::ScoreByPlayer scores = position.scores();
+  return 2 * (scores.player_one - scores.player_two) - poe2::kPlayerTwoHandicapHalfPoints;
+}
+
+// The final margin for the side to move under perfect play by both sides.
+[[nodiscard]] Score exact_margin(Position& position) {
+  const Bitboard legal_moves = position.legal_moves();
+  if (legal_moves == 0) {
+    const Score margin = player_one_margin(position);
+    return position.side_to_move() == poe2::Player::kOne ? margin : -margin;
+  }
+
+  Score best = std::numeric_limits<Score>::min();
+  for (Bitboard moves = legal_moves; moves != 0; moves &= moves - 1) {
+    poe2::MoveUndo undo;
+    position.make_move_unchecked(std::countr_zero(moves), undo);
+    best = std::max(best, -exact_margin(position));
+    position.unmake_move(undo);
+  }
+  return best;
+}
+
+struct ExactMove {
+  int square_index = 0;
+  // For the side to move before it.
+  Score margin = 0;
+};
+
+[[nodiscard]] std::vector<ExactMove> exact_moves(Position position) {
+  std::vector<ExactMove> moves;
+  for (Bitboard legal_moves = position.legal_moves(); legal_moves != 0;
+       legal_moves &= legal_moves - 1) {
+    const int square_index = std::countr_zero(legal_moves);
+    poe2::MoveUndo undo;
+    position.make_move_unchecked(square_index, undo);
+    moves.push_back(ExactMove{.square_index = square_index, .margin = -exact_margin(position)});
+    position.unmake_move(undo);
+  }
+  return moves;
+}
+
+[[nodiscard]] int best_square(const SearchResult& result) {
+  REQUIRE(result.best_move.has_value());
+  return result.best_move.has_value() ? poe2::square_index(result.best_move->square) : -1;
+}
+
+void require_consistent(const Position& position, const SearchResult& result,
+                        std::uint64_t playouts) {
+  REQUIRE(result.playouts == playouts);
+  REQUIRE(result.tree_nodes == playouts + 1);
+  REQUIRE(result.root_moves.size() ==
+          static_cast<std::size_t>(std::popcount(position.legal_moves())));
+  REQUIRE(result.lowest_margin <= result.highest_margin);
+
+  const int best = best_square(result);
+  REQUIRE((position.legal_moves() & (Bitboard{1} << best)) != 0);
+  REQUIRE(result.best_move == result.root_moves.front().move);
+
+  const bool player_one_moves = position.side_to_move() == poe2::Player::kOne;
+  const double lowest = player_one_moves ? result.lowest_margin : -result.highest_margin;
+  const double highest = player_one_moves ? result.highest_margin : -result.lowest_margin;
+  std::uint64_t visits = 0;
+  for (std::size_t index = 0; index < result.root_moves.size(); ++index) {
+    const poe2::mcts::RootMove& move = result.root_moves[index];
+    visits += move.visits;
+    REQUIRE(move.visits > 0);
+    REQUIRE(move.win_rate >= 0.0);
+    REQUIRE(move.win_rate <= 1.0);
+    REQUIRE(move.mean_margin >= lowest);
+    REQUIRE(move.mean_margin <= highest);
+    if (index > 0) {
+      REQUIRE(move.visits <= result.root_moves[index - 1].visits);
+    }
+  }
+  REQUIRE(visits == playouts);
+
+  REQUIRE_FALSE(result.principal_variation.empty());
+  REQUIRE(result.best_move == result.principal_variation.front());
+  Position line = position;
+  for (const poe2::Move move : result.principal_variation) {
+    REQUIRE(line.play(move.square));
+  }
+}
+
+}  // namespace
+
+TEST_CASE("mcts searches return legal, consistent results", "[mcts][search]") {
+  constexpr std::uint64_t kPlayouts = 600;
+  const std::vector<Position> positions{
+      Position{},
+      position_after({"d4", "c3"}),
+      random_position(7, 30),
+  };
+
+  for (const Objective objective : {Objective::kWin, Objective::kMargin}) {
+    Search search{small_tree(objective)};
+    for (const Position& position : positions) {
+      require_consistent(position, search.search(position, EngineLimits{.nodes = kPlayouts}),
+                         kPlayouts);
+    }
+  }
+}
+
+TEST_CASE("mcts gives the same result for a position whatever was searched before",
+          "[mcts][search]") {
+  const Position position = position_after({"d4", "c3", "e5"});
+  const EngineLimits limits{.nodes = 2000};
+
+  Search first{small_tree()};
+  const SearchResult expected = first.search(position, limits);
+
+  Search second{small_tree()};
+  (void)second.search(position_after({"a1"}), limits);
+  REQUIRE(second.search(position, limits) == expected);
+  REQUIRE(first.search(position, limits) == expected);
+
+  Search reseeded{SearchOptions{.seed = 2, .tree_bytes = poe2::mcts::kMebibyte}};
+  REQUIRE(reseeded.search(position, limits) != expected);
+}
+
+TEST_CASE("mcts credits each playout to the player who made the move", "[mcts][search]") {
+  for (const Objective objective : {Objective::kWin, Objective::kMargin}) {
+    const Position last_move = random_position(11, poe2::kCellCount - 1);
+    REQUIRE(last_move.side_to_move() == poe2::Player::kOne);
+    Search search{small_tree(objective)};
+    const SearchResult result = search.search(last_move, EngineLimits{.nodes = 10});
+
+    const std::vector<ExactMove> exact = exact_moves(last_move);
+    REQUIRE(exact.size() == 1);
+    REQUIRE(result.root_moves.size() == 1);
+    REQUIRE(best_square(result) == exact.front().square_index);
+    REQUIRE(result.root_moves.front().visits == 10);
+    REQUIRE(result.root_moves.front().mean_margin == exact.front().margin);
+    REQUIRE(result.root_moves.front().win_rate == (exact.front().margin > 0 ? 1.0 : 0.0));
+    REQUIRE(result.lowest_margin == exact.front().margin);
+    REQUIRE(result.highest_margin == exact.front().margin);
+
+    const Position two_moves = random_position(12, poe2::kCellCount - 2);
+    REQUIRE(two_moves.side_to_move() == poe2::Player::kTwo);
+    const SearchResult pair = search.search(two_moves, EngineLimits{.nodes = 200});
+    REQUIRE(pair.root_moves.size() == 2);
+    for (const ExactMove& move : exact_moves(two_moves)) {
+      const auto root_move =
+          std::ranges::find_if(pair.root_moves, [&](const poe2::mcts::RootMove& candidate) {
+            return poe2::square_index(candidate.move.square) == move.square_index;
+          });
+      REQUIRE(root_move != pair.root_moves.end());
+      REQUIRE(root_move->mean_margin == move.margin);
+    }
+  }
+}
+
+TEST_CASE("mcts finds the one winning move of a late position", "[mcts][search]") {
+  int found = 0;
+  for (std::uint64_t seed = 1; found < 4 && seed < 2000; ++seed) {
+    const int empty_squares = 4 + static_cast<int>(seed % 2);
+    const Position position = random_position(seed, poe2::kCellCount - empty_squares);
+    const std::vector<ExactMove> moves = exact_moves(position);
+    if (std::ranges::count_if(moves, [](const ExactMove& move) { return move.margin > 0; }) != 1) {
+      continue;
+    }
+    ++found;
+
+    const auto winner =
+        std::ranges::find_if(moves, [](const ExactMove& move) { return move.margin > 0; });
+    Search search{small_tree(Objective::kWin)};
+    REQUIRE(best_square(search.search(position, EngineLimits{.nodes = 5000})) ==
+            winner->square_index);
+  }
+  REQUIRE(found == 4);
+}
+
+TEST_CASE("mcts with the margin objective finds the one best move of a late position",
+          "[mcts][search]") {
+  int found = 0;
+  for (std::uint64_t seed = 1; found < 4 && seed < 2000; ++seed) {
+    const int empty_squares = 4 + static_cast<int>(seed % 2);
+    const Position position = random_position(seed, poe2::kCellCount - empty_squares);
+    const std::vector<ExactMove> moves = exact_moves(position);
+    const auto best = std::ranges::max_element(moves, {}, &ExactMove::margin);
+    if (std::ranges::count(moves, best->margin, &ExactMove::margin) != 1) {
+      continue;
+    }
+    ++found;
+
+    Search search{small_tree(Objective::kMargin)};
+    REQUIRE(best_square(search.search(position, EngineLimits{.nodes = 5000})) ==
+            best->square_index);
+  }
+  REQUIRE(found == 4);
+}
+
+TEST_CASE("mcts keeps its tree within its capacity", "[mcts][search]") {
+  Search search{SearchOptions{.tree_bytes = 10 * sizeof(poe2::mcts::TreeNode)}};
+  REQUIRE(search.node_capacity() == 10);
+  REQUIRE(search.tree_storage_bytes() == 10 * sizeof(poe2::mcts::TreeNode));
+
+  const SearchResult result = search.search(Position{}, EngineLimits{.nodes = 1000});
+  REQUIRE(result.playouts == 1000);
+  REQUIRE(result.tree_nodes == 10);
+  REQUIRE(result.root_moves.size() == 9);
+  REQUIRE(result.best_move == result.root_moves.front().move);
+}
+
+TEST_CASE("mcts with room for the root alone names the first legal move", "[mcts][search]") {
+  Search search{SearchOptions{.tree_bytes = 1}};
+  REQUIRE(search.node_capacity() == 1);
+
+  const Position position = position_after({"a1", "b1"});
+  const SearchResult result = search.search(position, EngineLimits{.nodes = 100});
+  REQUIRE(result.playouts == 100);
+  REQUIRE(result.tree_nodes == 1);
+  REQUIRE(result.root_moves.empty());
+  REQUIRE(result.principal_variation.empty());
+  REQUIRE(best_square(result) == 2);
+}
+
+TEST_CASE("mcts needs a playout or time limit", "[mcts][search]") {
+  Search search{small_tree()};
+  const Position position = position_after({"a1"});
+
+  for (const EngineLimits limits : {EngineLimits{}, EngineLimits{.depth = 3}}) {
+    const SearchResult result = search.search(position, limits);
+    REQUIRE(result.playouts == 0);
+    REQUIRE(result.root_moves.empty());
+    REQUIRE(best_square(result) == 1);
+  }
+}
+
+TEST_CASE("mcts has no move on a full board", "[mcts][search]") {
+  Search search{small_tree()};
+  const SearchResult result =
+      search.search(random_position(3, poe2::kCellCount), EngineLimits{.nodes = 100});
+  REQUIRE_FALSE(result.best_move.has_value());
+  REQUIRE(result.playouts == 0);
+  REQUIRE(result.tree_nodes == 0);
+}
+
+TEST_CASE("mcts stops at its time limit", "[mcts][search]") {
+  Search search{small_tree()};
+  const auto start = std::chrono::steady_clock::now();
+  const SearchResult result =
+      search.search(Position{}, EngineLimits{.move_time = std::chrono::milliseconds{20}});
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+
+  REQUIRE(result.playouts > 0);
+  REQUIRE(result.best_move.has_value());
+  REQUIRE(elapsed < std::chrono::seconds{5});
+}
+
+TEST_CASE("mcts treats a time too long for the clock as no time limit", "[mcts][search]") {
+  Search search{small_tree()};
+  const SearchResult result = search.search(
+      Position{}, EngineLimits{.move_time = std::chrono::milliseconds::max(), .nodes = 100});
+  REQUIRE(result.playouts == 100);
+}

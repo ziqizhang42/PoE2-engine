@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### MCTS engine
+
+- `engines/mcts` is a second engine for the 7x7 game, `poe2_mcts`: a Monte Carlo tree search in its textbook form, UCT with uniformly random playouts, an experiment to improve in measured steps. Selection maximizes the win rate (`--objective win`, the default) or the mean point margin (`--objective margin`), and every node keeps both. It plays through the engine protocol, so the runner can match it against minimax (`mcts/poe2_mcts` in eval). A search with a playout limit gives the same result for a position every time. The release build runs about 0.7 million playouts a second on one thread. Minimax and the browser package are unchanged ([docs/mcts.md](docs/mcts.md)).
+
 ## 0.11.0 - 2026-12-08 · net run2/g000
 
 The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are 7x7 searches. The browser package analyzes the 3x3 board, exactly and at once, from a table of the whole game in the engine file. On the 3x3 and 5x5 boards the default handicap is now the board's value, so that perfect play draws.

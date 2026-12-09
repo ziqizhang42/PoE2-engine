@@ -63,6 +63,24 @@ target_compile_definitions(poe2_minimax_tests
     POE2_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
 
+add_executable(poe2_mcts_tests
+  mcts_engine_test.cpp
+  mcts_options_test.cpp
+  mcts_search_test.cpp
+)
+
+target_link_libraries(poe2_mcts_tests
+  PRIVATE
+    poe2::engine_stdio
+    poe2::mcts_engine
+    Catch2::Catch2WithMain
+)
+
+target_compile_definitions(poe2_mcts_tests
+  PRIVATE
+    POE2_PROJECT_VERSION="${PROJECT_VERSION}"
+)
+
 add_executable(poe2_exact_stress
   exact_stress.cpp
 )
@@ -116,6 +134,7 @@ include(Catch)
 catch_discover_tests(poe2_core_tests)
 catch_discover_tests(poe2_engine_stdio_tests)
 catch_discover_tests(poe2_minimax_tests)
+catch_discover_tests(poe2_mcts_tests)
 catch_discover_tests(poe2_match_runner_tests)
 catch_discover_tests(poe2_solved_tests)
 
@@ -210,6 +229,7 @@ add_custom_target(poe2_tests
     poe2_engine_stdio_tests
     poe2_minimax_data
     poe2_minimax_tests
+    poe2_mcts_tests
     poe2_match_runner_tests
     poe2_solved_tests
     poe2_solved_table

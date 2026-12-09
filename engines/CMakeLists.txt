@@ -67,3 +67,8 @@ endif()
 
 add_subdirectory(minimax)
 add_subdirectory(solved)
+
+# The browser package does not include it yet.
+if(POE2_BUILD_NATIVE_APPS)
+  add_subdirectory(mcts)
+endif()

@@ -148,3 +148,15 @@ An engine keeps its table and history scores from one search to the next until `
 `static` is the normalized board score. `two-ply-closure` minimizes over the opponent's best reply after each candidate move, then applies the static score. `pattern-gain` adds the frozen line-pattern and marginal-gain-summary residual to that closure value, keeping scale-32 fixed-point scores inside search. It remains exact at terminal positions and with at most two empty squares.
 
 `--net` loads the `pattern-gain` parameters from a net file instead of the net built into the engine; a file the engine cannot use stops it with the reason. `--version` prints the engine version, the net designs it supports, the name, ID, and SHA-256 of the net it would use, how it searches a node budget, the threads it would search with (`threads <n>`), and the bytes its table would take (`hash-bytes <bytes>`: the largest power of two of 64-byte buckets within `--hash-mb`, 0 without a table). The engine sends the same lines as `id` lines in its handshake. See [nets.md](nets.md).
+
+### MCTS Command Line
+
+`poe2_mcts` is a Monte Carlo tree search with random playouts ([mcts.md](mcts.md)):
+
+```bash
+build/release/engines/mcts/poe2_mcts \
+  [--objective win|margin] [--exploration <c>] [--seed <n>] [--tree-mb <size>]
+build/release/engines/mcts/poe2_mcts --version [options]
+```
+
+It reads `go nodes <n>` as playouts and `go movetime <ms>` as time, and ignores `go depth`.

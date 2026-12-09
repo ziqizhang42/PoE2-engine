@@ -14,7 +14,7 @@ after it beats that net over games.
 | Folder | Contents |
 |---|---|
 | `game/` | Rules and position state |
-| `engines/` | The engines; `minimax/` is the real one |
+| `engines/` | The engines: `minimax/` the main one, `mcts/` a Monte Carlo tree search, `solved/` exact play on small boards |
 | `runner/` | Match runner, and the statistical gate that compares two engines |
 | `wasm/` | Browser (WebAssembly) package |
 | `training/minimax/` | Python and PyTorch training pipeline |
@@ -44,7 +44,8 @@ build/release/runner/poe2_runner match \
 ## Documentation
 
 - Playing: [rules](docs/rules.md), [game API](docs/api.md), [match runner](docs/runner.md),
-  [browser package](docs/wasm.md), [solved boards](docs/solved-boards.md)
+  [browser package](docs/wasm.md), [solved boards](docs/solved-boards.md),
+  [MCTS engine](docs/mcts.md)
 - Strength: [gates](docs/evaluation.md), [nets](docs/nets.md),
   [training workflow](docs/training-workflow.md), [research log](docs/research-log.md)
 - Releases: [changelog](CHANGELOG.md), [releasing](docs/releasing.md)
