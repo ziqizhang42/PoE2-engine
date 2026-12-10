@@ -1,0 +1,1157 @@
+"""MCTS training runs: self-play, training, candidate checks, gates, and promotion.
+
+A recipe whose [run] names engine = "mcts" is an MCTS run (docs/mcts-training.md). Its
+generations each play self-play games with their parent, train an mcts-v0 net on them, check it,
+and gate it against the parent. The commands, the run folder's state, crash recovery, and the
+ledger are those of minimax's runs.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import math
+import re
+import sys
+import time
+import tomllib
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from .mcts_net import MCTS_V0_DESIGN, PARAMETER_COUNT, read_mcts_net
+from .net_file import FILE_SUFFIX, NetFileError
+from .shared import (
+    atomic_write_bytes,
+    complete_json_report,
+    find_repository_root,
+    open_json_report,
+    reserve_report_directory,
+    sha256_file,
+)
+from .workflow import (
+    Blocked,
+    WorkflowError,
+    WorkflowRunner,
+    _append_ledger_row,
+    _evaluator_run,
+    _games_and_score,
+    _interruptions_as_keyboard,
+    _master_ledger_path,
+    _path_state,
+    _preview_ledger_row,
+    _run_artifacts,
+    _verified_ledger_row,
+    recover_after_crash,
+    require_clean_committed,
+    run_lock,
+)
+from .workflow_adapters import (
+    _authenticate_build_artifacts,
+    _authenticate_match_run,
+    _authenticate_shared_build,
+    data_build_directory,
+    match_command,
+)
+from .workflow_config import (
+    MODEL_ARCHIVE_DIRECTORY,
+    MatchConfig,
+    WorkflowConfigError,
+    fingerprint,
+    match_settings,
+    rendered_paths,
+)
+from .workflow_state import RunState, StateError, now_utc
+
+ENGINE = "mcts"
+MCTS_BINARY = "mcts/poe2_mcts"
+PLAYOUTS = "playouts"
+GATE_KIND = "mcts-training-gate"
+CANDIDATE_SCHEMA = "poe2-mcts-candidate"
+GATE_SCHEMA = "poe2-mcts-engine-gate"
+TRAINING_SCHEMA = "poe2-mcts-training"
+ARCHIVE_SCHEMA = "poe2-archived-mcts-model"
+INDEX_PATH = MODEL_ARCHIVE_DIRECTORY / "mcts-index.csv"
+INDEX_HEADER = (
+    "created_at_utc", "run", "generation", "net_id", "base", "base_net_id",
+    "sequential_decision", "games", "score_percent", "normalized_elo", "test_policy_cross_entropy",
+    "test_top_move_agreement", "test_value_log_loss", "gate_run_id", "net_sha256", "teacher",
+    "selfplay_games", "simulations", "puct", "opening_book",
+)
+CHUNK_TYPE = "poe2-mcts-selfplay-chunk"
+CORPUS_TYPE = "poe2-mcts-selfplay"
+FEATURES_TYPE = "poe2-mcts-features"
+_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+
+class MctsWorkflowError(WorkflowError):
+    """Raised when an MCTS recipe or run is invalid."""
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise MctsWorkflowError(message)
+
+
+@dataclass(frozen=True)
+class SelfplaySettings:
+    games: int = 10000
+    simulations: int = 2000
+    temperature_plies: int = 12
+    workers: int = 6
+    chunk_games: int = 1000
+    tree_mb: int = 64
+
+
+@dataclass(frozen=True)
+class SearchSettings:
+    """How a net searches, in self-play and in gates."""
+
+    puct: float = 1.0
+    first_play_reduction: float = 0.0
+
+
+@dataclass(frozen=True)
+class TrainingSettings:
+    l2: tuple[float, ...] = (1e-6, 1e-4, 1e-2)
+    max_iterations: int = 500
+    threads: int = 8
+
+
+@dataclass(frozen=True)
+class CandidateSettings:
+    samples: int = 2048
+    benchmark_iterations: int = 100
+    search_positions: int = 16
+    search_nodes: int = 2000
+    opening_book: Path = Path("eval/openings/development-v2.txt")
+
+
+@dataclass(frozen=True)
+class Generation:
+    name: str
+    parent: str
+    seed: int
+    selfplay: SelfplaySettings
+    search: SearchSettings
+    training: TrainingSettings
+    candidate: CandidateSettings
+    gate: MatchConfig
+    dataset_root: Path
+    root: Path
+
+    @property
+    def taught_by_playouts(self) -> bool:
+        return self.parent == PLAYOUTS
+
+    @property
+    def chunks_directory(self) -> Path:
+        return self.dataset_root / "chunks"
+
+    @property
+    def corpus_directory(self) -> Path:
+        return self.dataset_root / "corpus"
+
+    @property
+    def features_directory(self) -> Path:
+        return self.dataset_root / "features"
+
+    @property
+    def training_directory(self) -> Path:
+        return self.root / "training"
+
+    @property
+    def candidate_directory(self) -> Path:
+        return self.root / "candidate"
+
+    @property
+    def gate_directory(self) -> Path:
+        return self.root / "engine-gate"
+
+    @property
+    def net_path(self) -> Path:
+        return self.candidate_directory / f"net{FILE_SUFFIX}"
+
+    def chunk_ranges(self) -> list[tuple[int, int]]:
+        step = self.selfplay.chunk_games
+        return [(begin, min(begin + step, self.selfplay.games))
+                for begin in range(0, self.selfplay.games, step)]
+
+    def chunk_path(self, begin: int, end: int) -> Path:
+        return self.chunks_directory / f"chunk-{begin:09d}-{end:09d}"
+
+
+@dataclass(frozen=True)
+class MctsConfig:
+    path: Path
+    contents: bytes
+    digest: str
+    repository: Path
+    name: str
+    output_directory: Path
+    build_preset: str
+    generations: tuple[Generation, ...]
+    # Minimax's shared helpers look for these; an MCTS run has no comparisons.
+    comparisons: tuple[Any, ...] = field(default=())
+    label_concurrency: int | None = None
+
+    @property
+    def iterations(self) -> tuple[Generation, ...]:
+        return self.generations
+
+    def recorded_path(self, path: Path) -> str:
+        try:
+            return path.relative_to(self.repository).as_posix()
+        except ValueError:
+            return str(path)
+
+    def generation(self, name: str) -> Generation:
+        for generation in self.generations:
+            if generation.name == name:
+                return generation
+        raise MctsWorkflowError(f"unknown generation: {name}")
+
+
+def is_mcts_recipe(path: Path) -> bool:
+    """Return whether a recipe's [run] table names the MCTS engine."""
+    try:
+        document = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False
+    run = document.get("run")
+    return isinstance(run, dict) and run.get("engine") == ENGINE
+
+
+def _table(value: Any, field_name: str) -> dict[str, Any]:
+    _require(isinstance(value, dict), f"{field_name} must be a table")
+    return value
+
+
+def _settings(cls: type, table: dict[str, Any], field_name: str) -> Any:
+    """Build a settings dataclass from a table, checking each key's type against the default."""
+    defaults = cls()
+    known = {item for item in asdict(defaults)}
+    unknown = sorted(set(table) - known)
+    _require(not unknown, f"{field_name} has unknown keys: {', '.join(unknown)}")
+    values: dict[str, Any] = {}
+    for name, value in table.items():
+        default = getattr(defaults, name)
+        label = f"{field_name}.{name}"
+        if isinstance(default, bool):
+            _require(isinstance(value, bool), f"{label} must be a boolean")
+        elif isinstance(default, int):
+            _require(isinstance(value, int) and not isinstance(value, bool) and value >= 0,
+                     f"{label} must be a non-negative integer")
+        elif isinstance(default, float):
+            _require(isinstance(value, (int, float)) and not isinstance(value, bool) and
+                     math.isfinite(float(value)) and float(value) >= 0.0,
+                     f"{label} must be a non-negative number")
+            value = float(value)
+        elif isinstance(default, tuple):
+            _require(isinstance(value, list) and value and all(
+                isinstance(item, (int, float)) and not isinstance(item, bool) and
+                math.isfinite(float(item)) and float(item) >= 0.0 for item in value),
+                f"{label} must be a list of non-negative numbers")
+            value = tuple(float(item) for item in value)
+        elif isinstance(default, Path):
+            _require(isinstance(value, str) and bool(value), f"{label} must be a path")
+            value = Path(value)
+        values[name] = value
+    return replace(defaults, **values)
+
+
+def _merged(defaults: dict[str, Any], generation: dict[str, Any], name: str) -> dict[str, Any]:
+    merged = dict(_table(defaults.get(name, {}), f"defaults.{name}"))
+    merged.update(_table(generation.get(name, {}), f"generations.{name}"))
+    return merged
+
+
+def _repository_path(repository: Path, value: Path, label: str) -> Path:
+    resolved = (value if value.is_absolute() else repository / value).resolve()
+    _require(resolved.is_file(), f"{label} is not a file: {resolved}")
+    return resolved
+
+
+def _engine_arguments(search: SearchSettings) -> str:
+    arguments = f"--selection puct --value net --puct {search.puct!r}"
+    if search.first_play_reduction:
+        arguments += f" --first-play-reduction {search.first_play_reduction!r}"
+    return arguments
+
+
+_GATE_KEYS = {"opening_book", "games", "workers", "timeout_ms", "go_movetime_ms", "opening_seed",
+              "sequential_stop", "sequential_null", "sequential_alt", "sequential_alpha",
+              "sequential_beta"}
+
+
+def _gate(repository: Path, table: dict[str, Any], search: SearchSettings, parent: str,
+          field_name: str) -> MatchConfig:
+    unknown = sorted(set(table) - _GATE_KEYS)
+    _require(not unknown, f"{field_name} has unknown keys: {', '.join(unknown)}")
+    values: dict[str, Any] = {}
+    for name, value in table.items():
+        if name == "opening_book":
+            _require(isinstance(value, str), f"{field_name}.opening_book must be a path")
+            values[name] = _repository_path(repository, Path(value), f"{field_name}.opening_book")
+        elif name == "sequential_stop":
+            _require(isinstance(value, bool), f"{field_name}.{name} must be a boolean")
+            values[name] = value
+        elif name.startswith("sequential_"):
+            _require(isinstance(value, (int, float)) and not isinstance(value, bool),
+                     f"{field_name}.{name} must be a number")
+            values[name] = float(value)
+        else:
+            _require(isinstance(value, int) and not isinstance(value, bool) and value > 0,
+                     f"{field_name}.{name} must be a positive integer")
+            values[name] = value
+    # The owner's gate settings for MCTS (2026-12-09): 6 workers, on the holdout book.
+    values.setdefault("workers", 6)
+    values.setdefault("opening_book", _repository_path(
+        repository, Path("eval/openings/holdout-v2.txt"), f"{field_name}.opening_book"))
+    arguments = _engine_arguments(search)
+    return MatchConfig(new_engine=MCTS_BINARY, base_engine=MCTS_BINARY, new_engine_args=arguments,
+                       base_engine_args="" if parent == PLAYOUTS else arguments, **values)
+
+
+def load_mcts_config(path: Path | str) -> MctsConfig:
+    """Parse and check an MCTS recipe."""
+    path = Path(path).resolve()
+    contents = path.read_bytes()
+    try:
+        document = tomllib.loads(contents.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise WorkflowConfigError(f"could not parse {path}: {error}") from error
+    repository = find_repository_root(path.parent)
+    _require(repository is not None, f"recipe is not inside a repository: {path}")
+    assert repository is not None
+    _require(document.get("schema_version") == 1, "schema_version must be 1")
+    unknown = sorted(set(document) - {"schema_version", "run", "defaults", "generations"})
+    _require(not unknown, f"an MCTS recipe has no {', '.join(unknown)}")
+    run = _table(document.get("run"), "run")
+    _require(set(run) <= {"engine", "name", "output_dir", "build_preset"} and
+             run.get("engine") == ENGINE, "run must name engine = \"mcts\", name, output_dir, "
+                                         "and build_preset only")
+    name = run.get("name")
+    _require(isinstance(name, str) and _NAME.fullmatch(name) is not None,
+             "run.name must be a lowercase name")
+    output = run.get("output_dir")
+    _require(isinstance(output, str) and bool(output), "run.output_dir must be a path")
+    output_directory = (repository / output).resolve()
+    _require(repository in output_directory.parents,
+             "run.output_dir must lie inside the repository")
+    preset = run.get("build_preset", "release")
+    _require(preset in {"debug", "release"}, "run.build_preset must be debug or release")
+    defaults = _table(document.get("defaults", {}), "defaults")
+    unknown = sorted(set(defaults) - {"selfplay", "search", "training", "candidate_validation",
+                                      "engine_gate"})
+    _require(not unknown, f"defaults has unknown tables: {', '.join(unknown)}")
+    raw_generations = document.get("generations")
+    _require(isinstance(raw_generations, list) and bool(raw_generations),
+             "an MCTS recipe needs [[generations]]")
+
+    generations: list[Generation] = []
+    for index, raw in enumerate(raw_generations):
+        label = f"generations[{index}]"
+        table = _table(raw, label)
+        unknown = sorted(set(table) - {"name", "parent", "seed", "selfplay", "search", "training",
+                                       "candidate_validation", "engine_gate"})
+        _require(not unknown, f"{label} has unknown keys: {', '.join(unknown)}")
+        generation_name = table.get("name")
+        _require(isinstance(generation_name, str) and
+                 _NAME.fullmatch(generation_name) is not None and generation_name != PLAYOUTS,
+                 f"{label}.name must be a lowercase name other than {PLAYOUTS}")
+        parent = table.get("parent")
+        earlier = [item.name for item in generations]
+        _require(parent == PLAYOUTS or parent in earlier,
+                 f"{label}.parent must be {PLAYOUTS} or an earlier generation")
+        _require(generation_name not in earlier, f"generation {generation_name} appears twice")
+        seed = table.get("seed")
+        _require(isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0,
+                 f"{label}.seed must be a non-negative integer")
+        selfplay = _settings(SelfplaySettings, _merged(defaults, table, "selfplay"),
+                             f"{label}.selfplay")
+        _require(selfplay.games > 0 and selfplay.simulations > 1 and selfplay.workers > 0 and
+                 selfplay.chunk_games > 0 and selfplay.tree_mb > 0 and
+                 selfplay.temperature_plies <= 49, f"{label}.selfplay is out of range")
+        search = _settings(SearchSettings, _merged(defaults, table, "search"), f"{label}.search")
+        _require(search.puct > 0.0 and search.first_play_reduction <= 1.0,
+                 f"{label}.search is out of range")
+        training = _settings(TrainingSettings, _merged(defaults, table, "training"),
+                             f"{label}.training")
+        _require(training.max_iterations > 0 and training.threads > 0,
+                 f"{label}.training is out of range")
+        candidate = _settings(CandidateSettings, _merged(defaults, table, "candidate_validation"),
+                              f"{label}.candidate_validation")
+        candidate = replace(candidate, opening_book=_repository_path(
+            repository, candidate.opening_book, f"{label}.candidate_validation.opening_book"))
+        _require(candidate.samples > 0 and candidate.search_positions > 0 and
+                 candidate.search_nodes > 1 and candidate.benchmark_iterations > 0,
+                 f"{label}.candidate_validation is out of range")
+        gate = _gate(repository, _merged(defaults, table, "engine_gate"), search, parent,
+                     f"{label}.engine_gate")
+        _require(gate.games % 2 == 0, f"{label}.engine_gate.games must be even")
+        generations.append(Generation(
+            name=generation_name, parent=parent, seed=seed, selfplay=selfplay, search=search,
+            training=training, candidate=candidate, gate=gate,
+            dataset_root=output_directory / "datasets" / generation_name,
+            root=output_directory / "iterations" / generation_name))
+    return MctsConfig(path=path, contents=contents, digest=hashlib.sha256(contents).hexdigest(),
+                      repository=repository, name=name, output_directory=output_directory,
+                      build_preset=preset, generations=tuple(generations))
+
+
+def corpus_id(config: MctsConfig, generation: Generation) -> str:
+    return f"{config.name}-{generation.name}"
+
+
+def net_name(config: MctsConfig, generation: Generation) -> str:
+    return f"{config.name}/{generation.name}"
+
+
+def _teacher_name(config: MctsConfig, generation: Generation) -> str:
+    return PLAYOUTS if generation.taught_by_playouts else f"{config.name}/{generation.parent}"
+
+
+def stage_definitions(config: MctsConfig) -> dict[str, Any]:
+    """Return what each stage's configuration fingerprint covers, by stage name, in run order."""
+    result: dict[str, Any] = {}
+    for generation in config.generations:
+        selfplay = {
+            "corpus_id": corpus_id(config, generation), "seed": generation.seed,
+            "teacher": generation.parent,
+            **{key: value for key, value in asdict(generation.selfplay).items()
+               if key != "workers"},
+            "search": None if generation.taught_by_playouts else asdict(generation.search),
+        }
+        for begin, end in generation.chunk_ranges():
+            result[chunk_stage(generation, begin, end)] = {"selfplay": selfplay,
+                                                            "games": [begin, end]}
+        result[f"selfplay:{generation.name}:corpus"] = {"selfplay": selfplay}
+        result[f"selfplay:{generation.name}:features"] = {"corpus": generation.name}
+        result[f"iteration:{generation.name}:training"] = {
+            "dataset": generation.name, **asdict(generation.training)}
+        result[f"iteration:{generation.name}:candidate"] = {
+            **asdict(generation.candidate), "net_name": net_name(config, generation),
+            "teacher": _teacher_name(config, generation), "search": asdict(generation.search)}
+        result[f"iteration:{generation.name}:engine-gate"] = {
+            **match_settings(generation.gate), "parent": generation.parent}
+    return result
+
+
+def chunk_stage(generation: Generation, begin: int, end: int) -> str:
+    return f"selfplay:{generation.name}:chunk:{begin:09d}-{end:09d}"
+
+
+def stage_fingerprints(config: MctsConfig) -> dict[str, str]:
+    return {stage: fingerprint(rendered_paths(value, config.recorded_path))
+            for stage, value in stage_definitions(config).items()}
+
+
+class MctsRunState(RunState):
+    """A run's event log, checked against an MCTS recipe's stages."""
+
+    def validate_evolution(self) -> None:
+        current = stage_fingerprints(self.config)
+        for stage, locked in self.started_fingerprints().items():
+            if stage not in current:
+                raise StateError(
+                    f"configuration removes started stage {stage}; restore it in {self.config.path}")
+            if current[stage] != locked:
+                raise StateError(
+                    f"configuration changes started stage {stage}; use its accepted snapshot under "
+                    f"{self.snapshots_directory}")
+
+
+def tools_build(config: MctsConfig) -> Path:
+    return data_build_directory(config)  # type: ignore[arg-type]
+
+
+def data_tool(config: MctsConfig) -> Path:
+    return tools_build(config) / "runner" / "poe2_mcts_data"
+
+
+def selfplay_arguments(config: MctsConfig, generation: Generation) -> list[str]:
+    settings = generation.selfplay
+    return ["--corpus-id", corpus_id(config, generation), "--seed", str(generation.seed),
+            "--games", str(settings.games), "--simulations", str(settings.simulations),
+            "--temperature-plies", str(settings.temperature_plies)]
+
+
+def engine_arguments(generation: Generation, teacher_net: Path | None) -> list[str]:
+    """Return the search that plays a generation's self-play games."""
+    arguments = ["--tree-mb", str(generation.selfplay.tree_mb)]
+    if teacher_net is None:
+        return arguments
+    return [*_engine_arguments(generation.search).split(), "--net", str(teacher_net), *arguments]
+
+
+def _marker_digest(directory: Path, artifact_type: str, key: str) -> str:
+    try:
+        lines = (directory / "COMPLETE").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        raise MctsWorkflowError(f"could not read {directory / 'COMPLETE'}: {error}") from error
+    _require(len(lines) == 2 and lines[0] == artifact_type and lines[1].startswith(f"{key}="),
+             f"{directory} has a malformed COMPLETE marker")
+    return lines[1].split("=", 1)[1]
+
+
+def chunk_commit(path: Path) -> str:
+    """Return the build commit a COMPLETE chunk names, after checking its digest."""
+    digest = _marker_digest(path, CHUNK_TYPE, "sha256")
+    _require(sha256_file(path / "chunk.bin") == digest, f"self-play chunk changed: {path}")
+    with (path / "chunk.bin").open("rb") as source:
+        header = source.read(256).decode("ascii", errors="replace").splitlines()
+    _require(len(header) > 2 and header[1].startswith("git_commit="),
+             f"self-play chunk has no build commit: {path}")
+    return header[1].split("=", 1)[1]
+
+
+def _manifest(directory: Path, artifact_type: str) -> tuple[dict[str, Any], str]:
+    digest = _marker_digest(directory, artifact_type, "manifest_sha256")
+    manifest_path = directory / "manifest.json"
+    _require(manifest_path.is_file() and sha256_file(manifest_path) == digest,
+             f"{directory} manifest does not match its COMPLETE marker")
+    return json.loads(manifest_path.read_bytes()), digest
+
+
+def authenticate_corpus(config: MctsConfig, generation: Generation,
+                        teacher_sha256: str | None) -> dict[str, Any]:
+    manifest, digest = _manifest(generation.corpus_directory, CORPUS_TYPE)
+    records = manifest.get("records", {})
+    _require(sha256_file(generation.corpus_directory / "records.bin") == records.get("sha256"),
+             "self-play corpus records changed")
+    settings = manifest.get("settings", {})
+    _require(manifest.get("corpus_id") == corpus_id(config, generation) and
+             settings.get("seed") == str(generation.seed) and
+             settings.get("games") == str(generation.selfplay.games) and
+             settings.get("simulations") == str(generation.selfplay.simulations) and
+             settings.get("temperature_plies") == str(generation.selfplay.temperature_plies) and
+             settings.get("tree_bytes") == str(generation.selfplay.tree_mb << 20),
+             "self-play corpus settings differ from the recipe")
+    if teacher_sha256 is None:
+        _require(settings.get("selection") == "ucb1" and settings.get("value") == "playout",
+                 "self-play corpus was not played by random playouts")
+    else:
+        _require(settings.get("selection") == "puct" and
+                 settings.get("mcts_net") == teacher_sha256 and
+                 float(settings.get("puct", "nan")) == generation.search.puct and
+                 float(settings.get("first_play_reduction", "nan")) ==
+                 generation.search.first_play_reduction,
+                 "self-play corpus was not played by the parent's net")
+    return {"manifest_sha256": digest, "positions": manifest["positions"],
+            "game_records": manifest["game_records"], "splits": manifest["splits"],
+            "games_build": manifest["games_build"]}
+
+
+def authenticate_features(generation: Generation, corpus_manifest_sha256: str) -> dict[str, Any]:
+    manifest, digest = _manifest(generation.features_directory, FEATURES_TYPE)
+    features = manifest.get("features", {})
+    _require(sha256_file(generation.features_directory / "features.bin") == features.get("sha256"),
+             "MCTS features changed")
+    _require(manifest.get("corpus", {}).get("manifest_sha256") == corpus_manifest_sha256,
+             "MCTS features come from another corpus")
+    return {"manifest_sha256": digest, "features_sha256": features["sha256"],
+            "records": manifest["records"], "splits": manifest["splits"]}
+
+
+def authenticate_training(generation: Generation, features: dict[str, Any]) -> dict[str, Any]:
+    report, digest = open_json_report(generation.training_directory, schema=TRAINING_SCHEMA,
+                                      error_type=MctsWorkflowError)
+    _require(report["features"]["manifest_sha256"] == features["manifest_sha256"] and
+             report["features"]["features_sha256"] == features["features_sha256"],
+             "MCTS training read other features")
+    settings = report["settings"]
+    _require(settings["l2_grid"] == list(generation.training.l2) and
+             settings["max_iterations"] == generation.training.max_iterations,
+             "MCTS training settings differ from the recipe")
+    return {"report_sha256": digest, "selected_l2": report["selected_l2"],
+            "validation": report["quantized"]["validation"]}
+
+
+def authenticate_candidate(config: MctsConfig, generation: Generation,
+                           training: dict[str, Any]) -> dict[str, Any]:
+    report, digest = open_json_report(generation.candidate_directory, schema=CANDIDATE_SCHEMA,
+                                      error_type=MctsWorkflowError)
+    _require(report["training_report_sha256"] == training["report_sha256"],
+             "MCTS candidate exported another training")
+    try:
+        net = read_mcts_net(generation.net_path)
+    except NetFileError as error:
+        raise MctsWorkflowError(str(error)) from error
+    _require(net.sha256 == report["net"]["sha256"] and net.name == net_name(config, generation),
+             "MCTS candidate net changed")
+    _require(net.metadata.get("teacher") == _teacher_name(config, generation),
+             "MCTS candidate names another teacher")
+    return {"report_sha256": digest, "net_sha256": net.sha256, "net_id": net.net_id,
+            "model_id": f"candidate-sha256-{net.sha256}", "test": report["check"]["test"],
+            "created_at_utc": report["created_at_utc"], "git_commit": report["git_commit"]}
+
+
+def authenticate_gate(config: MctsConfig, generation: Generation, candidate: dict[str, Any],
+                      parent_net: Path | None) -> dict[str, Any]:
+    root = generation.gate_directory
+    report, digest = open_json_report(root, schema=GATE_SCHEMA, error_type=MctsWorkflowError)
+    names = {path.name for path in root.iterdir()}
+    _require(names == {"COMPLETE", "report.json", "builds", "runs"},
+             f"MCTS gate has unexpected files: {root}")
+    _require(report.get("candidate_report_sha256") == candidate["report_sha256"],
+             "MCTS gate played another candidate")
+    build_id, build = _authenticate_shared_build(root, report, config.build_preset, "MCTS gate")
+    relative = build.relative_to(root)
+    paths = _authenticate_build_artifacts(root, report, {
+        "engine_binary": (relative / "engines" / MCTS_BINARY).as_posix(),
+        "runner_binary": (relative / "runner" / "poe2_runner").as_posix(),
+    }, "MCTS gate")
+    match = _authenticate_match_run(
+        config, root, report, generation.gate, match_settings(generation.gate),  # type: ignore[arg-type]
+        label="MCTS gate", kind=GATE_KIND, new_id=build_id, base_id=build_id,
+        new_engine_path=paths["engine_binary"], base_engine_path=paths["engine_binary"],
+        nets={"new": generation.net_path, "base": parent_net})
+    _require(report.get("sequential_decision") == match["sequential_decision"],
+             "MCTS gate report names another decision than its match")
+    return {"report_sha256": digest, "new_id": build_id, **match}
+
+
+def _decision(root: Path) -> str | None:
+    if _path_state(root) != "complete":
+        return None
+    try:
+        return json.loads((root / "report.json").read_bytes()).get("sequential_decision")
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def blocked_generations(config: MctsConfig) -> dict[str, Blocked]:
+    """Return each generation that cannot start because an ancestor's gate did not accept it."""
+    result: dict[str, Blocked] = {}
+    for generation in config.generations:
+        if generation.taught_by_playouts:
+            continue
+        if generation.parent in result:
+            ancestor = result[generation.parent]
+            result[generation.name] = Blocked(generation.name, ancestor.loser, ancestor.decision)
+            continue
+        decision = _decision(config.generation(generation.parent).gate_directory)
+        if decision is not None and decision != "accept_alt":
+            result[generation.name] = Blocked(generation.name, generation.parent, decision)
+    return result
+
+
+class MctsRunner(WorkflowRunner):
+    """Run an MCTS recipe's stages with minimax's artifact bookkeeping."""
+
+    def _snapshot(self) -> dict[str, Any]:
+        return mcts_snapshot(self.config)  # type: ignore[arg-type]
+
+    def _begin(self, stage: str, action: str, input_value: Any) -> int:
+        input_fingerprint = fingerprint(rendered_paths(input_value, self.config.recorded_path))
+        locked = self.state.started_input_fingerprint(stage)
+        if locked not in {None, input_fingerprint}:
+            raise MctsWorkflowError(
+                f"inputs to started stage {stage} changed; restore the authenticated upstream "
+                "artifacts recorded by its first attempt")
+        attempt = self.state.attempt_count(stage) + 1
+        self.state.append("stage_started", stage=stage, attempt=attempt, action=action,
+                          config_fingerprint=stage_fingerprints(self.config)[stage],
+                          input_fingerprint=input_fingerprint, git_commit=self.commit)
+        self.state.write_summary(self._snapshot())
+        print(f"mcts_stage_started stage={stage} action={action} attempt={attempt}", flush=True)
+        return attempt
+
+    def _complete(self, stage: str, stats: dict[str, Any], *, creation: float,
+                  authentication: float, import_seconds: float = 0.0) -> None:
+        self.state.append("stage_completed", stage=stage, statistics=stats,
+                          timing={"creation_seconds": creation,
+                                  "authentication_seconds": authentication,
+                                  "import_seconds": import_seconds})
+        self.state.write_summary(self._snapshot())
+        print(f"mcts_stage_completed stage={stage} created={creation > 0.0}", flush=True)
+
+    def _fail(self, stage: str, error: BaseException, started: float) -> None:
+        message = str(error)
+        if isinstance(error, KeyboardInterrupt):
+            message = f"interrupted{': ' + message if message else ''}"
+        self.state.append("stage_failed", stage=stage,
+                          wall_seconds=time.perf_counter() - started, error=message)
+        self.state.write_summary(self._snapshot())
+
+    def _python(self) -> str:
+        return sys.executable
+
+    def ensure_tools(self, stage: str, attempt: int) -> None:
+        """Build the run's data, inference, and engine tools at this commit, once a run."""
+        if getattr(self, "_tools_ready", False):
+            return
+        build = tools_build(self.config)
+        self._start_artifact(build)
+        self._configure(stage, "configure", build, [], attempt)
+        self._command(stage, "build-tools", [
+            "cmake", "--build", str(build), "--target", "poe2_mcts_data", "poe2_mcts_infer",
+            "poe2_mcts"], attempt=attempt)
+        if self.commit.encode() not in data_tool(self.config).read_bytes():
+            raise MctsWorkflowError(f"the data tool does not contain commit {self.commit}")
+        self._finish_artifact(build)
+        self._tools_ready = True
+
+    def parent_net(self, generation: Generation) -> Path | None:
+        if generation.taught_by_playouts:
+            return None
+        parent = self.config.generation(generation.parent)
+        if _decision(parent.gate_directory) != "accept_alt":
+            raise MctsWorkflowError(f"{generation.name}'s parent {parent.name} was not accepted")
+        return parent.net_path
+
+    def run_generation(self, generation: Generation) -> str | None:
+        teacher = self.parent_net(generation)
+        teacher_sha256 = None if teacher is None else sha256_file(teacher)
+        chunks = [self._chunk(generation, begin, end, teacher, teacher_sha256)
+                  for begin, end in generation.chunk_ranges()]
+        corpus = self._corpus(generation, teacher, teacher_sha256, chunks)
+        features = self._features(generation, corpus)
+        training = self._training(generation, features)
+        candidate = self._candidate(generation, features, training)
+        gate = self._gate(generation, candidate, teacher)
+        return gate["sequential_decision"]
+
+    def _chunk(self, generation: Generation, begin: int, end: int, teacher: Path | None,
+               teacher_sha256: str | None) -> dict[str, Any]:
+        path = generation.chunk_path(begin, end)
+        stage = chunk_stage(generation, begin, end)
+
+        def create(attempt: int) -> None:
+            for earlier in generation.chunk_ranges():
+                done = generation.chunk_path(*earlier)
+                if _path_state(done) == "complete" and chunk_commit(done) != self.commit:
+                    raise MctsWorkflowError(
+                        f"{generation.name}'s finished chunks were played at commit "
+                        f"{chunk_commit(done)}; resume this generation at that commit")
+            self.ensure_tools(stage, attempt)
+            self._command(stage, "selfplay", [
+                str(data_tool(self.config)), "selfplay-chunk", *selfplay_arguments(
+                    self.config, generation), "--game-begin", str(begin), "--game-end", str(end),
+                "--workers", str(generation.selfplay.workers), "--output-dir", str(path), "--",
+                *engine_arguments(generation, teacher)], attempt=attempt)
+
+        def authenticate(_attempt: int) -> dict[str, Any]:
+            return {"commit": chunk_commit(path), "games": [begin, end]}
+
+        return self._run_simple(stage, path, "self-play chunk",
+                                {"teacher": teacher_sha256, "games": [begin, end]},
+                                create, authenticate)
+
+    def _corpus(self, generation: Generation, teacher: Path | None, teacher_sha256: str | None,
+                chunks: list[dict[str, Any]]) -> dict[str, Any]:
+        stage = f"selfplay:{generation.name}:corpus"
+
+        def create(attempt: int) -> None:
+            self.ensure_tools(stage, attempt)
+            self._command(stage, "assemble", [
+                str(data_tool(self.config)), "selfplay-assemble",
+                *selfplay_arguments(self.config, generation), "--chunks",
+                str(generation.chunks_directory), "--output-dir",
+                str(generation.corpus_directory), "--",
+                *engine_arguments(generation, teacher)], attempt=attempt)
+
+        return self._run_simple(
+            stage, generation.corpus_directory, "self-play corpus",
+            {"chunks": chunks, "teacher": teacher_sha256}, create,
+            lambda _attempt: authenticate_corpus(self.config, generation, teacher_sha256))
+
+    def _features(self, generation: Generation, corpus: dict[str, Any]) -> dict[str, Any]:
+        stage = f"selfplay:{generation.name}:features"
+
+        def create(attempt: int) -> None:
+            self.ensure_tools(stage, attempt)
+            self._command(stage, "features", [
+                str(data_tool(self.config)), "features", "--corpus",
+                str(generation.corpus_directory), "--output-dir",
+                str(generation.features_directory)], attempt=attempt)
+
+        return self._run_simple(
+            stage, generation.features_directory, "MCTS features", corpus, create,
+            lambda _attempt: authenticate_features(generation, corpus["manifest_sha256"]))
+
+    def _training(self, generation: Generation, features: dict[str, Any]) -> dict[str, Any]:
+        stage = f"iteration:{generation.name}:training"
+        settings = generation.training
+
+        def create(attempt: int) -> None:
+            self._command(stage, "train", [
+                self._python(), "-m", "poe2_training.mcts_training", "--features",
+                str(generation.features_directory), "--output-dir",
+                str(generation.training_directory), "--l2",
+                ",".join(repr(value) for value in settings.l2), "--max-iterations",
+                str(settings.max_iterations), "--threads", str(settings.threads)],
+                attempt=attempt)
+
+        return self._run_simple(stage, generation.training_directory, "MCTS training", features,
+                                create, lambda _attempt: authenticate_training(generation, features))
+
+    def _candidate(self, generation: Generation, features: dict[str, Any],
+                   training: dict[str, Any]) -> dict[str, Any]:
+        stage = f"iteration:{generation.name}:candidate"
+        settings = generation.candidate
+        root = generation.candidate_directory
+
+        def json_output(result: Any) -> dict[str, Any]:
+            lines = [line for line in result.output.splitlines() if line.startswith("{")]
+            _require(len(lines) == 1, f"{stage} printed no single result: {result.log_path}")
+            return json.loads(lines[0])
+
+        def create(attempt: int) -> None:
+            self.ensure_tools(stage, attempt)
+            reserve_report_directory(root, CANDIDATE_SCHEMA, error_type=MctsWorkflowError)
+            created = self.state.first_completion_date(f"iteration:{generation.name}:training")
+            _require(created is not None, f"{generation.name} has no completed training")
+            export_command = [
+                self._python(), "-m", "poe2_training.mcts_candidate", "export", "--training",
+                str(generation.training_directory), "--output", str(generation.net_path),
+                "--name", net_name(self.config, generation), "--teacher",
+                _teacher_name(self.config, generation), "--created", str(created)]
+            if not generation.taught_by_playouts:
+                export_command += ["--parent", _teacher_name(self.config, generation)]
+            exported = json_output(self._command(stage, "export", export_command, attempt=attempt))
+            build = tools_build(self.config)
+            check = json_output(self._command(stage, "check", [
+                self._python(), "-m", "poe2_training.mcts_candidate", "check", "--features",
+                str(generation.features_directory), "--net", str(generation.net_path),
+                "--inference-binary", str(build / "engines" / "mcts" / "poe2_mcts_infer"),
+                "--samples", str(settings.samples), "--benchmark-iterations",
+                str(settings.benchmark_iterations)], attempt=attempt))
+            search = json_output(self._command(stage, "search", [
+                self._python(), "-m", "poe2_training.mcts_candidate", "search", "--engine",
+                str(build / "engines" / MCTS_BINARY), "--net", str(generation.net_path),
+                "--opening-book", str(settings.opening_book), "--positions",
+                str(settings.search_positions), "--nodes", str(settings.search_nodes), "--",
+                *_engine_arguments(generation.search).split()], attempt=attempt))
+            complete_json_report(root, CANDIDATE_SCHEMA, {
+                "schema": CANDIDATE_SCHEMA, "schema_version": 1, "created_at_utc": now_utc(),
+                "git_commit": self.commit, "design": MCTS_V0_DESIGN,
+                "training_report_sha256": training["report_sha256"],
+                "features": features, "net": exported, "check": check, "search": search,
+            }, error_type=MctsWorkflowError)
+
+        return self._run_simple(stage, root, "MCTS candidate", training, create,
+                                lambda _attempt: authenticate_candidate(self.config, generation,
+                                                                        training))
+
+    def _gate(self, generation: Generation, candidate: dict[str, Any],
+              parent_net: Path | None) -> dict[str, Any]:
+        stage = f"iteration:{generation.name}:engine-gate"
+        root = generation.gate_directory
+        gate = generation.gate
+
+        def create(attempt: int) -> None:
+            reserve_report_directory(root, GATE_SCHEMA, error_type=MctsWorkflowError)
+            build_id = self._engine_build_id()
+            build = root / "builds" / build_id / self.config.build_preset
+            self._configure(stage, "configure", build, [], attempt)
+            self._command(stage, "build", ["cmake", "--build", str(build)], attempt=attempt)
+            self._command(stage, "test", ["ctest", "--test-dir", str(build),
+                                          "--output-on-failure"], attempt=attempt)
+            runner = build / "runner" / "poe2_runner"
+            result = self._command(stage, "evaluate", match_command(
+                self.config, gate, runner=runner, new_build=build,  # type: ignore[arg-type]
+                base=self.config.recorded_path(build), kind=GATE_KIND, root=root,
+                new_net=generation.net_path, base_net=parent_net), attempt=attempt)
+            run_path = _evaluator_run(self.config, result, root, "MCTS gate")  # type: ignore[arg-type]
+            manifest = json.loads((run_path / "manifest.json").read_bytes())
+            binaries = {"engine_binary": build / "engines" / MCTS_BINARY,
+                        "runner_binary": runner}
+            complete_json_report(root, GATE_SCHEMA, {
+                "schema": GATE_SCHEMA, "schema_version": 1, "created_at_utc": now_utc(),
+                "git_commit": self.commit,
+                "settings": {**match_settings(gate),
+                             "opening_book": self.config.recorded_path(gate.opening_book)},
+                "opening_book_sha256": sha256_file(gate.opening_book),
+                "run_id": manifest.get("run_id"),
+                "run_directory": run_path.relative_to(root).as_posix(),
+                "sequential_decision": manifest.get("sequential_decision"),
+                "candidate_report_sha256": candidate["report_sha256"],
+                "engine_build_id": build_id,
+                "build_directory": build.relative_to(root).as_posix(),
+                "new_net": {"path": self.config.recorded_path(generation.net_path),
+                            "sha256": candidate["net_sha256"]},
+                "base_net": None if parent_net is None else {
+                    "path": self.config.recorded_path(parent_net),
+                    "sha256": sha256_file(parent_net)},
+                "build_artifacts": {name: {"path": path.relative_to(root).as_posix(),
+                                           "sha256": sha256_file(path)}
+                                    for name, path in binaries.items()},
+                "artifacts": _run_artifacts(run_path),
+            }, error_type=MctsWorkflowError)
+
+        input_value = {"candidate": candidate["report_sha256"],
+                       "parent_net": None if parent_net is None else sha256_file(parent_net),
+                       "opening_book_sha256": sha256_file(gate.opening_book)}
+        return self._run_simple(stage, root, "MCTS gate", input_value, create,
+                                lambda _attempt: authenticate_gate(self.config, generation,
+                                                                   candidate, parent_net))
+
+
+def mcts_snapshot(config: MctsConfig) -> dict[str, Any]:
+    """Return each generation's artifacts and gate decision as the run folder holds them."""
+    generations = []
+    for generation in config.generations:
+        chunks = [_path_state(generation.chunk_path(*item)) for item in generation.chunk_ranges()]
+        generations.append({
+            "name": generation.name, "parent": generation.parent,
+            "chunks_complete": chunks.count("complete"), "chunks": len(chunks),
+            "corpus": _path_state(generation.corpus_directory),
+            "features": _path_state(generation.features_directory),
+            "training": _path_state(generation.training_directory),
+            "candidate": _path_state(generation.candidate_directory),
+            "engine_gate": _path_state(generation.gate_directory),
+            "gate_decision": _decision(generation.gate_directory),
+        })
+    return {"engine": ENGINE, "generations": generations}
+
+
+def run_mcts(config: MctsConfig) -> list[Blocked]:
+    """Run every generation that can start, in order; return the ones that could not."""
+    commit = require_clean_committed(config)  # type: ignore[arg-type]
+    with run_lock(config) as descriptor:  # type: ignore[arg-type]
+        state = MctsRunState(config)  # type: ignore[arg-type]
+        recover_after_crash(config, state)  # type: ignore[arg-type]
+        state.validate_evolution()
+        state.recover_running_stages()
+        state.accept_config()
+        state.append("run_started", git_commit=commit, config_digest=config.digest,
+                     command="run", iteration=None, comparison=None)
+        state.write_summary(mcts_snapshot(config))
+        runner = MctsRunner(config, state, commit)  # type: ignore[arg-type]
+        runner.commands.lock_descriptors = (descriptor,)
+        if (warning := runner.commands.limit_memory()) is not None:
+            state.append("memory_limit_unavailable", warning=warning)
+            print(f"warning: {warning}", file=sys.stderr)
+        not_started: list[Blocked] = []
+        try:
+            with _interruptions_as_keyboard():
+                for generation in config.generations:
+                    blocked = blocked_generations(config).get(generation.name)
+                    if blocked is not None:
+                        not_started.append(blocked)
+                        state.append("iteration_not_started", iteration=generation.name,
+                                     reason=blocked.reason)
+                        continue
+                    decision = runner.run_generation(generation)
+                    state.append("iteration_completed", iteration=generation.name,
+                                 decision=decision)
+                    state.write_summary(mcts_snapshot(config))
+                state.append("run_completed", command="run", iteration=None, comparison=None,
+                             not_started=[item.label for item in not_started])
+                state.write_summary(mcts_snapshot(config))
+        except KeyboardInterrupt as error:
+            runner.commands.terminate_all()
+            removed = runner.discard_interrupted_artifacts()
+            state.append("run_interrupted", error="keyboard interrupt",
+                         removed=[str(path) for path in removed])
+            state.write_summary(mcts_snapshot(config))
+            raise MctsWorkflowError(
+                "workflow interrupted; completed artifacts were preserved and the same command "
+                "resumes") from error
+        except BaseException as error:
+            runner.commands.terminate_all()
+            failed = runner.keep_failed_artifacts()
+            state.append("run_failed", error=str(error), kept=[str(path) for path in failed])
+            state.write_summary(mcts_snapshot(config))
+            raise
+    return not_started
+
+
+def print_plan(config: MctsConfig) -> None:
+    print(f"run {config.name} (MCTS)")
+    print(f"  output: {config.recorded_path(config.output_directory)}")
+    print(f"  preset: {config.build_preset}")
+    for generation in config.generations:
+        settings = generation.selfplay
+        teacher = (f"{PLAYOUTS} (UCB1, random playouts)" if generation.taught_by_playouts else
+                   f"{config.name}/{generation.parent} by PUCT, c={generation.search.puct!r}")
+        print(f"generation {generation.name}: parent={generation.parent}")
+        print(f"  self-play: {settings.games} games of {settings.simulations} simulations, "
+              f"temperature for {settings.temperature_plies} plies, "
+              f"{len(generation.chunk_ranges())} chunks, teacher {teacher}")
+        print(f"  training: mcts-v0, l2 {', '.join(repr(value) for value in generation.training.l2)}")
+        print(f"  candidate: {config.recorded_path(generation.net_path)} named "
+              f"{net_name(config, generation)}")
+        gate = generation.gate
+        print(f"  engine gate: {gate.games} games on {config.recorded_path(gate.opening_book)}, "
+              f"{gate.go_movetime_ms} ms a move, {gate.workers} workers, alternative "
+              f"{gate.sequential_alt!r} nElo; new={MCTS_BINARY} {gate.new_engine_args} "
+              f"base={MCTS_BINARY} {gate.base_engine_args or '(UCB1, random playouts)'}")
+
+
+def validate_existing(config: MctsConfig) -> list[str]:
+    """Authenticate every complete artifact without writing; return their stage names."""
+    authenticated: list[str] = []
+    for generation in config.generations:
+        if _path_state(generation.corpus_directory) != "complete":
+            continue
+        teacher = None if generation.taught_by_playouts else (
+            config.generation(generation.parent).net_path)
+        teacher_sha256 = None if teacher is None else sha256_file(teacher)
+        corpus = authenticate_corpus(config, generation, teacher_sha256)
+        authenticated.append(f"selfplay:{generation.name}:corpus")
+        if _path_state(generation.features_directory) != "complete":
+            continue
+        features = authenticate_features(generation, corpus["manifest_sha256"])
+        authenticated.append(f"selfplay:{generation.name}:features")
+        if _path_state(generation.training_directory) != "complete":
+            continue
+        training = authenticate_training(generation, features)
+        authenticated.append(f"iteration:{generation.name}:training")
+        if _path_state(generation.candidate_directory) != "complete":
+            continue
+        candidate = authenticate_candidate(config, generation, training)
+        authenticated.append(f"iteration:{generation.name}:candidate")
+        if _path_state(generation.gate_directory) != "complete":
+            continue
+        authenticate_gate(config, generation, candidate, teacher)
+        authenticated.append(f"iteration:{generation.name}:engine-gate")
+    return authenticated
+
+
+def print_status(config: MctsConfig, *, json_output: bool = False) -> None:
+    snapshot = mcts_snapshot(config)
+    if json_output:
+        print(json.dumps(snapshot, indent=2, sort_keys=True))
+        return
+    print(f"run {config.name} (MCTS)")
+    blocked = blocked_generations(config)
+    for item in snapshot["generations"]:
+        decision = item["gate_decision"] or "-"
+        note = (f"  not started: {blocked[item['name']].reason}" if item["name"] in blocked
+                else "")
+        print(f"  {item['name']}: chunks={item['chunks_complete']}/{item['chunks']} "
+              f"corpus={item['corpus']} features={item['features']} training={item['training']} "
+              f"candidate={item['candidate']} engine_gate={item['engine_gate']} "
+              f"gate_decision={decision}{note}")
+
+
+def _archive_record(config: MctsConfig, generation: Generation, candidate: dict[str, Any],
+                    gate: dict[str, Any]) -> bytes:
+    net = read_mcts_net(generation.net_path)
+    report = json.loads((generation.candidate_directory / "report.json").read_bytes())
+    training = json.loads((generation.training_directory / "report.json").read_bytes())
+    record = {
+        "schema": ARCHIVE_SCHEMA, "schema_version": 1, "model_id": candidate["model_id"],
+        "net": {"name": net.name, "id": net.net_id, "sha256": net.sha256, "design": net.design,
+                "parameters": PARAMETER_COUNT, "file": f"{candidate['model_id']}{FILE_SUFFIX}"},
+        "lineage": {"parent": net.metadata.get("parent"), "teacher": net.metadata["teacher"]},
+        "recipe": {"path": config.recorded_path(config.path), "run": config.name,
+                   "iteration": generation.name},
+        "git_commit": candidate["git_commit"], "validated_at_utc": candidate["created_at_utc"],
+        "selfplay": {**asdict(generation.selfplay), "seed": generation.seed,
+                     "corpus_id": corpus_id(config, generation),
+                     "search": None if generation.taught_by_playouts else asdict(generation.search),
+                     "positions": report["features"]["records"]},
+        "search": asdict(generation.search),
+        "training": {"selected_l2": training["selected_l2"], "fits": [
+            {key: item[key] for key in ("l2", "iterations", "validation")}
+            for item in training["fits"]]},
+        "metrics": {"validation": training["quantized"]["validation"],
+                    "test": report["check"]["test"]},
+        "provenance": {"training_report_sha256": report["training_report_sha256"],
+                       "candidate_report_sha256": candidate["report_sha256"],
+                       "features_manifest_sha256": report["features"]["manifest_sha256"]},
+        "benchmarks": {"inference": report["check"]["benchmark"],
+                       "search": {key: report["search"][key] for key in
+                                  ("positions", "simulations", "simulations_per_second")}},
+    }
+    return (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
+
+
+def promote_gate(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, Any]:
+    """Preview or record one MCTS gate: ledger row, archived net and record, and index row."""
+    generation = config.generation(name)
+    teacher = None if generation.taught_by_playouts else (
+        config.generation(generation.parent).net_path)
+    if teacher is not None:
+        parent_id = f"candidate-sha256-{sha256_file(teacher)}"
+        _require((config.repository / MODEL_ARCHIVE_DIRECTORY / f"{parent_id}.json").is_file(),
+                 f"promote {generation.parent} first: {name} uses its net")
+    corpus = authenticate_corpus(config, generation,
+                                 None if teacher is None else sha256_file(teacher))
+    features = authenticate_features(generation, corpus["manifest_sha256"])
+    training = authenticate_training(generation, features)
+    candidate = authenticate_candidate(config, generation, training)
+    gate = authenticate_gate(config, generation, candidate, teacher)
+    saved = _verified_ledger_row(config, gate, generation.gate,  # type: ignore[arg-type]
+                                 kind=GATE_KIND, new_id=gate["new_id"], label="MCTS gate")
+    directory = config.repository / MODEL_ARCHIVE_DIRECTORY
+    model_id = candidate["model_id"]
+    net_path = directory / f"{model_id}{FILE_SUFFIX}"
+    record_path = directory / f"{model_id}.json"
+    record = _archive_record(config, generation, candidate, gate)
+    net_bytes = generation.net_path.read_bytes()
+    games, score = _games_and_score(saved.values)
+    test = candidate["test"]
+    index_row = [
+        saved.values["created_at_utc"], config.name, generation.name, candidate["net_id"],
+        generation.parent, "" if teacher is None else sha256_file(teacher)[:12],
+        gate["sequential_decision"], str(games), score, saved.values.get("normalized_elo", ""),
+        f"{test['policy_cross_entropy']:.4f}", f"{test['top_move_agreement']:.4f}",
+        f"{test['value_log_loss']:.4f}", gate["run_id"], candidate["net_sha256"],
+        _teacher_name(config, generation), str(generation.selfplay.games),
+        str(generation.selfplay.simulations), repr(generation.search.puct),
+        saved.values["opening_book"],
+    ]
+    for path, data in ((net_path, net_bytes), (record_path, record)):
+        _require(not path.exists() or path.read_bytes() == data,
+                 f"archived file differs from the candidate: {path}")
+    index = config.repository / INDEX_PATH
+    preview = {"generation": name, "run_id": saved.run_id, "model_id": model_id,
+               "sequential_decision": gate["sequential_decision"],
+               "ledger": str(_master_ledger_path(config)),  # type: ignore[arg-type]
+               "archived_net": str(net_path), "archived_record": str(record_path),
+               "index": str(index), "index_row": dict(zip(INDEX_HEADER, index_row, strict=True)),
+               "indexed": _index_has_row(index, index_row), "applied": False}
+    if not apply:
+        _preview_ledger_row(config, saved)  # type: ignore[arg-type]
+        return preview
+
+    def record_first() -> None:
+        for path, data in ((net_path, net_bytes), (record_path, record)):
+            if not path.exists():
+                atomic_write_bytes(path, data)
+        _append_index_row(index, index_row)
+        preview["indexed"] = True
+
+    with run_lock(config):  # type: ignore[arg-type]
+        _append_ledger_row(config, saved, record_first)  # type: ignore[arg-type]
+    preview["applied"] = True
+    return preview
+
+
+def _index_rows(path: Path) -> list[list[str]]:
+    if not path.exists():
+        return []
+    with path.open(newline="", encoding="utf-8") as source:
+        rows = list(csv.reader(source))
+    _require(bool(rows) and tuple(rows[0]) == INDEX_HEADER, f"unexpected index header: {path}")
+    return rows[1:]
+
+
+def _index_has_row(path: Path, row: list[str]) -> bool:
+    key = INDEX_HEADER.index("gate_run_id")
+    matches = [item for item in _index_rows(path) if item[key] == row[key]]
+    _require(all(item == row for item in matches),
+             f"{path} records gate {row[key]} with other values")
+    return bool(matches)
+
+
+def _append_index_row(path: Path, row: list[str]) -> None:
+    if _index_has_row(path, row):
+        return
+    if not path.exists():
+        lines = [INDEX_HEADER, row]
+        contents = "".join(",".join(_csv_field(item) for item in line) + "\n" for line in lines)
+        atomic_write_bytes(path, contents.encode("utf-8"))
+        return
+    with path.open("a", newline="", encoding="utf-8") as destination:
+        csv.writer(destination, lineterminator="\n").writerow(row)
+
+
+def _csv_field(value: str) -> str:
+    return f'"{value}"' if any(character in value for character in ',"\n') else value

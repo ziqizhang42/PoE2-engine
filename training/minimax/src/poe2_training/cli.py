@@ -24,6 +24,7 @@ from .workflow import (
     validate_existing,
 )
 from .workflow_config import WorkflowConfigError, load_workflow_config
+from . import mcts_workflow
 from .workflow_state import StateError
 from .workflow_ui import format_duration, is_interactive, paint
 
@@ -107,10 +108,53 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _main_mcts(arguments: argparse.Namespace) -> None:
+    """Run a command on an MCTS recipe, whose stages and records are its own."""
+    config = mcts_workflow.load_mcts_config(arguments.config)
+    if arguments.command == "plan":
+        mcts_workflow.print_plan(config)
+    elif arguments.command == "validate":
+        artifacts = mcts_workflow.validate_existing(config)
+        _human_or_plain(
+            f"{paint('✓', 'green')} config valid  run={config.name}  "
+            f"authenticated={len(artifacts)}  path={config.path}",
+            f"training_config_valid run={config.name} "
+            f"authenticated_artifacts={len(artifacts)} config={config.path}",
+        )
+        _print_not_started(list(mcts_workflow.blocked_generations(config).values()))
+        for leftover in crash_leftovers(config):  # type: ignore[arg-type]
+            print(f"unfinished {leftover} from a stopped run; the next run removes it")
+    elif arguments.command == "status":
+        mcts_workflow.print_status(config, json_output=arguments.json)
+    elif arguments.command == "run":
+        started = time.perf_counter()
+        not_started = mcts_workflow.run_mcts(config)
+        elapsed = format_duration(time.perf_counter() - started)
+        outcome = "stopped" if not_started else "complete"
+        _human_or_plain(
+            f"{paint('■', 'yellow') if not_started else paint('✓', 'green')} run "
+            f"{outcome}  run={config.name}  elapsed={elapsed}  "
+            f"output={config.output_directory}",
+            f"training_run_{outcome} run={config.name} elapsed={elapsed} "
+            f"output={config.output_directory}",
+        )
+        _print_not_started(not_started)
+    elif arguments.command == "promote-gate":
+        result = mcts_workflow.promote_gate(config, arguments.name, apply=arguments.apply)
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        raise mcts_workflow.MctsWorkflowError(
+            f"an MCTS recipe has no {arguments.command} command: it runs its generations in "
+            "order with run, and records each gate with promote-gate")
+
+
 def main() -> int:
     parser = build_parser()
     arguments = parser.parse_args()
     try:
+        if mcts_workflow.is_mcts_recipe(arguments.config):
+            _main_mcts(arguments)
+            return 0
         config = load_workflow_config(arguments.config)
         if arguments.command == "plan":
             print_plan(config)

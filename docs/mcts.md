@@ -216,6 +216,11 @@ value slopes (49 × i16, by ply). Intercepts must lie within ±2^24, which keeps
 `poe2_mcts_data` plays the games MCTS's nets learn from and turns them into training records:
 [mcts-data.md](mcts-data.md).
 
+### Training runs
+
+`poe2-train` trains MCTS's nets from recipes of their own, generation by generation, each gated
+against the one before: [mcts-training.md](mcts-training.md).
+
 ## Speed
 
 On the development machine the release build runs 0.61 to 0.83 million simulations a second on

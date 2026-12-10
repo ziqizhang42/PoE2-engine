@@ -1,0 +1,41 @@
+schema_version = 1
+
+# A few minutes through every stage of an MCTS run (docs/mcts-training.md): tiny self-play,
+# a short training, the candidate's checks, and a short gate. Its nets are for checking the
+# workflow, not for keeping.
+[run]
+engine = "mcts"
+name = "mcts-smoke"
+output_dir = "build/training-runs/mcts-smoke"
+build_preset = "release"
+
+[defaults.selfplay]
+games = 40
+simulations = 200
+workers = 2
+chunk_games = 20
+
+[defaults.training]
+l2 = [1e-4]
+max_iterations = 50
+threads = 4
+
+[defaults.candidate_validation]
+samples = 256
+benchmark_iterations = 5
+search_positions = 4
+search_nodes = 200
+
+[defaults.engine_gate]
+opening_book = "eval/openings/development-v2.txt"
+games = 20
+
+[[generations]]
+name = "g000"
+parent = "playouts"
+seed = 1
+
+[[generations]]
+name = "g001"
+parent = "g000"
+seed = 2

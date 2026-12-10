@@ -156,6 +156,49 @@ def check(features_directory: Path, net_path: Path, inference_binary: Path, *, s
     }
 
 
+def read_openings(path: Path, count: int) -> list[str]:
+    """Return the book's first count openings, as move lists."""
+    openings = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        moves = line.partition("#")[0].strip()
+        if moves:
+            openings.append(moves)
+    _require(bool(openings), f"opening book has no positions: {path}")
+    return openings[:count]
+
+
+def _search_once(engine: Path, arguments: list[str], openings: list[str],
+                 nodes: int) -> tuple[list[str], float]:
+    script = ["poe2"]
+    for opening in openings:
+        script += ["newgame", f"position startpos moves {opening}", f"go nodes {nodes}"]
+    script.append("quit")
+    started = time.perf_counter()
+    completed = subprocess.run([str(engine), *arguments], input="\n".join(script) + "\n",
+                               capture_output=True, text=True, check=False)
+    seconds = time.perf_counter() - started
+    _require(completed.returncode == 0,
+             f"{engine} failed: {completed.stderr.strip() or completed.returncode}")
+    moves = [line.split()[1] for line in completed.stdout.splitlines()
+             if line.startswith("bestmove ")]
+    _require(len(moves) == len(openings), "the engine did not answer every search")
+    return moves, seconds
+
+
+def search(engine: Path, net: Path, opening_book: Path, *, positions: int, nodes: int,
+           engine_arguments: list[str]) -> dict[str, Any]:
+    """Search opening positions twice with the net and require the same legal moves."""
+    openings = read_openings(opening_book, positions)
+    arguments = [*engine_arguments, "--net", str(net)]
+    first, seconds = _search_once(engine, arguments, openings, nodes)
+    second, _ = _search_once(engine, arguments, openings, nodes)
+    _require(first == second, "a search with a simulation limit gave two different moves")
+    for opening, move in zip(openings, first, strict=True):
+        _require(move not in opening.split(), f"the engine played the taken square {move}")
+    return {"positions": len(openings), "simulations": nodes, "seconds": seconds,
+            "simulations_per_second": len(openings) * nodes / seconds, "moves": first}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -172,11 +215,23 @@ def main(argv: list[str] | None = None) -> int:
     checker.add_argument("--inference-binary", type=Path, required=True)
     checker.add_argument("--samples", type=int, default=2048)
     checker.add_argument("--benchmark-iterations", type=int, default=100)
+    searcher = commands.add_parser("search")
+    searcher.add_argument("--engine", type=Path, required=True)
+    searcher.add_argument("--net", type=Path, required=True)
+    searcher.add_argument("--opening-book", type=Path, required=True)
+    searcher.add_argument("--positions", type=int, default=16)
+    searcher.add_argument("--nodes", type=int, default=2000)
+    searcher.add_argument("engine_arguments", nargs=argparse.REMAINDER)
     arguments = parser.parse_args(argv)
     if arguments.command == "export":
         result = export(arguments.training, arguments.output, name=arguments.name,
                         teacher=arguments.teacher, created=arguments.created,
                         parent=arguments.parent)
+    elif arguments.command == "search":
+        result = search(arguments.engine, arguments.net, arguments.opening_book,
+                        positions=arguments.positions, nodes=arguments.nodes,
+                        engine_arguments=[item for item in arguments.engine_arguments
+                                          if item != "--"])
     else:
         result = check(arguments.features, arguments.net, arguments.inference_binary,
                        samples=arguments.samples,

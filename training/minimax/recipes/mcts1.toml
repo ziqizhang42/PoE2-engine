@@ -1,0 +1,54 @@
+schema_version = 1
+
+# MCTS's first run of nets of its own, design mcts-v0 (docs/mcts-training.md). Each generation
+# plays self-play games with its parent, learns its policy from the searches' visits and its
+# value from the games' results, and is gated against its parent. g000's parent is playouts,
+# the MCTS before nets of its own (UCB1 with random playouts, c 0.5), which is no file.
+[run]
+engine = "mcts"
+name = "mcts1"
+output_dir = "build/training-runs/mcts1"
+build_preset = "release"
+
+# A generation is 10,000 games of 2,000 simulations a move, the first 12 moves drawn in
+# proportion to their visits and the rest the most visited.
+[defaults.selfplay]
+games = 10000
+simulations = 2000
+temperature_plies = 12
+workers = 6
+chunk_games = 1000
+tree_mb = 64
+
+# PUCT's constant, where a net searches: in self-play and in gates.
+[defaults.search]
+puct = 1.0
+
+[defaults.training]
+l2 = [1e-6, 1e-4, 1e-2]
+max_iterations = 500
+threads = 8
+
+# MCTS's gate settings (docs/evaluation.md, MCTS Gates).
+[defaults.engine_gate]
+opening_book = "eval/openings/holdout-v2.txt"
+games = 2000
+workers = 6
+timeout_ms = 1000
+go_movetime_ms = 100
+sequential_alt = 20.0
+
+[[generations]]
+name = "g000"
+parent = "playouts"
+seed = 1
+
+[[generations]]
+name = "g001"
+parent = "g000"
+seed = 2
+
+[[generations]]
+name = "g002"
+parent = "g001"
+seed = 3

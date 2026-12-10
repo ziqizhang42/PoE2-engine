@@ -2,6 +2,8 @@
 
 `poe2-train` orchestrates the repository's existing source, labeling, feature, training, evaluation, export, parity, benchmark, and match tools. Those tools remain independently runnable and authoritative.
 
+This page is about minimax's nets. A recipe whose `[run]` names `engine = "mcts"` trains MCTS's nets instead, with stages of its own ([mcts-training.md](mcts-training.md)).
+
 ```text
 run
 ├── datasets

@@ -120,6 +120,8 @@ A change of settings is gated on one build, with different engine arguments for 
 
 The derived opening seed does not depend on the engine arguments, so every `mcts-gate` between two sides of one build plays the same openings in the same order.
 
+A gate of an MCTS training run ([mcts-training.md](mcts-training.md)) is recorded with kind `mcts-training-gate`, by `poe2-train promote-gate`. It plays a trained net against its parent's net, or against MCTS with random playouts, on one build, and like `mcts-gate` it decides nothing for minimax. It does not change the current MCTS either, which is the newest accepted `mcts-gate` row.
+
 ## Release Comparison
 
 When a release holds more than one gated change, each gate compares one step with the step before it and none compares the release with the previous release. One fixed-length match does, recorded in the ledger with kind `comparison`:

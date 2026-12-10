@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from fixture import rebased, repository_temporary_directory
+from poe2_training import mcts_workflow
 from poe2_training.workflow import (
     WorkflowError,
     WorkflowRunner,
@@ -149,7 +150,11 @@ class CompactRecipeTest(ChainFixture):
         self.assertTrue(recipes)
         for recipe in recipes:
             with self.subTest(recipe=recipe.name):
-                self.assertTrue(stage_fingerprints(load_workflow_config(recipe)))
+                if mcts_workflow.is_mcts_recipe(recipe):
+                    config = mcts_workflow.load_mcts_config(recipe)
+                    self.assertTrue(mcts_workflow.stage_fingerprints(config))
+                else:
+                    self.assertTrue(stage_fingerprints(load_workflow_config(recipe)))
 
     def test_compact_run1_has_the_long_form_stage_fingerprints(self) -> None:
         compact = load_workflow_config(RECIPE_FIXTURES / "run1-compact.toml")

@@ -1,0 +1,135 @@
+# MCTS Training Runs
+
+MCTS's nets ([mcts.md](mcts.md#puct)) are trained by `poe2-train`, the tool that trains
+minimax's ([training-workflow.md](training-workflow.md)), from recipes of their own. A recipe
+whose `[run]` names `engine = "mcts"` is an MCTS run: the same commands, run folder, crash
+recovery, and ledger, with stages that play self-play games instead of labeling positions.
+
+```bash
+make train-plan TRAIN_CONFIG=training/minimax/recipes/mcts1.toml
+make train-validate TRAIN_CONFIG=training/minimax/recipes/mcts1.toml
+make train-status TRAIN_CONFIG=training/minimax/recipes/mcts1.toml
+make train-run TRAIN_CONFIG=training/minimax/recipes/mcts1.toml
+cd training/minimax && uv run --frozen poe2-train promote-gate \
+  --config recipes/mcts1.toml g000 --apply
+```
+
+`plan`, `validate`, and `status` are read-only. `run` needs a clean, committed worktree and a
+tracked recipe, as a minimax run does, and plays the generations in order. `iteration`,
+`comparison`, `record-comparison`, and `handoff` are minimax's alone: MCTS has no built-in net.
+`recipes/mcts-smoke.toml` runs every stage in a few minutes, most of them building the gate's
+engine and running its tests.
+
+## Recipes
+
+```toml
+schema_version = 1
+
+[run]
+engine = "mcts"
+name = "mcts1"
+output_dir = "build/training-runs/mcts1"
+build_preset = "release"
+
+[defaults.selfplay]
+games = 10000
+simulations = 2000
+
+[defaults.search]
+puct = 1.0
+
+[[generations]]
+name = "g000"
+parent = "playouts"
+seed = 1
+
+[[generations]]
+name = "g001"
+parent = "g000"
+seed = 2
+```
+
+Each generation names its `parent` and the `seed` of its self-play games. The parent plays the
+generation's games and is its gate opponent. `playouts` is the MCTS before nets of its own
+(UCB1 with random playouts and its default constant, 0.5), which is no file; every other parent
+is an earlier generation of the recipe, whose net is used straight from the run folder. A
+generation starts only once its parent's gate decided `accept_alt`; otherwise the run ends
+normally and names the generations it did not start. To continue after a loss, append a
+generation whose parent is an earlier winner.
+
+The tables under `[defaults]` hold settings every generation shares, and a generation's own
+tables of the same names override them key by key:
+
+| Table | Key | Default | Meaning |
+|---|---|---|---|
+| `selfplay` | `games` | 10000 | games of the corpus |
+| | `simulations` | 2000 | simulations of each move's search |
+| | `temperature_plies` | 12 | plies whose move is drawn in proportion to the visits |
+| | `workers` | 6 | threads that play games; not fingerprinted, since it changes no byte |
+| | `chunk_games` | 1000 | games of one chunk, the unit a stopped run resumes from |
+| | `tree_mb` | 64 | the search's tree memory |
+| `search` | `puct` | 1.0 | PUCT's constant, when a net searches: in self-play and in gates |
+| | `first_play_reduction` | 0 | PUCT's first-play reduction |
+| `training` | `l2` | `[1e-6, 1e-4, 1e-2]` | L2 strengths tried; validation loss picks one |
+| | `max_iterations` | 500 | L-BFGS iterations of each fit |
+| | `threads` | 8 | PyTorch threads |
+| `candidate_validation` | `samples` | 2048 | test positions compared with the engine |
+| | `benchmark_iterations` | 100 | passes of the inference benchmark |
+| | `search_positions` | 16 | openings searched twice with the net |
+| | `search_nodes` | 2000 | simulations of each of those searches |
+| | `opening_book` | `eval/openings/development-v2.txt` | the openings it searches |
+| `engine_gate` | `opening_book` | `eval/openings/holdout-v2.txt` | the gate's openings |
+| | `games`, `workers`, `go_movetime_ms`, ... | 2000, 6, 100, ... | as a minimax gate's ([evaluation.md](evaluation.md#mcts-gates)) |
+
+Self-play by `playouts` uses no search table, so a change to `[defaults.search]` changes only
+the stages where a net searches: every candidate and gate, and the self-play of generations
+taught by a net.
+
+## Stages
+
+Each generation runs six stages, each a create-only artifact under the run folder:
+
+| Stage | Artifact | What it does |
+|---|---|---|
+| `selfplay:<g>:chunk:<begin>-<end>` | `datasets/<g>/chunks/chunk-…` | plays games [begin, end) ([mcts-data.md](mcts-data.md)) |
+| `selfplay:<g>:corpus` | `datasets/<g>/corpus` | merges the chunks by position and splits them |
+| `selfplay:<g>:features` | `datasets/<g>/features` | the `mcts-v0` inputs of each position |
+| `iteration:<g>:training` | `iterations/<g>/training` | fits the net on the train split (`poe2_training.mcts_training`) |
+| `iteration:<g>:candidate` | `iterations/<g>/candidate` | exports and checks the net |
+| `iteration:<g>:engine-gate` | `iterations/<g>/engine-gate` | plays the net against its parent's |
+
+The corpus is named `<run>-<generation>` (`mcts1-g000`) and the net `<run>/<generation>`. The run
+builds `poe2_mcts_data`, `poe2_mcts_infer`, and `poe2_mcts` once an invocation in
+`build/<preset>` of the run folder, at the run's commit. A corpus takes chunks from one build
+only, so a generation whose chunks were begun at one commit must be finished at that commit.
+
+The candidate stage writes the net with its lineage (`teacher`, `parent`, the corpus and its
+digest, and the training report's digest) and refuses it unless:
+
+- the engine's inference tool gives the same integer outputs as Python on test positions, and
+  on every turn and mirror of some of them the same outputs turned;
+- each test position's recorded gains and margin are those the rules give
+  ([rules.md](rules.md));
+- the engine, searching openings with the net twice, gives the same legal moves both times.
+
+Its report keeps the net's sealed test metrics, the inference benchmark, and the searches'
+simulations a second.
+
+The gate builds the run's commit once, runs its tests, and plays the candidate's net against
+the parent's on that build, or against `playouts` with no net, with kind
+`mcts-training-gate`.
+
+## Promotion
+
+`promote-gate <generation>` previews, and with `--apply` records, one generation's gate,
+whatever it decided. It authenticates every artifact of the generation again, then writes:
+
+- the gate's row in `eval/results.csv`, kind `mcts-training-gate`, which does not count toward
+  minimax's champion or the current MCTS (the newest accepted `mcts-gate` row);
+- the net as `models/candidate-sha256-<digest>.poe2net`, beside minimax's, and a record of it
+  (`.json`, schema `poe2-archived-mcts-model`): its lineage, its self-play and search settings,
+  its training, its validation and test metrics, and its benchmarks;
+- one row in `models/mcts-index.csv`, MCTS's counterpart of `models/index.csv`.
+
+A generation taught by an earlier one is promoted after it. Record each in its own commit, as
+a minimax gate is: `record mcts-training-gate result for mcts1/g000 vs playouts`.
