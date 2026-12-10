@@ -56,6 +56,34 @@ It is in `eval/results.csv` with kind `mcts-training-gate`, and the net in `mode
 `models/mcts-index.csv`. Against minimax with `run2/g000`, 200 games at 100 ms on `holdout-v2`,
 it lost all 200 (mean points 108.6 against 144.5); playouts scored 27.0% there.
 
+The net is not slower than playouts. Searching 6 positions from the empty board to ply 20 for
+100 ms each on the gate's build, it ran 72,000 to 103,000 simulations where playouts ran 63,000
+to 92,000, its tree was at most 40% full, and its principal variations were 14 to 16 moves deep.
+Nor is its value miscalibrated on average (0.008). It knows little where its searches look. Its
+value log loss on the test split by ply, against the best value that knows only the ply:
+
+| Plies | Share of positions | g000 | Ply only | Gain |
+|---|---:|---:|---:|---:|
+| 0–5 | 9.2% | 0.680 | 0.671 | −1% |
+| 6–11 | 12.8% | 0.662 | 0.684 | 3% |
+| 12–17 | 12.6% | 0.549 | 0.678 | 19% |
+| 18–23 | 12.9% | 0.428 | 0.682 | 37% |
+| 24–29 | 12.5% | 0.355 | 0.684 | 48% |
+| 30–35 | 13.0% | 0.297 | 0.682 | 56% |
+| 36–41 | 12.7% | 0.250 | 0.679 | 63% |
+| 42–48 | 14.5% | 0.145 | 0.684 | 79% |
+
+The ply-only value is fitted on the test positions themselves, a generous reference. The
+headline 0.406 comes from the late game, when the stones on the board nearly decide the result
+and the margin shows it; in the first 12 plies the margin is a few points either way and says
+nothing more than whose turn it is. A search of an opening ends most of its simulations there, so
+it ranks moves by the points they score soon, as a greedy player with lookahead would, and cannot
+see a stone that scores nothing now but starts a line that will. A playout's error is noise,
+which 60,000 of them average away; the net's is the same blind spot at every leaf, which more
+simulations repeat. How much of the early loss any value could remove is not known: the games
+were played by 2,000-simulation playout searches, weak enough that their early results are partly
+luck. The script and positions are in `build/mcts-pipeline/diagnosis/`.
+
 Conclusion: `g001` and `g002` were not started, by the owner's rule to stop after a lost gate.
 A chain that starts from playouts can climb only once its first net beats them, so the next net
 needs a value that sees what a playout sees: lines that will grow. Candidates, not yet chosen: a
