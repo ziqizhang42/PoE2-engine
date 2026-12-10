@@ -1,0 +1,351 @@
+#include <algorithm>
+#include <bit>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <random>
+#include <set>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "poe2/mcts/net.hpp"
+#include "poe2/minimax/net.hpp"
+#include "poe2/minimax/sha256.hpp"
+#include "poe2/move.hpp"
+#include "poe2/symmetry.hpp"
+
+namespace fs = std::filesystem;
+using Catch::Matchers::ContainsSubstring;
+using poe2::Bitboard;
+using poe2::Position;
+using poe2::mcts::MctsNet;
+using poe2::mcts::NetOutput;
+
+namespace {
+
+[[nodiscard]] fs::path mcts_net_fixtures() {
+  return fs::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "mcts-nets";
+}
+
+[[nodiscard]] fs::path reference_net_path() {
+  return mcts_net_fixtures() / std::string{poe2::mcts::kMctsV0Design} / "reference.poe2net";
+}
+
+[[nodiscard]] std::vector<std::uint8_t> read_bytes(const fs::path& path) {
+  std::ifstream input{path, std::ios::binary};
+  REQUIRE(input.good());
+  return {std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+}
+
+[[nodiscard]] std::shared_ptr<const MctsNet> reference_net() {
+  return poe2::mcts::parse_mcts_net(read_bytes(reference_net_path()));
+}
+
+[[nodiscard]] Position position_from_bitboards(Bitboard player_one, Bitboard player_two) {
+  Position position;
+  const int ply = std::popcount(player_one | player_two);
+  for (int move = 0; move < ply; ++move) {
+    Bitboard& remaining = move % 2 == 0 ? player_one : player_two;
+    REQUIRE(remaining != 0);
+    const int index = std::countr_zero(remaining);
+    remaining &= remaining - 1;
+    REQUIRE(position.play(poe2::square_from_index(index)));
+  }
+  return position;
+}
+
+[[nodiscard]] Position random_position(std::mt19937_64& random, int stones) {
+  Position position;
+  while (position.ply() < stones) {
+    Bitboard legal_moves = position.legal_moves();
+    for (auto skip = random() % static_cast<std::uint64_t>(std::popcount(legal_moves)); skip > 0;
+         --skip) {
+      legal_moves &= legal_moves - 1;
+    }
+    REQUIRE(position.play(poe2::square_from_index(std::countr_zero(legal_moves))));
+  }
+  return position;
+}
+
+// Positions with 0 to 48 stones, each a move to make.
+[[nodiscard]] std::vector<Position> random_positions(std::uint64_t seed, int count) {
+  std::mt19937_64 random{seed};
+  std::vector<Position> positions;
+  positions.reserve(static_cast<std::size_t>(count));
+  for (int sample = 0; sample < count; ++sample) {
+    positions.push_back(random_position(random, static_cast<int>(random() % poe2::kCellCount)));
+  }
+  return positions;
+}
+
+[[nodiscard]] NetOutput evaluate(const MctsNet& net, const Position& position) {
+  NetOutput output;
+  net.evaluate(std::span{&position, 1}, std::span{&output, 1});
+  return output;
+}
+
+// Replaces the integrity check so that a deliberately changed file is otherwise intact.
+[[nodiscard]] std::vector<std::uint8_t> resealed(std::vector<std::uint8_t> bytes) {
+  bytes.resize(bytes.size() - 32);
+  const poe2::minimax::labeling::Sha256Digest digest = poe2::minimax::labeling::sha256(bytes);
+  bytes.insert(bytes.end(), digest.begin(), digest.end());
+  return bytes;
+}
+
+void require_rejected(const std::vector<std::uint8_t>& bytes, std::string_view reason) {
+  const auto result = poe2::mcts::try_parse_mcts_net(bytes);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE_THAT(result.error(), ContainsSubstring(std::string{reason}));
+  try {
+    static_cast<void>(poe2::mcts::parse_mcts_net(bytes));
+    FAIL("net was accepted");
+  } catch (const poe2::minimax::NetError& error) {
+    REQUIRE(std::string{error.what()} == result.error());
+  }
+}
+
+}  // namespace
+
+TEST_CASE("mcts nets put the squares in ten classes, one for each orbit of the board's symmetries",
+          "[mcts][net]") {
+  const auto& classes = poe2::mcts::square_classes();
+  std::set<std::uint8_t> seen;
+  for (int index = 0; index < poe2::kCellCount; ++index) {
+    seen.insert(classes[static_cast<std::size_t>(index)]);
+    for (const poe2::Symmetry symmetry : poe2::kAllSymmetries) {
+      const int image =
+          poe2::square_index(poe2::transform_square(symmetry, poe2::square_from_index(index)));
+      REQUIRE(classes[static_cast<std::size_t>(image)] == classes[static_cast<std::size_t>(index)]);
+    }
+  }
+  REQUIRE(seen.size() == poe2::mcts::kSquareClassCount);
+  REQUIRE(classes[0] == 0);
+  REQUIRE(classes[1] == 1);
+  REQUIRE(classes[24] == poe2::mcts::kSquareClassCount - 1);
+  // a2 and b1 are mirror images; b2 is not either's.
+  REQUIRE(classes[7] == classes[1]);
+  REQUIRE(classes[8] != classes[1]);
+}
+
+TEST_CASE("every mcts net design evaluates its reference positions exactly", "[mcts][net]") {
+  std::vector<std::string> fixture_designs;
+  for (const fs::directory_entry& entry : fs::directory_iterator(mcts_net_fixtures())) {
+    fixture_designs.push_back(entry.path().filename().string());
+  }
+  std::ranges::sort(fixture_designs);
+  std::vector<std::string> supported;
+  for (const std::string_view design : poe2::mcts::supported_mcts_net_designs()) {
+    supported.emplace_back(design);
+  }
+  std::ranges::sort(supported);
+  REQUIRE(fixture_designs == supported);
+
+  for (const std::string& design : fixture_designs) {
+    const poe2::mcts::LoadedNet loaded =
+        poe2::mcts::load_any_net_file(mcts_net_fixtures() / design / "reference.poe2net");
+    REQUIRE(loaded.minimax == nullptr);
+    REQUIRE(loaded.mcts != nullptr);
+    REQUIRE(loaded.mcts->design() == design);
+
+    std::ifstream positions{mcts_net_fixtures() / design / "positions.txt"};
+    std::string line;
+    std::size_t checked = 0;
+    while (std::getline(positions, line)) {
+      if (line.empty() || line.front() == '#') {
+        continue;
+      }
+      std::istringstream fields{line};
+      std::string player_one;
+      std::string player_two;
+      NetOutput expected;
+      REQUIRE(static_cast<bool>(fields >> player_one >> player_two >> expected.value_logit));
+      const Position position = position_from_bitboards(std::stoull(player_one, nullptr, 16),
+                                                        std::stoull(player_two, nullptr, 16));
+      for (Bitboard squares = position.legal_moves(); squares != 0; squares &= squares - 1) {
+        REQUIRE(static_cast<bool>(
+            fields >> expected.policy_logits[static_cast<std::size_t>(std::countr_zero(squares))]));
+      }
+      std::string trailing;
+      REQUIRE_FALSE(static_cast<bool>(fields >> trailing));
+      REQUIRE(evaluate(*loaded.mcts, position) == expected);
+      ++checked;
+    }
+    REQUIRE(checked >= 1000);
+  }
+}
+
+TEST_CASE("mcts net files carry their name and identity and have one encoding", "[mcts][net]") {
+  const std::vector<std::uint8_t> bytes = read_bytes(reference_net_path());
+  const std::shared_ptr<const MctsNet> net = poe2::mcts::parse_mcts_net(bytes);
+  REQUIRE(net->design() == poe2::mcts::kMctsV0Design);
+  REQUIRE(net->name() == "reference/mcts-v0");
+  REQUIRE(net->sha256().size() == 64);
+  REQUIRE(net->id() == net->sha256().substr(0, 12));
+  REQUIRE(poe2::mcts::serialize_mcts_net(net->metadata(), net->parameters()) == bytes);
+
+  poe2::mcts::MctsV0Parameters changed = net->parameters();
+  changed.value_slope.back() = static_cast<std::int16_t>(changed.value_slope.back() + 1);
+  const std::shared_ptr<const MctsNet> other =
+      poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "test/net"}}, changed));
+  REQUIRE(other->parameters() == changed);
+  REQUIRE(other->name() == "test/net");
+  REQUIRE(other->sha256() != net->sha256());
+}
+
+TEST_CASE("mcts nets the engine cannot run are refused", "[mcts][net]") {
+  const std::vector<std::uint8_t> valid = read_bytes(reference_net_path());
+  constexpr std::size_t kFractionalBitsOffset = 48;
+  constexpr std::size_t kFirstTableSizeOffset = 56;
+
+  std::vector<std::uint8_t> bits = valid;
+  bits[kFractionalBitsOffset] = 5;
+  require_rejected(resealed(bits),
+                   "net design mcts-v0 requires 10 fractional bits; the file has 5");
+
+  std::vector<std::uint8_t> sizes = valid;
+  ++sizes[kFirstTableSizeOffset];
+  require_rejected(resealed(sizes), "net table sizes do not match design mcts-v0");
+
+  std::vector<std::uint8_t> damaged = valid;
+  ++damaged[kFirstTableSizeOffset + 40];
+  require_rejected(damaged, "net file is damaged");
+
+  poe2::mcts::MctsV0Parameters parameters = reference_net()->parameters();
+  parameters.value_intercept.front() = poe2::mcts::kMaximumValueIntercept + 1;
+  require_rejected(poe2::mcts::serialize_mcts_net({{"name", "x"}}, parameters),
+                   "net value intercepts must lie within +/-2^24");
+  REQUIRE_THROWS_AS((MctsNet{"0", {{"name", "x"}}, parameters}), poe2::minimax::NetError);
+  parameters.value_intercept.front() = -poe2::mcts::kMaximumValueIntercept;
+  REQUIRE(
+      poe2::mcts::try_parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "x"}}, parameters))
+          .has_value());
+
+  const fs::path minimax_net = fs::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "nets" /
+                               std::string{poe2::minimax::kPatternGainDesign} / "reference.poe2net";
+  require_rejected(read_bytes(minimax_net),
+                   "net design \"pattern-gain-v1\" is not supported by this engine (supported: "
+                   "mcts-v0)");
+  const auto refused = poe2::minimax::try_parse_net(valid);
+  REQUIRE_FALSE(refused.has_value());
+  REQUIRE(refused.error() ==
+          "net design \"mcts-v0\" is not supported by this engine (supported: pattern-gain-v1, "
+          "pattern-gain-v2)");
+}
+
+TEST_CASE("mcts loads a net of either engine's designs and names every design it runs",
+          "[mcts][net]") {
+  const fs::path fixtures = fs::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "nets";
+  for (const std::string_view design : poe2::minimax::supported_net_designs()) {
+    const poe2::mcts::LoadedNet loaded =
+        poe2::mcts::load_any_net_file(fixtures / std::string{design} / "reference.poe2net");
+    REQUIRE(loaded.mcts == nullptr);
+    REQUIRE(loaded.minimax != nullptr);
+    REQUIRE(loaded.minimax->design() == design);
+  }
+
+  std::vector<std::uint8_t> other = read_bytes(reference_net_path());
+  constexpr std::size_t kDesignOffset = 16;
+  other[kDesignOffset] = 'n';
+  const fs::path path = fs::temp_directory_path() / "poe2-mcts-net-test-other.poe2net";
+  {
+    std::ofstream output{path, std::ios::binary};
+    const std::vector<std::uint8_t> bytes = resealed(other);
+    output.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+  }
+  try {
+    static_cast<void>(poe2::mcts::load_any_net_file(path));
+    FAIL("net was accepted");
+  } catch (const poe2::minimax::NetError& error) {
+    REQUIRE(std::string{error.what()} ==
+            "net file " + path.string() +
+                ": net design \"ncts-v0\" is not supported by this engine (supported: "
+                "pattern-gain-v1, pattern-gain-v2, mcts-v0)");
+  }
+  fs::remove(path);
+
+  REQUIRE_THROWS_WITH(poe2::mcts::load_any_net_file(fixtures / "missing.poe2net"),
+                      ContainsSubstring("could not read net file "));
+}
+
+TEST_CASE("an mcts net turns its policy with the board and keeps its value", "[mcts][net]") {
+  const std::shared_ptr<const MctsNet> net = reference_net();
+  for (const Position& position : random_positions(5, 60)) {
+    const NetOutput output = evaluate(*net, position);
+    for (const poe2::Symmetry symmetry : poe2::kAllSymmetries) {
+      const Position turned = position_from_bitboards(
+          poe2::transform_bitboard(symmetry, position.board().bits(poe2::Player::kOne)),
+          poe2::transform_bitboard(symmetry, position.board().bits(poe2::Player::kTwo)));
+      const NetOutput turned_output = evaluate(*net, turned);
+      REQUIRE(turned_output.value_logit == output.value_logit);
+      for (int index = 0; index < poe2::kCellCount; ++index) {
+        const int image =
+            poe2::square_index(poe2::transform_square(symmetry, poe2::square_from_index(index)));
+        REQUIRE(turned_output.policy_logits[static_cast<std::size_t>(image)] ==
+                output.policy_logits[static_cast<std::size_t>(index)]);
+      }
+    }
+  }
+}
+
+TEST_CASE("an mcts net evaluates many positions as it does each alone", "[mcts][net]") {
+  const std::shared_ptr<const MctsNet> net = reference_net();
+  const std::vector<Position> positions = random_positions(6, 40);
+  std::vector<NetOutput> outputs(positions.size());
+  net->evaluate(positions, outputs);
+  for (std::size_t index = 0; index < positions.size(); ++index) {
+    REQUIRE(outputs[index] == evaluate(*net, positions[index]));
+  }
+}
+
+TEST_CASE("an mcts net's priors share one over the legal moves and its value is a chance",
+          "[mcts][net]") {
+  const std::shared_ptr<const MctsNet> net = reference_net();
+  for (const Position& position : random_positions(7, 40)) {
+    const Bitboard legal_moves = position.legal_moves();
+    const NetOutput output = evaluate(*net, position);
+    const std::array<float, poe2::kCellCount> priors =
+        poe2::mcts::policy_priors(output, legal_moves);
+    double total = 0.0;
+    for (int first = 0; first < poe2::kCellCount; ++first) {
+      const auto index = static_cast<std::size_t>(first);
+      if ((legal_moves & (Bitboard{1} << first)) == 0) {
+        REQUIRE(output.policy_logits[index] == 0);
+        REQUIRE(priors[index] == 0.0F);
+        continue;
+      }
+      REQUIRE(priors[index] > 0.0F);
+      total += priors[index];
+      for (int second = 0; second < poe2::kCellCount; ++second) {
+        const auto other = static_cast<std::size_t>(second);
+        if ((legal_moves & (Bitboard{1} << second)) != 0 &&
+            output.policy_logits[index] > output.policy_logits[other]) {
+          REQUIRE(priors[index] >= priors[other]);
+        }
+      }
+    }
+    REQUIRE(std::abs(total - 1.0) < 1e-5);
+  }
+
+  REQUIRE(poe2::mcts::value_win_chance(0) == 0.5);
+  REQUIRE(poe2::mcts::value_win_chance(1024) > 0.73);
+  REQUIRE(poe2::mcts::value_win_chance(1024) < 0.74);
+  REQUIRE(std::abs(poe2::mcts::value_win_chance(3000) + poe2::mcts::value_win_chance(-3000) - 1.0) <
+          1e-12);
+}
+
+TEST_CASE("an mcts net's value reads the side to move's margin after the handicap", "[mcts][net]") {
+  Position position;
+  REQUIRE(poe2::mcts::side_to_move_margin(position) == -poe2::kPlayerTwoHandicapHalfPoints);
+  REQUIRE(position.play(poe2::Square{3, 3}));
+  // Player 1 has one piece in no line, a point.
+  REQUIRE(poe2::mcts::side_to_move_margin(position) == poe2::kPlayerTwoHandicapHalfPoints - 2);
+}

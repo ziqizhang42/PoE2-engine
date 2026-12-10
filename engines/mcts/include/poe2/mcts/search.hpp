@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "poe2/engine.hpp"
+#include "poe2/mcts/net.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/move.hpp"
 
@@ -35,6 +36,16 @@ enum class Value : std::uint8_t {
 
 [[nodiscard]] std::string_view value_name(Value value) noexcept;
 
+// How a simulation chooses among a node's children.
+enum class Selection : std::uint8_t {
+  // UCB1 over the children tried so far, one untried move added per visit.
+  kUcb1,
+  // PUCT over every child, created at once with the priors of an MCTS net.
+  kPuct,
+};
+
+[[nodiscard]] std::string_view selection_name(Selection selection) noexcept;
+
 // Margins are summed in the units of the net's score, 1/32 of a half-point, so that a net's
 // fractional scores add exactly and a playout's margin is a whole number of them.
 inline constexpr int kMarginUnitsPerHalfPoint = 32;
@@ -52,11 +63,20 @@ struct SearchOptions {
   Value value = Value::kPlayout;
   // The net of the net value; null selects the built-in net.
   std::shared_ptr<const minimax::Net> net;
+  Selection selection = Selection::kUcb1;
+  // The net of PUCT, which it requires, with the net value and the win objective.
+  std::shared_ptr<const MctsNet> mcts_net;
   // The constant c of UCB1, mean + c * sqrt(ln(parent visits) / visits), with every mean in
   // [0, 1]. UCT (Kocsis and Szepesvari, 2006) takes sqrt(2) from Auer, Cesa-Bianchi, and
   // Fischer (2002); 0.5 beat it in a gate with random playouts (docs/research-log.md,
   // 2026-12-09).
   double exploration = 0.5;
+  // The constant c of PUCT, mean + c * prior * sqrt(parent visits) / (1 + visits) (Silver et al.,
+  // 2017, "Mastering the game of Go without human knowledge"). A starting value, to be tuned with
+  // the first trained nets.
+  double puct = 1.0;
+  // A child PUCT has not visited counts its parent's mean, for the player choosing, less this.
+  double first_play_reduction = 0.0;
   // Each search draws from this seed and the position's hash, so one position searched for the
   // same number of simulations gives the same result whatever was searched before.
   std::uint64_t seed = 1;
@@ -83,13 +103,25 @@ struct TreeNode {
   std::uint8_t move_index = 0;
 };
 
+// A node of a PUCT tree. Its children were created together, when it was first reached, and lie
+// next to each other from first_child. Its result is from the point of view of the player who
+// made the move into it, as a TreeNode's is.
+struct PuctNode {
+  double win_sum = 0.0;
+  std::uint64_t visits = 0;
+  float prior = 0.0F;
+  std::uint32_t first_child = kNoNode;
+  std::uint8_t child_count = 0;
+  std::uint8_t move_index = 0;
+};
+
 // A move at the root, from the point of view of the side to move there.
 struct RootMove {
   Move move;
   std::uint64_t visits = 0;
   // The mean chance of a win, a draw counting half.
   double win_rate = 0.0;
-  // The mean final margin, in half-points after the handicap.
+  // The mean final margin, in half-points after the handicap. PUCT keeps none, and gives 0.
   double mean_margin = 0.0;
 
   friend bool operator==(const RootMove&, const RootMove&) = default;
@@ -98,13 +130,13 @@ struct RootMove {
 struct SearchResult {
   std::optional<Move> best_move;
   // Most visits first, and the lower square index first among equal visits. The first is the
-  // best move.
+  // best move. PUCT lists only the moves it visited.
   std::vector<RootMove> root_moves;
   std::vector<Move> principal_variation;
   std::uint64_t simulations = 0;
   std::size_t tree_nodes = 0;
   // The lowest and highest final margins of the search's simulations, for player one, in
-  // half-points.
+  // half-points. PUCT keeps none, and gives 0.
   double lowest_margin = 0.0;
   double highest_margin = 0.0;
 
@@ -113,11 +145,15 @@ struct SearchResult {
 
 class Search final {
  public:
+  // Throws std::invalid_argument for PUCT without an MCTS net, the net value, and the win
+  // objective, or for an MCTS net with UCB1.
   explicit Search(const SearchOptions& options);
 
   [[nodiscard]] const SearchOptions& options() const noexcept;
   // The net of the net value, the built-in net when the options name none.
   [[nodiscard]] const minimax::Net& net() const noexcept;
+  // The net of PUCT; null with UCB1.
+  [[nodiscard]] const MctsNet* mcts_net() const noexcept { return options_.mcts_net.get(); }
   [[nodiscard]] std::size_t node_capacity() const noexcept;
   [[nodiscard]] std::size_t tree_storage_bytes() const noexcept;
 
@@ -129,7 +165,9 @@ class Search final {
   SearchOptions options_;
   std::shared_ptr<const minimax::Net> net_;
   std::size_t node_capacity_;
+  // The tree of the selection in use; the other stays empty.
   std::vector<TreeNode> nodes_;
+  std::vector<PuctNode> puct_nodes_;
 };
 
 }  // namespace poe2::mcts

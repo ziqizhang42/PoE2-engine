@@ -65,6 +65,7 @@ target_compile_definitions(poe2_minimax_tests
 
 add_executable(poe2_mcts_tests
   mcts_engine_test.cpp
+  mcts_net_test.cpp
   mcts_options_test.cpp
   mcts_search_test.cpp
 )

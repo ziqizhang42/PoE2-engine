@@ -3,17 +3,18 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "poe2/minimax/evaluation.hpp"
+#include "search_internal.hpp"
 
 namespace poe2::mcts {
 
@@ -21,9 +22,9 @@ static_assert(kMarginUnitsPerHalfPoint == minimax::kPatternGainScale);
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
-constexpr std::uint64_t kSimulationsPerClockCheck = 64;
+using detail::Budget;
+using detail::final_margin;
+using detail::win_value;
 
 // SplitMix64 (Steele, Lea, and Flood, 2014). The standard library's distributions differ between
 // implementations, so with them one seed would not give the same moves under GCC, Clang, and
@@ -58,41 +59,6 @@ class Random final {
  private:
   std::uint64_t state_;
 };
-
-class Budget final {
- public:
-  explicit Budget(const engine::EngineLimits& limits) noexcept : simulations_{limits.nodes} {
-    if (limits.move_time.has_value()) {
-      deadline_ = engine::deadline_after(Clock::now(), *limits.move_time);
-    }
-  }
-
-  [[nodiscard]] bool exhausted(std::uint64_t simulations) const noexcept {
-    if (simulations_.has_value() && simulations >= *simulations_) {
-      return true;
-    }
-    return deadline_.has_value() && simulations % kSimulationsPerClockCheck == 0 &&
-           Clock::now() >= *deadline_;
-  }
-
- private:
-  std::optional<std::uint64_t> simulations_;
-  std::optional<Clock::time_point> deadline_;
-};
-
-// Player one's final margin in half-points: twice the difference in points, less Player 2's
-// handicap.
-[[nodiscard]] Score final_margin(const Position& position) noexcept {
-  const ScoreByPlayer scores = position.scores();
-  return 2 * (scores.player_one - scores.player_two) - kPlayerTwoHandicapHalfPoints;
-}
-
-[[nodiscard]] double win_value(std::int64_t margin) noexcept {
-  if (margin > 0) {
-    return 1.0;
-  }
-  return margin == 0 ? 0.5 : 0.0;
-}
 
 // What a simulation found, for player one.
 struct Outcome {
@@ -332,6 +298,10 @@ std::string_view value_name(Value value) noexcept {
   return value == Value::kPlayout ? "playout" : "net";
 }
 
+std::string_view selection_name(Selection selection) noexcept {
+  return selection == Selection::kUcb1 ? "ucb1" : "puct";
+}
+
 // Fitted to the outcomes of 1,600 games of minimax with run2/g000 at 100,000 positions a move from
 // development-v2 openings, and checked on 400 more (tools/mcts_win_chance.py; docs/research-log.md,
 // 2026-12-09). The steepness is quadratic in the number of empty squares, and two offsets are
@@ -355,11 +325,34 @@ double win_chance(double score, int empty_squares) noexcept {
   return 1.0 / (1.0 + std::exp(-logit));
 }
 
+namespace {
+
+[[nodiscard]] SearchOptions checked(const SearchOptions& options) {
+  if (options.selection == Selection::kPuct) {
+    if (options.mcts_net == nullptr || options.value != Value::kNet ||
+        options.objective != Objective::kWin) {
+      throw std::invalid_argument{"PUCT needs an MCTS net, the net value, and the win objective"};
+    }
+  } else if (options.mcts_net != nullptr) {
+    throw std::invalid_argument{"an MCTS net needs PUCT"};
+  }
+  return options;
+}
+
+}  // namespace
+
 Search::Search(const SearchOptions& options)
-    : options_{options},
+    : options_{checked(options)},
       net_{options.net != nullptr ? options.net : minimax::default_net()},
-      node_capacity_{std::clamp<std::size_t>(options.tree_bytes / sizeof(TreeNode), 1, kNoNode)} {
-  nodes_.reserve(node_capacity_);
+      node_capacity_{std::clamp<std::size_t>(
+          options.tree_bytes /
+              (options.selection == Selection::kPuct ? sizeof(PuctNode) : sizeof(TreeNode)),
+          1, kNoNode)} {
+  if (options_.selection == Selection::kPuct) {
+    puct_nodes_.reserve(node_capacity_);
+  } else {
+    nodes_.reserve(node_capacity_);
+  }
 }
 
 const SearchOptions& Search::options() const noexcept { return options_; }
@@ -369,7 +362,8 @@ const minimax::Net& Search::net() const noexcept { return *net_; }
 std::size_t Search::node_capacity() const noexcept { return node_capacity_; }
 
 std::size_t Search::tree_storage_bytes() const noexcept {
-  return node_capacity_ * sizeof(TreeNode);
+  return node_capacity_ *
+         (options_.selection == Selection::kPuct ? sizeof(PuctNode) : sizeof(TreeNode));
 }
 
 SearchResult Search::search(const Position& position, const engine::EngineLimits& limits) {
@@ -383,6 +377,9 @@ SearchResult Search::search(const Position& position, const engine::EngineLimits
   }
 
   const Budget budget{limits};
+  if (options_.selection == Selection::kPuct) {
+    return detail::search_puct(puct_nodes_, node_capacity_, options_, position, budget);
+  }
   TreeSearch tree{nodes_, node_capacity_, options_, net_->pattern_gain(), position};
   while (!budget.exhausted(tree.simulations())) {
     tree.run_simulation();

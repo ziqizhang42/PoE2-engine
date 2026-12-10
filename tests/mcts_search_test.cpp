@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -11,12 +12,15 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "poe2/engine.hpp"
+#include "poe2/mcts/net.hpp"
 #include "poe2/mcts/search.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/move.hpp"
@@ -372,4 +376,187 @@ TEST_CASE("mcts turns a higher net score into a higher chance, and surer late in
   }
   REQUIRE(poe2::mcts::win_chance(5.0, 3) > poe2::mcts::win_chance(5.0, 25));
   REQUIRE(poe2::mcts::win_chance(-5.0, 3) < poe2::mcts::win_chance(-5.0, 25));
+}
+
+namespace {
+
+[[nodiscard]] std::shared_ptr<const poe2::mcts::MctsNet> reference_mcts_net() {
+  return poe2::mcts::load_any_net_file(std::filesystem::path{POE2_SOURCE_DIR} / "tests" /
+                                       "fixtures" / "mcts-nets" /
+                                       std::string{poe2::mcts::kMctsV0Design} / "reference.poe2net")
+      .mcts;
+}
+
+[[nodiscard]] SearchOptions puct(std::size_t tree_bytes = poe2::mcts::kMebibyte) {
+  return SearchOptions{
+      .value = Value::kNet,
+      .selection = poe2::mcts::Selection::kPuct,
+      .mcts_net = reference_mcts_net(),
+      .tree_bytes = tree_bytes,
+  };
+}
+
+}  // namespace
+
+TEST_CASE("mcts with puct returns legal, consistent results", "[mcts][search][puct]") {
+  constexpr std::uint64_t kSimulations = 600;
+  Search search{puct()};
+  REQUIRE(search.node_capacity() == poe2::mcts::kMebibyte / sizeof(poe2::mcts::PuctNode));
+  for (const Position& position :
+       {Position{}, position_after({"d4", "c3"}), random_position(7, 30), random_position(8, 46)}) {
+    const SearchResult result = search.search(position, EngineLimits{.nodes = kSimulations});
+    REQUIRE(result.simulations == kSimulations);
+    REQUIRE(result.tree_nodes <= search.node_capacity());
+    REQUIRE((position.legal_moves() & (Bitboard{1} << best_square(result))) != 0);
+    REQUIRE(result.best_move == result.root_moves.front().move);
+    REQUIRE(result.lowest_margin == 0.0);
+    REQUIRE(result.highest_margin == 0.0);
+
+    // The first simulation judges the root itself.
+    std::uint64_t visits = 0;
+    for (std::size_t index = 0; index < result.root_moves.size(); ++index) {
+      const poe2::mcts::RootMove& move = result.root_moves[index];
+      visits += move.visits;
+      REQUIRE(move.visits > 0);
+      REQUIRE(move.win_rate >= 0.0);
+      REQUIRE(move.win_rate <= 1.0);
+      REQUIRE(move.mean_margin == 0.0);
+      if (index > 0) {
+        const poe2::mcts::RootMove& previous = result.root_moves[index - 1];
+        REQUIRE(move.visits <= previous.visits);
+        if (move.visits == previous.visits) {
+          REQUIRE(poe2::square_index(move.move.square) > poe2::square_index(previous.move.square));
+        }
+      }
+    }
+    REQUIRE(visits == kSimulations - 1);
+
+    REQUIRE(result.best_move == result.principal_variation.front());
+    Position line = position;
+    for (const poe2::Move move : result.principal_variation) {
+      REQUIRE(line.play(move.square));
+    }
+  }
+}
+
+TEST_CASE("mcts with puct gives the same result for a position whatever was searched before",
+          "[mcts][search][puct]") {
+  const Position position = position_after({"d4", "c3", "e5"});
+  const EngineLimits limits{.nodes = 2000};
+
+  Search first{puct()};
+  const SearchResult expected = first.search(position, limits);
+  Search second{puct()};
+  (void)second.search(position_after({"a1"}), limits);
+  REQUIRE(second.search(position, limits) == expected);
+  REQUIRE(first.search(position, limits) == expected);
+
+  // It draws no random numbers.
+  SearchOptions reseeded = puct();
+  reseeded.seed = 2;
+  REQUIRE(Search{reseeded}.search(position, limits) == expected);
+}
+
+TEST_CASE("mcts with puct finds the one winning move of a late position", "[mcts][search][puct]") {
+  int found = 0;
+  for (std::uint64_t seed = 1; found < 4 && seed < 2000; ++seed) {
+    const int empty_squares = 4 + static_cast<int>(seed % 2);
+    const Position position = random_position(seed, poe2::kCellCount - empty_squares);
+    const std::vector<ExactMove> moves = exact_moves(position);
+    if (std::ranges::count_if(moves, [](const ExactMove& move) { return move.margin > 0; }) != 1) {
+      continue;
+    }
+    ++found;
+
+    const auto winner =
+        std::ranges::find_if(moves, [](const ExactMove& move) { return move.margin > 0; });
+    Search search{puct()};
+    REQUIRE(best_square(search.search(position, EngineLimits{.nodes = 5000})) ==
+            winner->square_index);
+  }
+  REQUIRE(found == 4);
+}
+
+TEST_CASE("mcts with puct scores the last move exactly", "[mcts][search][puct]") {
+  const Position last_move = random_position(11, poe2::kCellCount - 1);
+  const std::vector<ExactMove> exact = exact_moves(last_move);
+  Search search{puct()};
+  const SearchResult result = search.search(last_move, EngineLimits{.nodes = 10});
+  REQUIRE(result.root_moves.size() == 1);
+  REQUIRE(best_square(result) == exact.front().square_index);
+  REQUIRE(result.root_moves.front().visits == 9);
+  REQUIRE(result.root_moves.front().win_rate == (exact.front().margin > 0 ? 1.0 : 0.0));
+}
+
+TEST_CASE("mcts with puct adds a position's moves only when they all fit", "[mcts][search][puct]") {
+  const Position position = position_after({"a1", "b1"});
+  const auto moves = static_cast<std::size_t>(std::popcount(position.legal_moves()));
+
+  // Room for the root's moves and all but one of the moves after any of them.
+  Search roomy{puct(((2 * moves) - 1) * sizeof(poe2::mcts::PuctNode))};
+  const SearchResult result = roomy.search(position, EngineLimits{.nodes = 1000});
+  REQUIRE(result.simulations == 1000);
+  REQUIRE(result.tree_nodes == 1 + moves);
+  REQUIRE(result.root_moves.size() == moves);
+
+  Search root_only{puct(1)};
+  REQUIRE(root_only.node_capacity() == 1);
+  const SearchResult alone = root_only.search(position, EngineLimits{.nodes = 100});
+  REQUIRE(alone.simulations == 100);
+  REQUIRE(alone.tree_nodes == 1);
+  REQUIRE(alone.root_moves.empty());
+  REQUIRE(alone.principal_variation.empty());
+  REQUIRE(best_square(alone) == 2);
+}
+
+TEST_CASE("mcts with puct plays the net's favourite move after one simulation",
+          "[mcts][search][puct]") {
+  const std::shared_ptr<const poe2::mcts::MctsNet> net = reference_mcts_net();
+  for (const Position& position : {Position{}, random_position(9, 20)}) {
+    poe2::mcts::NetOutput output;
+    net->evaluate(std::span{&position, 1}, std::span{&output, 1});
+    const std::array<float, poe2::kCellCount> priors =
+        poe2::mcts::policy_priors(output, position.legal_moves());
+    const auto favourite = std::ranges::max_element(priors);
+
+    Search search{puct()};
+    const SearchResult result = search.search(position, EngineLimits{.nodes = 1});
+    REQUIRE(result.root_moves.empty());
+    REQUIRE(best_square(result) == static_cast<int>(favourite - priors.begin()));
+  }
+}
+
+TEST_CASE("mcts with puct visits a move the net likes more first", "[mcts][search][puct]") {
+  SearchOptions options = puct();
+  const Position position = random_position(10, 12);
+  const SearchResult few = Search{options}.search(position, EngineLimits{.nodes = 2});
+  REQUIRE(few.root_moves.size() == 1);
+  REQUIRE(few.root_moves.front().move ==
+          Search{options}.search(position, EngineLimits{.nodes = 1}).best_move);
+
+  // A large first-play reduction makes the search stay with what it has tried.
+  options.first_play_reduction = 1.0;
+  const SearchResult narrow = Search{options}.search(position, EngineLimits{.nodes = 200});
+  options.first_play_reduction = 0.0;
+  const SearchResult wide = Search{options}.search(position, EngineLimits{.nodes = 200});
+  REQUIRE(narrow.root_moves.size() < wide.root_moves.size());
+}
+
+TEST_CASE("mcts refuses puct without its net, the net value, and the win objective",
+          "[mcts][search][puct]") {
+  SearchOptions no_net = puct();
+  no_net.mcts_net = nullptr;
+  REQUIRE_THROWS_AS(Search{no_net}, std::invalid_argument);
+
+  SearchOptions playouts = puct();
+  playouts.value = Value::kPlayout;
+  REQUIRE_THROWS_AS(Search{playouts}, std::invalid_argument);
+
+  SearchOptions margin = puct();
+  margin.objective = Objective::kMargin;
+  REQUIRE_THROWS_AS(Search{margin}, std::invalid_argument);
+
+  SearchOptions ucb1 = puct();
+  ucb1.selection = poe2::mcts::Selection::kUcb1;
+  REQUIRE_THROWS_AS(Search{ucb1}, std::invalid_argument);
 }

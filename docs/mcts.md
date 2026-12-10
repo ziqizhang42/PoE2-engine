@@ -2,16 +2,20 @@
 
 `poe2_mcts` is a second engine for the 7x7 game, a Monte Carlo tree search. It is an experiment:
 the aim is to see how the algorithm does in this game and to improve it in measured steps, not
-to make it beat minimax. It is UCT, and it judges a position either by a game of uniformly
-random moves (the first version, and the default) or by minimax's `pattern-gain` net. It uses the
-game's rules (`game/`), the engine protocol (`poe2_engine_stdio`), and minimax's evaluator and
-nets, which it reads and does not change. The browser package does not include it.
+to make it beat minimax. By default it is UCT, and it judges a position either by a game of
+uniformly random moves (the first version, and the default) or by minimax's `pattern-gain` net.
+With a net of its own it searches by PUCT instead, as AlphaZero does ([PUCT](#puct),
+[Nets](#nets)). It uses the game's rules (`game/`), the engine protocol (`poe2_engine_stdio`),
+minimax's evaluator and nets, which it reads and does not change, and minimax's net file
+container. The browser package does not include it.
 
 ```bash
 cmake --build --preset release --target poe2_mcts
 build/release/engines/mcts/poe2_mcts [--objective win|margin] [--value playout|net] \
-  [--net <file>] [--exploration <c>] [--seed <n>] [--tree-mb <size>]
+  [--net <file>] [--selection ucb1|puct] [--exploration <c>] [--puct <c>] \
+  [--first-play-reduction <r>] [--seed <n>] [--tree-mb <size>]
 build/release/engines/mcts/poe2_mcts --version [options]
+build/release/engines/mcts/poe2_mcts_infer --net <file> [--iterations <passes>] < positions.txt
 ```
 
 ## Search
@@ -64,16 +68,49 @@ the root down.
 The search starts from an empty tree for every move. It does not merge turned or mirrored
 positions, and it runs on one thread.
 
+## PUCT
+
+`--selection puct` searches with a net of MCTS's own ([Nets](#nets)), which gives a position a
+value, the side to move's chance of winning, and a prior for each legal move. It needs such a net
+(`--net`), `--value net`, and `--objective win`:
+
+```bash
+build/release/engines/mcts/poe2_mcts --selection puct --value net --net <file>
+```
+
+1. **Select.** While a node has children, go to the child with the highest
+   `mean + c * prior * sqrt(parent visits) / (1 + child visits)` (PUCT; Silver et al., 2017,
+   "Mastering the game of Go without human knowledge"). `c` is 1 by default (`--puct`), a starting
+   value to be tuned with the first trained nets. A child not yet visited counts its parent's mean,
+   for the player choosing, less the first-play reduction (`--first-play-reduction`, 0 by
+   default); among equal values the lower square index wins.
+2. **Judge and expand.** A full board is scored exactly: 1, 0, or a half. Any other position is
+   judged by the net's value, and the first time it is reached its children are created, every
+   legal move at once, each with the net's prior, if the tree has room for all of them.
+3. **Back up** as UCT does.
+
+With a net the search draws no random numbers, so a search with a simulation limit gives the same
+result for a position whatever the seed. It keeps no margins: the root moves' mean margins and the
+extremes are 0, and the engine reports no score. Its root moves are the moves it visited; after
+one simulation, which judges the root itself, it plays the move with the highest prior.
+
 ## Options
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--objective win\|margin` | `win` | what selection maximizes |
 | `--value playout\|net` | `playout` | how a simulation judges the position it reaches |
-| `--net <file>` | built in | the net of the `net` value, a net file as minimax takes it ([nets](nets.md)) |
-| `--exploration <c>` | 0.5 | the constant `c` above, any number from 0; 0 always takes the best mean |
+| `--net <file>` | built in | the net of the `net` value: a net file as minimax takes it ([nets](nets.md)), or one of an MCTS design ([Nets](#nets)), which PUCT requires |
+| `--selection ucb1\|puct` | `ucb1` | how a simulation chooses among a node's children |
+| `--exploration <c>` | 0.5 | UCB1's constant `c` above, any number from 0; 0 always takes the best mean |
+| `--puct <c>` | 1 | PUCT's constant `c`, any number from 0 |
+| `--first-play-reduction <r>` | 0 | what PUCT takes from a parent's mean for a child not yet visited, 0 through 1 |
 | `--seed <n>` | 1 | the seed of the random numbers, 0 through 2^64 − 1 |
 | `--tree-mb <size>` | 256 | the most memory the tree may take, 1 through 65536 MiB |
+
+Each selection takes only its own constants: `--exploration` with PUCT, or `--puct` or
+`--first-play-reduction` with UCB1, is refused, and so is a net of an MCTS design with UCB1. The
+last `--net` given counts.
 
 ## Limits
 
@@ -100,6 +137,12 @@ until the tree is full. Then the tree stops growing, and each later simulation e
 where it would have added one. On the development machine one second adds about 700,000
 nodes, so the default tree fills after about 7 seconds.
 
+A PUCT node takes 32 bytes, so 256 MiB holds 8,388,608 of them. A position reached for the first
+time adds all its moves at once, about 45 nodes early in the game. Once the moves of a position do
+not fit, it stays a leaf, and each simulation that reaches it asks the net again. With the
+reference net of `mcts-v0` the default tree filled after about 0.15 seconds, at 1.3 to 1.5 million
+simulations a second.
+
 ## Output
 
 After each search the engine reports two lines before `bestmove`. From the empty board with
@@ -121,9 +164,52 @@ bestmove d4
 
 `winrate` and `meanmargin` are the best move's, for the side to move. `nodes` is simulations.
 `lowestmargin` and `highestmargin` are the extremes of the simulations' final margins, for
-Player 1. The handshake and `--version` report `version`, `objective`, `value`, `net` (with the
-net value: its name, ID, and SHA-256, as minimax reports it), `exploration`, `seed`, and
-`tree-bytes`.
+Player 1. With PUCT the first line is
+`info objective win value net selection puct winrate <rate> simulations <n> treenodes <n>
+treecapacity <n>`, and the second has no score.
+
+The handshake and `--version` report `version`, `objective`, `value`, `net` (with the net value:
+its name, ID, and SHA-256, as minimax reports it), `selection`, then UCB1's `exploration` or
+PUCT's `puct` and `first-play-reduction`, then `seed` and `tree-bytes`.
+
+## Nets
+
+MCTS's nets are net files in minimax's container ([nets](nets.md#file-format)), with names and IDs
+as minimax's have, and designs of their own, which minimax refuses. `poe2_mcts --net` takes a net
+of either engine's designs and tells them apart by the design. A net gives a position that is not
+over a value logit and a policy logit for each legal move, all integers in units of 2^-10. The
+value is the logistic function of its logit, the side to move's chance of winning, and the priors
+are the softmax of the legal moves' logits; both are computed in floating point from the integer
+logits, so they are the same in every build only as far as `std::exp` is.
+
+`poe2_mcts_infer --net <file>` reads positions as minimax's inference tool does (player-one and
+player-two bitboards in hex, one position a line, each with a move to make) and prints each
+position's value logit and then the policy logit of each legal move, in square order.
+`--iterations <n>` times n passes over the positions instead. `tests/fixtures/mcts-nets/<design>/`
+holds a reference net and 1,000 positions with their outputs, and the tests require every design
+the engine runs to reproduce them exactly.
+
+### `mcts-v0`
+
+The skeleton's design: deliberately tiny, so that the training pipeline can be built and tested
+end to end before the net matters. Its inputs are what the rules give for the position: each empty
+square's gain, the points the side to move or the opponent would score by taking it, and the side
+to move's margin, twice its points less the opponent's, with Player 2's handicap of 11
+half-points.
+
+- The phase is the ply (stones on the board) divided by 7, rounded down: 0 through 6.
+- The squares fall into 10 classes under the board's turns and mirrors, numbered in the order the
+  classes first appear by square index (a1 0, b1 1, c1 2, d1 3, b2 4, c2 5, d2 6, c3 7, d3 8,
+  d4 9).
+- A legal move's policy logit is its class's weight in the phase, plus the phase's own-gain weight
+  times the side to move's gain there, plus the phase's opponent-gain weight times the opponent's.
+- The value logit is the ply's intercept plus the ply's slope times the margin.
+
+So turning or mirroring a position turns its policy with it and leaves its value. The file has
+five tables, with fractional bits 10: class weights (70 × i16, `phase × 10 + class`), own-gain
+weights (7 × i16), opponent-gain weights (7 × i16), value intercepts (49 × i32, by ply), and
+value slopes (49 × i16, by ply). Intercepts must lie within ±2^24, which keeps every logit inside
+32 bits.
 
 ## Speed
 
@@ -156,7 +242,7 @@ How it fares against random, greedy, and minimax opponents: `docs/research-log.m
 
 Each of these is a possible next step, to be measured before it is kept: keeping the tree from
 one move to the next, merging turned and mirrored positions, playouts that prefer good moves,
-mixing a playout with the net's score, a short playout before the net, a policy and value net of
-its own, threads, and the browser package. Before the browser package uses it, check that a
+mixing a playout with the net's score, a short playout before the net, training its own nets
+(the pipeline is being built), threads, and the browser package. Before the browser package uses it, check that a
 search with a simulation limit gives the native result there: selection calls `std::log` and the
 win chance `std::exp`, whose last bit can differ between C libraries.

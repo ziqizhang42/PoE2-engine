@@ -1,14 +1,18 @@
 #include "poe2/mcts/options.hpp"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
-#include <memory>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
+#include "poe2/mcts/net.hpp"
 #include "poe2/minimax/net.hpp"
 
 namespace poe2::mcts {
@@ -53,24 +57,75 @@ template <typename Number>
   return std::nullopt;
 }
 
-[[nodiscard]] std::shared_ptr<const minimax::Net> load_net(std::string_view path,
-                                                           std::string& error) {
+[[nodiscard]] std::optional<Selection> parse_selection(std::string_view text, std::string& error) {
+  if (text == "ucb1") {
+    return Selection::kUcb1;
+  }
+  if (text == "puct") {
+    return Selection::kPuct;
+  }
+  error = "--selection must be ucb1 or puct: ";
+  error += text;
+  return std::nullopt;
+}
+
+[[nodiscard]] std::optional<LoadedNet> load_net(std::string_view path, std::string& error) {
   try {
-    return minimax::load_net_file(std::filesystem::path{path});
+    return load_any_net_file(std::filesystem::path{path});
   } catch (const minimax::NetError& failure) {
     error = failure.what();
-    return nullptr;
+    return std::nullopt;
   }
 }
 
-[[nodiscard]] std::optional<double> parse_exploration(std::string_view text, std::string& error) {
+// A finite number from `lowest` through `highest`.
+[[nodiscard]] std::optional<double> parse_constant(std::string_view text, std::string_view option,
+                                                   double lowest, double highest,
+                                                   std::string_view range, std::string& error) {
   const std::optional<double> value = parse_number<double>(text);
-  if (!value.has_value() || !std::isfinite(*value) || *value < 0.0) {
-    error = "--exploration must be a number from 0: ";
+  if (!value.has_value() || !std::isfinite(*value) || *value < lowest || *value > highest) {
+    error = std::string{option} + " must be " + std::string{range} + ": ";
     error += text;
     return std::nullopt;
   }
   return value;
+}
+
+[[nodiscard]] std::optional<double> parse_exploration(std::string_view text, std::string& error) {
+  return parse_constant(text, "--exploration", 0.0, std::numeric_limits<double>::infinity(),
+                        "a number from 0", error);
+}
+
+// Returns why the settings cannot be searched together, or an empty string.
+[[nodiscard]] std::string combination_error(const SearchOptions& options,
+                                            const std::vector<std::string_view>& given) {
+  const auto was_given = [&given](std::string_view option) {
+    return std::ranges::find(given, option) != given.end();
+  };
+  if (options.selection == Selection::kPuct) {
+    if (options.mcts_net == nullptr) {
+      return "--selection puct needs a net of design " + std::string{kMctsV0Design} + " (--net)";
+    }
+    if (options.value != Value::kNet) {
+      return "--selection puct needs --value net";
+    }
+    if (options.objective != Objective::kWin) {
+      return "--selection puct needs --objective win";
+    }
+    if (was_given("--exploration")) {
+      return "--exploration is a setting of --selection ucb1";
+    }
+    return {};
+  }
+  if (options.mcts_net != nullptr) {
+    return "a net of design " + std::string{options.mcts_net->design()} + " needs --selection puct";
+  }
+  for (const std::string_view option : {"--puct", "--first-play-reduction"}) {
+    if (was_given(option)) {
+      return std::string{option} + " is a setting of --selection puct";
+    }
+  }
+  return {};
 }
 
 [[nodiscard]] std::optional<std::uint64_t> parse_seed(std::string_view text, std::string& error) {
@@ -97,17 +152,21 @@ template <typename Number>
 
 std::optional<SearchOptions> parse_search_options(std::span<const std::string_view> arguments,
                                                   std::string& error) {
+  constexpr std::array<std::string_view, 9> kOptions{
+      {"--objective", "--value", "--net", "--selection", "--exploration", "--puct",
+       "--first-play-reduction", "--seed", "--tree-mb"}};
   SearchOptions options;
+  std::vector<std::string_view> given;
   error.clear();
 
   for (std::size_t index = 0; index < arguments.size(); ++index) {
     const std::string_view argument = arguments[index];
-    if (argument != "--objective" && argument != "--value" && argument != "--net" &&
-        argument != "--exploration" && argument != "--seed" && argument != "--tree-mb") {
+    if (std::ranges::find(kOptions, argument) == kOptions.end()) {
       error = "unknown argument: ";
       error += argument;
       return std::nullopt;
     }
+    given.push_back(argument);
 
     ++index;
     if (index == arguments.size()) {
@@ -130,10 +189,32 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
       }
       options.value = *search_value;
     } else if (argument == "--net") {
-      options.net = load_net(value, error);
-      if (options.net == nullptr) {
+      std::optional<LoadedNet> net = load_net(value, error);
+      if (!net.has_value()) {
         return std::nullopt;
       }
+      options.net = std::move(net->minimax);
+      options.mcts_net = std::move(net->mcts);
+    } else if (argument == "--selection") {
+      const std::optional<Selection> selection = parse_selection(value, error);
+      if (!selection.has_value()) {
+        return std::nullopt;
+      }
+      options.selection = *selection;
+    } else if (argument == "--puct") {
+      const std::optional<double> puct = parse_constant(
+          value, argument, 0.0, std::numeric_limits<double>::infinity(), "a number from 0", error);
+      if (!puct.has_value()) {
+        return std::nullopt;
+      }
+      options.puct = *puct;
+    } else if (argument == "--first-play-reduction") {
+      const std::optional<double> reduction =
+          parse_constant(value, argument, 0.0, 1.0, "a number from 0 through 1", error);
+      if (!reduction.has_value()) {
+        return std::nullopt;
+      }
+      options.first_play_reduction = *reduction;
     } else if (argument == "--exploration") {
       const std::optional<double> exploration = parse_exploration(value, error);
       if (!exploration.has_value()) {
@@ -155,6 +236,10 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
     }
   }
 
+  error = combination_error(options, given);
+  if (!error.empty()) {
+    return std::nullopt;
+  }
   return options;
 }
 

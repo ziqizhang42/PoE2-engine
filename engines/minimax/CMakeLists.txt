@@ -5,6 +5,7 @@ add_library(poe2_minimax_engine STATIC
   src/evaluation_pattern_gain.cpp
   src/gain_layer.cpp
   src/net.cpp
+  src/net_container.cpp
   src/net_file.cpp
   src/options.cpp
   src/search.cpp

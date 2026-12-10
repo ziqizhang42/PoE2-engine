@@ -37,12 +37,21 @@ std::vector<std::string> engine_identity(const Search& search) {
       "objective " + std::string{objective_name(options.objective)},
       "value " + std::string{value_name(options.value)},
   };
-  if (options.value == Value::kNet) {
+  if (const MctsNet* net = search.mcts_net(); net != nullptr) {
+    lines.push_back("net " + std::string{net->name()} + ' ' + std::string{net->id()} + ' ' +
+                    std::string{net->sha256()});
+  } else if (options.value == Value::kNet) {
     const minimax::Net& net = search.net();
     lines.push_back("net " + std::string{net.name()} + ' ' + std::string{net.id()} + ' ' +
                     std::string{net.sha256()});
   }
-  lines.push_back("exploration " + format_shortest(options.exploration));
+  lines.push_back("selection " + std::string{selection_name(options.selection)});
+  if (options.selection == Selection::kPuct) {
+    lines.push_back("puct " + format_shortest(options.puct));
+    lines.push_back("first-play-reduction " + format_shortest(options.first_play_reduction));
+  } else {
+    lines.push_back("exploration " + format_shortest(options.exploration));
+  }
   lines.push_back("seed " + std::to_string(options.seed));
   lines.push_back("tree-bytes " + std::to_string(search.tree_storage_bytes()));
   return lines;
@@ -53,6 +62,16 @@ std::string search_diagnostics(const SearchResult& result, const Search& search)
   line += objective_name(search.options().objective);
   line += " value ";
   line += value_name(search.options().value);
+  if (search.options().selection == Selection::kPuct) {
+    line += " selection puct";
+    if (!result.root_moves.empty()) {
+      line += " winrate " + format_fixed(result.root_moves.front().win_rate, 4);
+    }
+    line += " simulations " + std::to_string(result.simulations);
+    line += " treenodes " + std::to_string(result.tree_nodes);
+    line += " treecapacity " + std::to_string(search.node_capacity());
+    return line;
+  }
   if (!result.root_moves.empty()) {
     const RootMove& best = result.root_moves.front();
     line += " winrate " + format_fixed(best.win_rate, 4);
@@ -88,7 +107,7 @@ engine::EngineResult MctsEngine::choose_move(const Position& position,
       .nodes = result.simulations,
       .principal_variation = result.principal_variation,
   };
-  if (!result.root_moves.empty()) {
+  if (!result.root_moves.empty() && search_.options().selection == Selection::kUcb1) {
     engine_result.score = static_cast<Score>(std::lround(result.root_moves.front().mean_margin));
   }
   return engine_result;

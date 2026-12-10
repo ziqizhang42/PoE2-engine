@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "poe2/mcts/net.hpp"
 #include "poe2/mcts/options.hpp"
 #include "poe2/minimax/net.hpp"
 
@@ -14,6 +15,12 @@ namespace {
 [[nodiscard]] std::string reference_net(std::string_view design) {
   return (std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "nets" /
           std::string{design} / "reference.poe2net")
+      .string();
+}
+
+[[nodiscard]] std::string reference_mcts_net() {
+  return (std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "mcts-nets" /
+          std::string{poe2::mcts::kMctsV0Design} / "reference.poe2net")
       .string();
 }
 
@@ -48,6 +55,10 @@ TEST_CASE("mcts options have stable defaults", "[mcts][cli]") {
   REQUIRE(value.exploration == 0.5);
   REQUIRE(value.seed == 1);
   REQUIRE(value.tree_bytes == 256 * poe2::mcts::kMebibyte);
+  REQUIRE(value.selection == poe2::mcts::Selection::kUcb1);
+  REQUIRE(value.mcts_net == nullptr);
+  REQUIRE(value.puct == 1.0);
+  REQUIRE(value.first_play_reduction == 0.0);
   REQUIRE(error.empty());
 }
 
@@ -95,6 +106,9 @@ TEST_CASE("mcts options reject unknown arguments and missing values", "[mcts][cl
   require_rejected({"--exploration"}, "missing value for --exploration");
   require_rejected({"--seed"}, "missing value for --seed");
   require_rejected({"--tree-mb"}, "missing value for --tree-mb");
+  require_rejected({"--selection"}, "missing value for --selection");
+  require_rejected({"--puct"}, "missing value for --puct");
+  require_rejected({"--first-play-reduction"}, "missing value for --first-play-reduction");
 }
 
 TEST_CASE("mcts options reject malformed values", "[mcts][cli]") {
@@ -110,6 +124,78 @@ TEST_CASE("mcts options reject malformed values", "[mcts][cli]") {
   require_rejected({"--tree-mb", "0"}, "--tree-mb must be from 1 through 65536: 0");
   require_rejected({"--tree-mb", "65537"}, "--tree-mb must be from 1 through 65536: 65537");
   require_rejected({"--tree-mb", "16MB"}, "--tree-mb must be from 1 through 65536: 16MB");
+  require_rejected({"--selection", "uct"}, "--selection must be ucb1 or puct: uct");
+  const std::string net = reference_mcts_net();
+  require_rejected({"--selection", "puct", "--value", "net", "--net", net, "--puct", "-1"},
+                   "--puct must be a number from 0: -1");
+  require_rejected({"--selection", "puct", "--value", "net", "--net", net, "--puct", "inf"},
+                   "--puct must be a number from 0: inf");
+  require_rejected(
+      {"--selection", "puct", "--value", "net", "--net", net, "--first-play-reduction", "1.5"},
+      "--first-play-reduction must be a number from 0 through 1: 1.5");
+  require_rejected(
+      {"--selection", "puct", "--value", "net", "--net", net, "--first-play-reduction", "-0.1"},
+      "--first-play-reduction must be a number from 0 through 1: -0.1");
+}
+
+TEST_CASE("mcts options read puct and its net", "[mcts][cli][puct]") {
+  std::string error;
+  const std::string net = reference_mcts_net();
+  const std::optional<poe2::mcts::SearchOptions> options =
+      parse({"--value", "net", "--net", net, "--selection", "puct", "--puct", "2.5",
+             "--first-play-reduction", "0.25"},
+            error);
+
+  if (!options.has_value()) {
+    FAIL("puct options should parse: " + error);
+    return;
+  }
+  REQUIRE(options->selection == poe2::mcts::Selection::kPuct);
+  REQUIRE(options->mcts_net != nullptr);
+  REQUIRE(options->mcts_net->name() == "reference/mcts-v0");
+  REQUIRE(options->net == nullptr);
+  REQUIRE(options->puct == 2.5);
+  REQUIRE(options->first_play_reduction == 0.25);
+  REQUIRE(error.empty());
+
+  const std::optional<poe2::mcts::SearchOptions> bounds =
+      parse({"--selection", "puct", "--value", "net", "--net", net, "--puct", "0",
+             "--first-play-reduction", "1"},
+            error);
+  REQUIRE(bounds.has_value());
+}
+
+TEST_CASE("mcts options refuse settings that do not go together", "[mcts][cli][puct]") {
+  const std::string mcts_net = reference_mcts_net();
+  const std::string minimax_net = reference_net(poe2::minimax::kPatternGainDesign);
+  require_rejected({"--selection", "puct", "--value", "net"},
+                   "--selection puct needs a net of design mcts-v0 (--net)");
+  require_rejected({"--selection", "puct", "--value", "net", "--net", minimax_net},
+                   "--selection puct needs a net of design mcts-v0 (--net)");
+  require_rejected({"--selection", "puct", "--net", mcts_net},
+                   "--selection puct needs --value net");
+  require_rejected(
+      {"--selection", "puct", "--value", "net", "--net", mcts_net, "--objective", "margin"},
+      "--selection puct needs --objective win");
+  require_rejected(
+      {"--selection", "puct", "--value", "net", "--net", mcts_net, "--exploration", "0.5"},
+      "--exploration is a setting of --selection ucb1");
+  require_rejected({"--value", "net", "--net", mcts_net},
+                   "a net of design mcts-v0 needs --selection puct");
+  require_rejected({"--puct", "1"}, "--puct is a setting of --selection puct");
+  require_rejected({"--selection", "ucb1", "--first-play-reduction", "0"},
+                   "--first-play-reduction is a setting of --selection puct");
+
+  // The last --net counts.
+  std::string error;
+  const std::optional<poe2::mcts::SearchOptions> replaced =
+      parse({"--net", mcts_net, "--net", minimax_net, "--value", "net"}, error);
+  if (!replaced.has_value()) {
+    FAIL("a second --net should replace the first: " + error);
+    return;
+  }
+  REQUIRE(replaced->mcts_net == nullptr);
+  REQUIRE(replaced->net != nullptr);
 }
 
 TEST_CASE("mcts options report a net file that does not load", "[mcts][cli]") {

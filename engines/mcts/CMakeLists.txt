@@ -1,6 +1,8 @@
 add_library(poe2_mcts_engine STATIC
   src/engine.cpp
+  src/net.cpp
   src/options.cpp
+  src/puct.cpp
   src/search.cpp
 )
 
@@ -45,3 +47,14 @@ target_link_libraries(poe2_mcts
 )
 
 target_compile_features(poe2_mcts PRIVATE cxx_std_23)
+
+add_executable(poe2_mcts_infer
+  src/infer_main.cpp
+)
+
+target_link_libraries(poe2_mcts_infer
+  PRIVATE
+    poe2::mcts_engine
+)
+
+target_compile_features(poe2_mcts_infer PRIVATE cxx_std_23)

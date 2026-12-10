@@ -15,7 +15,8 @@ namespace poe2::mcts {
 // The facts the engine reports in the protocol's handshake and prints for --version.
 [[nodiscard]] std::vector<std::string> engine_identity(const Search& search);
 
-// The line reported after each search: the best move's win rate and mean margin, and the tree.
+// The line reported after each search: the best move's win rate and, with UCB1, its mean margin,
+// and the tree.
 [[nodiscard]] std::string search_diagnostics(const SearchResult& result, const Search& search);
 
 class MctsEngine final : public engine::Engine {

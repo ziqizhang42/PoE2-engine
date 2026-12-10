@@ -80,6 +80,9 @@ evaluator, so `--evaluator pattern-gain --net <file>` works with either:
 | `pattern-gain-v1` | Two-ply closure plus learned line-pattern and gain-summary residuals: per-ply intercepts, three phase knots over 1,716 reversal-orbit line patterns, and five phase knots over 19 gain features, in scale-32 fixed point. |
 | `pattern-gain-v2` | `pattern-gain-v1` plus the residual of one layer of 16 units, which read the 19 gain features and 12 ranking features of the squares' gains through weights with five phase knots. Engines from the version after 0.5.0. |
 
+The MCTS engine has designs of its own in the same container, `mcts-*`, which minimax refuses
+([mcts.md](mcts.md#nets)).
+
 Every engine keeps loading every design ever shipped. `tests/fixtures/nets/<design>/` holds a
 reference net and 1,000 positions with their evaluations: for `pattern-gain-v1` as the
 design's first engine computed them, for `pattern-gain-v2` as the training tools' integer
