@@ -20,7 +20,9 @@ workers = 6
 chunk_games = 1000
 tree_mb = 64
 
-# PUCT's constant, where a net searches: in self-play and in gates.
+# PUCT's constant, where a net searches: in self-play and in gates. 1, the engine's default:
+# a screen of 0.5, 1, and 2 with g000's net could not separate them (docs/research-log.md,
+# 2026-12-10).
 [defaults.search]
 puct = 1.0
 

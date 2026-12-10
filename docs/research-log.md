@@ -4,6 +4,67 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-10: can MCTS's first net of its own beat random playouts?
+
+No, far from it: `mcts1/g000` lost its gate to random playouts 0 to 70, and every PUCT constant
+tried lost about as badly. Its value reads only the side to move's margin and the ply, which is
+what minimax's `static` evaluator knows, and that evaluator lost 199 of 200 games to playouts on
+2026-12-09. The training pipeline works from end to end; the `mcts-v0` design, deliberately tiny,
+is what limits the net.
+
+`recipes/mcts1.toml` is the first MCTS training run ([mcts-training.md](mcts-training.md)). Its
+`g000` learned from 10,000 games that MCTS with random playouts (UCB1, c 0.5) played against
+itself, 2,000 simulations a move, the first 12 moves drawn in proportion to the visits: 490,000
+positions, 454,494 after merging turned and mirrored copies, played in 1 minute 39 seconds on 6
+threads. Training took 9 minutes on 8 threads. Validation chose L2 1e-6 (1e-4 gave the same
+losses to 4 digits; every fit stopped at its 500 iterations). On the sealed test split (45,591
+positions):
+
+| | g000 | Reference |
+|---|---:|---|
+| Policy cross-entropy | 2.863 | 2.924 uniform, 2.652 the targets' own entropy |
+| Top move agreement | 23.3% | |
+| Value log loss | 0.406 | 0.693 an even chance |
+| Value calibration error | 0.008 | |
+
+The policy learned little because there was little to learn: UCB1's visits at 2,000 simulations
+are nearly flat. It prefers the centre early (`d4` 0.67 logits, `a1` −0.52 in the first 7 plies)
+and the edges late, and weighs a square's gain by at most 0.06 logits a point. The value's slope
+is 0.1 to 0.2 logits a half-point of margin from ply 6 to 40, rising to 0.5 at the last ply, and
+its intercept changes sign with the side to move: being to move is worth 1 to 2.5 logits from
+ply 6 to 20.
+
+Before the gate, PUCT's constant was screened with a copy of `g000` made the same way outside the
+run, which turned out the same parameter for parameter: 200 games each at 100 ms against
+playouts on the shuffled `development-v2` book, nothing in the ledger.
+
+| c | Wins | Mean points, PUCT against playouts |
+|---:|---:|---:|
+| 0.5 | 2 of 200 | 100.5 against 114.0 |
+| 1 | 1 of 200 | 99.9 against 113.8 |
+| 2 | 2 of 200 | 101.5 against 116.2 |
+
+The screen could not separate them, so the run kept 1, the engine's default. A loss this large
+could have been a sign error, so the net at c 1 also played 100 games each against two weaker
+opponents on the same book: it beat the greedy engine 99 to 1, and scored 35.0% against minimax
+with the `static` evaluator (95% interval 20.2% to 51.8%). It plays sensibly, a little below a
+margin evaluator. Its value's orientation agrees: the slopes are positive at every ply from 5 on.
+
+The gate (build `000261-f857c808614c`, `holdout-v2`, 100 ms, 6 workers, alternative 20
+normalized Elo) decided `accept_null` after 70 games, 0 to 70, mean points 99.5 against 112.7.
+It is in `eval/results.csv` with kind `mcts-training-gate`, and the net in `models/` and
+`models/mcts-index.csv`. Against minimax with `run2/g000`, 200 games at 100 ms on `holdout-v2`,
+it lost all 200 (mean points 108.6 against 144.5); playouts scored 27.0% there.
+
+Conclusion: `g001` and `g002` were not started, by the owner's rule to stop after a lost gate.
+A chain that starts from playouts can climb only once its first net beats them, so the next net
+needs a value that sees what a playout sees: lines that will grow. Candidates, not yet chosen: a
+value that reads line patterns, such as minimax's `pattern-gain` inputs (minimax's net as UCB1's
+value scored 32.0% against minimax with `run2/g000`, where playouts scored 27.0%); a net value
+mixed with a playout's result; or a larger policy and value net. The screen, the probes, and
+their logs are in `build/mcts-pipeline/screen/`, and the match with minimax in
+`build/mcts-pipeline/step5/`.
+
 ## 2026-12-09: why did MCTS's release and debug builds search differently?
 
 Fused multiply-adds. The release build is compiled for this processor (`-march=native`), and
