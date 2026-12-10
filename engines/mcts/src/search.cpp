@@ -24,41 +24,8 @@ namespace {
 
 using detail::Budget;
 using detail::final_margin;
+using detail::Random;
 using detail::win_value;
-
-// SplitMix64 (Steele, Lea, and Flood, 2014). The standard library's distributions differ between
-// implementations, so with them one seed would not give the same moves under GCC, Clang, and
-// Emscripten.
-class Random final {
- public:
-  explicit Random(std::uint64_t seed) noexcept : state_{seed} {}
-
-  [[nodiscard]] std::uint64_t next() noexcept {
-    state_ += 0x9e3779b97f4a7c15ULL;
-    std::uint64_t mixed = state_;
-    mixed = (mixed ^ (mixed >> 30U)) * 0xbf58476d1ce4e5b9ULL;
-    mixed = (mixed ^ (mixed >> 27U)) * 0x94d049bb133111ebULL;
-    return mixed ^ (mixed >> 31U);
-  }
-
-  // A uniform integer from 0 through bound - 1, for bound > 0, by Lemire's multiply-and-reject
-  // method ("Fast Random Integer Generation in an Interval", 2019).
-  [[nodiscard]] std::uint32_t below(std::uint32_t bound) noexcept {
-    std::uint64_t product = (next() >> 32U) * bound;
-    auto low = static_cast<std::uint32_t>(product);
-    if (low < bound) {
-      const std::uint32_t threshold = (0U - bound) % bound;
-      while (low < threshold) {
-        product = (next() >> 32U) * bound;
-        low = static_cast<std::uint32_t>(product);
-      }
-    }
-    return static_cast<std::uint32_t>(product >> 32U);
-  }
-
- private:
-  std::uint64_t state_;
-};
 
 // What a simulation found, for player one.
 struct Outcome {

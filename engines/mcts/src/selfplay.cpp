@@ -1,0 +1,971 @@
+#include "poe2/mcts/selfplay.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <mutex>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "poe2/mcts/net.hpp"
+#include "poe2/mcts/selfplay_build.hpp"
+#include "poe2/minimax/durable_file.hpp"
+#include "poe2/minimax/sha256.hpp"
+#include "poe2/symmetry.hpp"
+#include "search_internal.hpp"
+
+namespace poe2::mcts::selfplay {
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace labeling = minimax::labeling;
+using detail::Random;
+
+constexpr std::string_view kChunkType = "poe2-mcts-selfplay-chunk";
+constexpr std::string_view kCorpusType = "poe2-mcts-selfplay";
+constexpr std::string_view kFeaturesType = "poe2-mcts-features";
+constexpr std::string_view kIncompleteName = "INCOMPLETE";
+constexpr std::string_view kCompleteName = "COMPLETE";
+constexpr std::string_view kChunkFileName = "chunk.bin";
+constexpr std::string_view kRecordsFileName = "records.bin";
+constexpr std::string_view kFeaturesFileName = "features.bin";
+constexpr std::string_view kManifestFileName = "manifest.json";
+
+constexpr std::uint64_t kGameSalt = 0x2545f4914f6cdd1dULL;
+constexpr std::uint64_t kSplitSalt = 0x6a09e667f3bcc909ULL;
+// Of 100 buckets of the canonical key's hash, the first 10 are test and the next 10 validation.
+constexpr std::uint64_t kSplitBuckets = 100;
+constexpr std::uint64_t kTestBuckets = 10;
+constexpr std::uint64_t kValidationBuckets = 10;
+constexpr std::size_t kMaximumCorpusIdBytes = 128;
+constexpr std::uint8_t kWin = 2;
+constexpr std::uint8_t kDraw = 1;
+constexpr std::uint8_t kLoss = 0;
+
+[[nodiscard]] std::uint64_t mix(std::uint64_t value) noexcept { return Random{value}.next(); }
+
+[[nodiscard]] Player side_to_move_at(int ply) noexcept {
+  return ply % 2 == 0 ? Player::kOne : Player::kTwo;
+}
+
+[[nodiscard]] std::string decimal(double value) {
+  std::array<char, 64> buffer{};
+  const auto [end, error] = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+  if (error != std::errc{}) {
+    throw std::logic_error{"a setting could not be written"};
+  }
+  return {buffer.data(), end};
+}
+
+[[nodiscard]] std::string_view boolean(bool value) noexcept { return value ? "true" : "false"; }
+
+class ByteWriter final {
+ public:
+  explicit ByteWriter(std::size_t capacity) { bytes_.reserve(capacity); }
+
+  void u8(std::uint8_t value) { bytes_.push_back(value); }
+  void u16(std::uint16_t value) { little_endian(value, 2); }
+  void u32(std::uint32_t value) { little_endian(value, 4); }
+  void u64(std::uint64_t value) { little_endian(value, 8); }
+  void i16(std::int16_t value) { u16(static_cast<std::uint16_t>(value)); }
+  void i32(std::int32_t value) { u32(static_cast<std::uint32_t>(value)); }
+  void f64(double value) { u64(std::bit_cast<std::uint64_t>(value)); }
+
+  [[nodiscard]] std::vector<std::uint8_t> take() noexcept { return std::move(bytes_); }
+
+ private:
+  void little_endian(std::uint64_t value, int bytes) {
+    for (int index = 0; index < bytes; ++index) {
+      bytes_.push_back(static_cast<std::uint8_t>(value >> (8 * index)));
+    }
+  }
+
+  std::vector<std::uint8_t> bytes_;
+};
+
+class ByteReader final {
+ public:
+  explicit ByteReader(std::span<const std::uint8_t> bytes) noexcept : bytes_{bytes} {}
+
+  [[nodiscard]] std::uint8_t u8() { return static_cast<std::uint8_t>(little_endian(1)); }
+  [[nodiscard]] std::uint16_t u16() { return static_cast<std::uint16_t>(little_endian(2)); }
+  [[nodiscard]] std::uint32_t u32() { return static_cast<std::uint32_t>(little_endian(4)); }
+  [[nodiscard]] std::uint64_t u64() { return little_endian(8); }
+  [[nodiscard]] std::int16_t i16() { return static_cast<std::int16_t>(u16()); }
+  [[nodiscard]] std::int32_t i32() { return static_cast<std::int32_t>(u32()); }
+  [[nodiscard]] double f64() { return std::bit_cast<double>(u64()); }
+
+ private:
+  [[nodiscard]] std::uint64_t little_endian(int bytes) {
+    if (static_cast<std::size_t>(bytes) > bytes_.size() - offset_) {
+      throw std::runtime_error{"self-play record is truncated"};
+    }
+    std::uint64_t value = 0;
+    for (int index = 0; index < bytes; ++index) {
+      value |= std::uint64_t{bytes_[offset_ + static_cast<std::size_t>(index)]} << (8 * index);
+    }
+    offset_ += static_cast<std::size_t>(bytes);
+    return value;
+  }
+
+  std::span<const std::uint8_t> bytes_;
+  std::size_t offset_ = 0;
+};
+
+void write_game_record(ByteWriter& writer, const GameRecord& record) {
+  writer.u64(record.player_one);
+  writer.u64(record.player_two);
+  writer.u64(record.game);
+  writer.u8(record.ply);
+  writer.u8(record.move);
+  writer.u8(record.result);
+  writer.u8(0);
+  writer.i32(record.final_margin);
+  writer.f64(record.root_value);
+  for (const std::uint32_t visits : record.visits) {
+    writer.u32(visits);
+  }
+}
+
+[[nodiscard]] GameRecord read_game_record(ByteReader& reader) {
+  GameRecord record;
+  record.player_one = reader.u64();
+  record.player_two = reader.u64();
+  record.game = reader.u64();
+  record.ply = reader.u8();
+  record.move = reader.u8();
+  record.result = reader.u8();
+  if (reader.u8() != 0) {
+    throw std::runtime_error{"self-play game record has a nonzero reserved byte"};
+  }
+  record.final_margin = reader.i32();
+  record.root_value = reader.f64();
+  for (std::uint32_t& visits : record.visits) {
+    visits = reader.u32();
+  }
+  return record;
+}
+
+void write_position_record(ByteWriter& writer, const PositionRecord& record) {
+  writer.u64(record.player_one);
+  writer.u64(record.player_two);
+  writer.u32(record.count);
+  writer.u32(record.result_sum);
+  writer.i32(record.final_margin_sum);
+  writer.u8(record.ply);
+  writer.u8(static_cast<std::uint8_t>(record.split));
+  writer.u16(0);
+  writer.f64(record.root_value_sum);
+  for (const std::uint32_t visits : record.visits) {
+    writer.u32(visits);
+  }
+}
+
+[[nodiscard]] PositionRecord read_position_record(ByteReader& reader) {
+  PositionRecord record;
+  record.player_one = reader.u64();
+  record.player_two = reader.u64();
+  record.count = reader.u32();
+  record.result_sum = reader.u32();
+  record.final_margin_sum = reader.i32();
+  record.ply = reader.u8();
+  const std::uint8_t split = reader.u8();
+  if (split > static_cast<std::uint8_t>(Split::kTest) || reader.u16() != 0) {
+    throw std::runtime_error{"self-play position record is malformed"};
+  }
+  record.split = static_cast<Split>(split);
+  record.root_value_sum = reader.f64();
+  for (std::uint32_t& visits : record.visits) {
+    visits = reader.u32();
+  }
+  return record;
+}
+
+template <typename Record, std::size_t RecordBytes, typename Read>
+[[nodiscard]] std::vector<Record> parse_records(std::span<const std::uint8_t> bytes, Read read) {
+  if (bytes.size() % RecordBytes != 0) {
+    throw std::runtime_error{"self-play data is not a whole number of records"};
+  }
+  std::vector<Record> records;
+  records.reserve(bytes.size() / RecordBytes);
+  ByteReader reader{bytes};
+  for (std::size_t index = 0; index < bytes.size() / RecordBytes; ++index) {
+    records.push_back(read(reader));
+  }
+  return records;
+}
+
+[[nodiscard]] std::string read_file(const fs::path& path) {
+  std::ifstream input{path, std::ios::binary};
+  if (!input) {
+    throw std::runtime_error{"failed to read " + path.string()};
+  }
+  return {std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+}
+
+[[nodiscard]] std::span<const std::uint8_t> as_bytes(std::string_view text) noexcept {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+void write_file(const fs::path& path, std::span<const std::uint8_t> bytes) {
+  std::ofstream output{path, std::ios::binary | std::ios::trunc};
+  if (!output) {
+    throw std::runtime_error{"failed to open " + path.string()};
+  }
+  output.write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+  output.close();
+  if (!output) {
+    throw std::runtime_error{"failed to write " + path.string()};
+  }
+}
+
+// Writes a file under a temporary name and renames it once it is on disk.
+void write_durably(const fs::path& path, std::span<const std::uint8_t> bytes) {
+  const fs::path temporary = path.string() + ".tmp";
+  write_file(temporary, bytes);
+  minimax::sync_path(temporary);
+  fs::rename(temporary, path);
+}
+
+void reserve_directory(const fs::path& directory, std::string_view type) {
+  if (directory.empty()) {
+    throw std::invalid_argument{std::string{type} + " output directory must not be empty"};
+  }
+  if (directory.has_parent_path()) {
+    fs::create_directories(directory.parent_path());
+  }
+  std::error_code error;
+  if (!fs::create_directory(directory, error)) {
+    if (error) {
+      throw fs::filesystem_error{"failed to reserve " + std::string{type} + " output", directory,
+                                 error};
+    }
+    throw std::invalid_argument{std::string{type} +
+                                " output directory already exists: " + directory.string()};
+  }
+  const std::string marker = std::string{type} + "\n";
+  write_file(directory / kIncompleteName, as_bytes(marker));
+}
+
+void require_reserved(const fs::path& directory, std::string_view type,
+                      std::span<const std::string_view> files) {
+  bool clean =
+      fs::is_regular_file(directory / kIncompleteName) && !fs::exists(directory / kCompleteName);
+  for (const std::string_view file : files) {
+    clean = clean && !fs::exists(directory / file) &&
+            !fs::exists(directory / (std::string{file} + ".tmp"));
+  }
+  if (!clean) {
+    throw std::runtime_error{std::string{type} +
+                             " reservation is not empty and incomplete: " + directory.string()};
+  }
+}
+
+[[nodiscard]] std::string complete_marker(std::string_view type, std::string_view key,
+                                          const labeling::Sha256Digest& digest) {
+  return std::string{type} + "\n" + std::string{key} + "=" + labeling::sha256_text(digest) + "\n";
+}
+
+// Returns the data file of a COMPLETE artifact whose marker names its digest.
+[[nodiscard]] std::string read_completed(const fs::path& directory, std::string_view type,
+                                         std::string_view key, std::string_view file) {
+  const fs::path complete = directory / kCompleteName;
+  const fs::path path = directory / file;
+  if (!fs::is_directory(directory) || !fs::is_regular_file(complete) ||
+      fs::exists(directory / kIncompleteName) || !fs::is_regular_file(path)) {
+    throw std::runtime_error{std::string{type} +
+                             " is not a completed artifact: " + directory.string()};
+  }
+  std::string bytes = read_file(path);
+  if (read_file(complete) != complete_marker(type, key, labeling::sha256(bytes))) {
+    throw std::runtime_error{std::string{type} +
+                             " does not match its digest: " + directory.string()};
+  }
+  return bytes;
+}
+
+[[nodiscard]] std::string chunk_header(const SelfplayOptions& options, std::uint64_t game_begin,
+                                       std::uint64_t game_end, std::string_view git_commit,
+                                       bool git_dirty, std::size_t records) {
+  return std::string{kChunkType} + " " + std::to_string(kSchemaVersion) +
+         "\ngit_commit=" + std::string{git_commit} +
+         "\ngit_dirty=" + std::string{boolean(git_dirty)} +
+         "\ngame_begin=" + std::to_string(game_begin) + "\ngame_end=" + std::to_string(game_end) +
+         "\nrecords=" + std::to_string(records) + "\n" + settings_text(options) + "\n";
+}
+
+[[nodiscard]] std::string_view header_value(std::string_view header, std::string_view key) {
+  const std::string prefix = "\n" + std::string{key} + "=";
+  const std::size_t begin = header.find(prefix);
+  if (begin == std::string_view::npos) {
+    throw std::runtime_error{"self-play chunk header has no " + std::string{key}};
+  }
+  const std::size_t value = begin + prefix.size();
+  return header.substr(value, header.find('\n', value) - value);
+}
+
+[[nodiscard]] std::uint64_t header_number(std::string_view header, std::string_view key) {
+  const std::string_view text = header_value(header, key);
+  std::uint64_t value = 0;
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (error != std::errc{} || end != text.data() + text.size()) {
+    throw std::runtime_error{"self-play chunk header has a malformed " + std::string{key}};
+  }
+  return value;
+}
+
+// The position with these stones, played alternately in square order; the score depends only on
+// the stones.
+[[nodiscard]] Position position_of_stones(Bitboard player_one, Bitboard player_two) {
+  if (((player_one | player_two) & ~kBoardMask) != 0 || (player_one & player_two) != 0) {
+    throw std::invalid_argument{"a self-play position has invalid or overlapping stones"};
+  }
+  const int ply = std::popcount(player_one | player_two);
+  if (std::popcount(player_one) != (ply + 1) / 2 || std::popcount(player_two) != ply / 2) {
+    throw std::invalid_argument{"a self-play position's stones do not alternate"};
+  }
+  Position position;
+  Bitboard remaining_one = player_one;
+  Bitboard remaining_two = player_two;
+  for (int move_number = 0; move_number < ply; ++move_number) {
+    Bitboard& remaining = move_number % 2 == 0 ? remaining_one : remaining_two;
+    const int square = std::countr_zero(remaining);
+    remaining &= remaining - 1;
+    if (!position.play(square_from_index(square))) {
+      throw std::logic_error{"a validated self-play position has an illegal move"};
+    }
+  }
+  return position;
+}
+
+// One game's records must be the moves of one game from the empty board to the full one, each
+// with the visits of a search and the game's result for the side to move.
+void check_game(std::span<const GameRecord> records, std::uint64_t game) {
+  if (records.size() != static_cast<std::size_t>(kCellCount)) {
+    throw std::runtime_error{"self-play game " + std::to_string(game) + " is incomplete"};
+  }
+  Bitboard player_one = 0;
+  Bitboard player_two = 0;
+  const std::int32_t player_one_margin = records.front().final_margin;
+  for (std::size_t ply = 0; ply < records.size(); ++ply) {
+    const GameRecord& record = records[ply];
+    const bool first = ply % 2 == 0;
+    const std::int32_t expected_margin = first ? player_one_margin : -player_one_margin;
+    std::uint8_t expected_result = kDraw;
+    if (expected_margin != 0) {
+      expected_result = expected_margin > 0 ? kWin : kLoss;
+    }
+    const Bitboard move = Bitboard{1} << (record.move % kCellCount);
+    std::uint64_t total = 0;
+    for (const std::uint32_t visits : record.visits) {
+      total += visits;
+    }
+    if (record.game != game || record.ply != ply || record.player_one != player_one ||
+        record.player_two != player_two || record.move >= kCellCount ||
+        ((player_one | player_two) & move) != 0 || record.final_margin != expected_margin ||
+        record.result != expected_result || total == 0 ||
+        !(record.root_value >= 0.0 && record.root_value <= 1.0)) {
+      throw std::runtime_error{"self-play game " + std::to_string(game) +
+                               " is inconsistent at ply " + std::to_string(ply)};
+    }
+    (first ? player_one : player_two) |= move;
+  }
+  const Score margin = detail::final_margin(position_of_stones(player_one, player_two));
+  if (margin != player_one_margin) {
+    throw std::runtime_error{"self-play game " + std::to_string(game) +
+                             " records a result that its moves do not give"};
+  }
+}
+
+[[nodiscard]] std::vector<GameRecord> play_with(Search& search, const SelfplayOptions& options,
+                                                std::uint64_t game) {
+  Random random{mix(options.seed ^ mix(game ^ kGameSalt))};
+  const engine::EngineLimits limits{.nodes = options.simulations};
+  Position position;
+  std::vector<GameRecord> records;
+  records.reserve(kCellCount);
+  while (!position.is_full()) {
+    const SearchResult result = search.search(position, limits);
+    GameRecord record{
+        .player_one = position.board().bits(Player::kOne),
+        .player_two = position.board().bits(Player::kTwo),
+        .game = game,
+        .ply = static_cast<std::uint8_t>(position.ply()),
+    };
+    std::uint64_t total = 0;
+    double value_sum = 0.0;
+    for (const RootMove& root_move : result.root_moves) {
+      const auto square = static_cast<std::size_t>(square_index(root_move.move.square));
+      record.visits[square] = static_cast<std::uint32_t>(root_move.visits);
+      total += root_move.visits;
+      value_sum += static_cast<double>(root_move.visits) * root_move.win_rate;
+    }
+    if (total == 0 || !result.best_move.has_value()) {
+      throw std::runtime_error{"a self-play search visited no move; give it more simulations"};
+    }
+    int move = square_index(result.best_move->square);
+    if (std::cmp_less(position.ply(), options.temperature_plies)) {
+      std::uint32_t draw = Random{random.next()}.below(static_cast<std::uint32_t>(total));
+      for (int square = 0; square < kCellCount; ++square) {
+        const std::uint32_t visits = record.visits[static_cast<std::size_t>(square)];
+        if (draw < visits) {
+          move = square;
+          break;
+        }
+        draw -= visits;
+      }
+    }
+    record.move = static_cast<std::uint8_t>(move);
+    record.root_value = value_sum / static_cast<double>(total);
+    records.push_back(record);
+    if (!position.play(square_from_index(move))) {
+      throw std::logic_error{"a self-play search chose an illegal move"};
+    }
+  }
+
+  const Score margin = detail::final_margin(position);
+  for (GameRecord& record : records) {
+    const Score own = record.ply % 2 == 0 ? margin : -margin;
+    record.final_margin = own;
+    record.result = own > 0 ? kWin : (own == 0 ? kDraw : kLoss);
+  }
+  return records;
+}
+
+struct Copy {
+  PositionKey key;
+  std::uint64_t game = 0;
+  Symmetry transform = Symmetry::kIdentity;
+  const GameRecord* record = nullptr;
+};
+
+// By player one's stones, then player two's, which together determine the side to move.
+[[nodiscard]] bool key_less(const Copy& left, const Copy& right) noexcept {
+  if (left.key.low != right.key.low) {
+    return left.key.low < right.key.low;
+  }
+  const Bitboard left_two = position_key_bits(left.key, Player::kTwo);
+  const Bitboard right_two = position_key_bits(right.key, Player::kTwo);
+  if (left_two != right_two) {
+    return left_two < right_two;
+  }
+  return left.game < right.game;
+}
+
+[[nodiscard]] PositionRecord merge(std::span<const Copy> copies) {
+  const PositionKey key = copies.front().key;
+  PositionRecord position{
+      .player_one = position_key_bits(key, Player::kOne),
+      .player_two = position_key_bits(key, Player::kTwo),
+      .ply = copies.front().record->ply,
+  };
+  position.split = split_of(position.player_one, position.player_two);
+  std::uint64_t result_sum = 0;
+  std::int64_t margin_sum = 0;
+  std::array<std::uint64_t, kCellCount> visits{};
+  for (const Copy& copy : copies) {
+    const GameRecord& record = *copy.record;
+    result_sum += record.result;
+    margin_sum += record.final_margin;
+    position.root_value_sum += record.root_value;
+    for (int square = 0; square < kCellCount; ++square) {
+      const int turned = square_index(transform_square(copy.transform, square_from_index(square)));
+      visits[static_cast<std::size_t>(turned)] += record.visits[static_cast<std::size_t>(square)];
+    }
+  }
+  constexpr std::uint64_t kMaximum = std::numeric_limits<std::uint32_t>::max();
+  if (copies.size() > kMaximum || result_sum > kMaximum ||
+      margin_sum > std::numeric_limits<std::int32_t>::max() ||
+      margin_sum < std::numeric_limits<std::int32_t>::min() ||
+      std::ranges::any_of(visits, [](std::uint64_t value) { return value > kMaximum; })) {
+    throw std::runtime_error{"a position's sums do not fit its record; use fewer games"};
+  }
+  position.count = static_cast<std::uint32_t>(copies.size());
+  position.result_sum = static_cast<std::uint32_t>(result_sum);
+  position.final_margin_sum = static_cast<std::int32_t>(margin_sum);
+  for (std::size_t square = 0; square < visits.size(); ++square) {
+    position.visits[square] = static_cast<std::uint32_t>(visits[square]);
+  }
+  return position;
+}
+
+struct SplitCounts {
+  std::uint64_t train = 0;
+  std::uint64_t validation = 0;
+  std::uint64_t test = 0;
+};
+
+template <typename Records, typename PositionOf>
+[[nodiscard]] SplitCounts count_splits(const Records& records, PositionOf position_of_record) {
+  SplitCounts counts;
+  for (const auto& record : records) {
+    switch (position_of_record(record).split) {
+      case Split::kTrain:
+        ++counts.train;
+        break;
+      case Split::kValidation:
+        ++counts.validation;
+        break;
+      case Split::kTest:
+        ++counts.test;
+        break;
+    }
+  }
+  return counts;
+}
+
+[[nodiscard]] std::string splits_json(const SplitCounts& counts) {
+  return "{\"train\": " + std::to_string(counts.train) +
+         ", \"validation\": " + std::to_string(counts.validation) +
+         ", \"test\": " + std::to_string(counts.test) + "}";
+}
+
+[[nodiscard]] std::string build_json(std::string_view git_commit, bool git_dirty) {
+  return "{\"git_commit\": \"" + std::string{git_commit} +
+         "\", \"git_dirty\": " + std::string{boolean(git_dirty)} + "}";
+}
+
+// The settings as a JSON object of strings, in the order settings_text writes them.
+[[nodiscard]] std::string settings_json(std::string_view settings) {
+  std::string json = "{";
+  std::size_t begin = 0;
+  while (begin < settings.size()) {
+    const std::size_t end = settings.find('\n', begin);
+    const std::string_view line = settings.substr(begin, end - begin);
+    const std::size_t separator = line.find('=');
+    if (json.size() > 1) {
+      json += ", ";
+    }
+    json += "\"" + std::string{line.substr(0, separator)} + "\": \"" +
+            std::string{line.substr(separator + 1)} + "\"";
+    begin = end + 1;
+  }
+  return json + "}";
+}
+
+[[nodiscard]] std::string manifest_string(std::string_view manifest, std::string_view key) {
+  const std::string prefix = "\"" + std::string{key} + "\": \"";
+  const std::size_t begin = manifest.find(prefix);
+  if (begin == std::string_view::npos) {
+    throw std::runtime_error{"self-play manifest has no " + std::string{key}};
+  }
+  const std::size_t value = begin + prefix.size();
+  return std::string{manifest.substr(value, manifest.find('"', value) - value)};
+}
+
+}  // namespace
+
+std::string_view split_name(Split split) noexcept {
+  switch (split) {
+    case Split::kTrain:
+      return "train";
+    case Split::kValidation:
+      return "validation";
+    case Split::kTest:
+      return "test";
+  }
+  return "train";
+}
+
+void validate(const SelfplayOptions& options) {
+  const std::string_view id = options.corpus_id;
+  if (id.empty() || id.size() > kMaximumCorpusIdBytes ||
+      !std::ranges::all_of(id, [](char character) {
+        return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+               (character >= '0' && character <= '9') || character == '-' || character == '_' ||
+               character == '.';
+      })) {
+    throw std::invalid_argument{"a corpus ID is 1 to 128 letters, digits, '-', '_', or '.'"};
+  }
+  if (options.games == 0) {
+    throw std::invalid_argument{"a self-play corpus needs at least one game"};
+  }
+  if (options.simulations == 0 || options.simulations > std::numeric_limits<std::uint32_t>::max()) {
+    throw std::invalid_argument{"self-play simulations must be 1 to 4294967295"};
+  }
+  if (std::cmp_greater(options.temperature_plies, kCellCount)) {
+    throw std::invalid_argument{"temperature plies must be 0 to 49"};
+  }
+  if (options.workers == 0) {
+    throw std::invalid_argument{"self-play needs at least one worker"};
+  }
+}
+
+std::string settings_text(const SelfplayOptions& options) {
+  const SearchOptions& search = options.search;
+  std::string text = "corpus_id=" + options.corpus_id + "\nseed=" + std::to_string(options.seed) +
+                     "\ngames=" + std::to_string(options.games) +
+                     "\nsimulations=" + std::to_string(options.simulations) +
+                     "\ntemperature_plies=" + std::to_string(options.temperature_plies) +
+                     "\nselection=" + std::string{selection_name(search.selection)} +
+                     "\nobjective=" + std::string{objective_name(search.objective)} +
+                     "\nvalue=" + std::string{value_name(search.value)} + "\n";
+  if (search.selection == Selection::kPuct) {
+    text += "mcts_net=" +
+            (search.mcts_net != nullptr ? std::string{search.mcts_net->sha256()} : "none") +
+            "\npuct=" + decimal(search.puct) +
+            "\nfirst_play_reduction=" + decimal(search.first_play_reduction) + "\n";
+  } else {
+    if (search.value == Value::kNet) {
+      const std::shared_ptr<const minimax::Net> net =
+          search.net != nullptr ? search.net : minimax::default_net();
+      text += "value_net=" + std::string{net->sha256()} + "\n";
+    }
+    text += "exploration=" + decimal(search.exploration) +
+            "\nsearch_seed=" + std::to_string(search.seed) + "\n";
+  }
+  return text + "tree_bytes=" + std::to_string(search.tree_bytes) + "\n";
+}
+
+std::vector<GameRecord> play_game(const SelfplayOptions& options, std::uint64_t game) {
+  validate(options);
+  Search search{options.search};
+  return play_with(search, options, game);
+}
+
+Chunk play_chunk(const SelfplayOptions& options, std::uint64_t game_begin, std::uint64_t game_end,
+                 const Progress& progress) {
+  validate(options);
+  if (game_begin >= game_end || game_end > options.games) {
+    throw std::invalid_argument{"a chunk's games must be a nonempty range of the corpus's games"};
+  }
+  const std::uint64_t count = game_end - game_begin;
+  std::vector<std::vector<GameRecord>> games(static_cast<std::size_t>(count));
+  std::atomic<std::uint64_t> next{0};
+  std::mutex mutex;
+  std::uint64_t finished = 0;
+  std::exception_ptr failure;
+  const auto work = [&] {
+    try {
+      Search search{options.search};
+      for (std::uint64_t index = next++; index < count; index = next++) {
+        games[static_cast<std::size_t>(index)] = play_with(search, options, game_begin + index);
+        const std::scoped_lock lock{mutex};
+        ++finished;
+        if (progress) {
+          progress(finished);
+        }
+      }
+    } catch (...) {
+      const std::scoped_lock lock{mutex};
+      if (!failure) {
+        failure = std::current_exception();
+      }
+      next = count;
+    }
+  };
+  {
+    std::vector<std::jthread> threads;
+    const auto workers = static_cast<std::size_t>(std::min<std::uint64_t>(options.workers, count));
+    threads.reserve(workers);
+    for (std::size_t worker = 0; worker < workers; ++worker) {
+      threads.emplace_back(work);
+    }
+  }
+  if (failure) {
+    std::rethrow_exception(failure);
+  }
+
+  Chunk chunk{
+      .game_begin = game_begin,
+      .game_end = game_end,
+      .git_commit = std::string{build::kGitCommit},
+      .git_dirty = build::kGitDirty,
+  };
+  chunk.records.reserve(static_cast<std::size_t>(count) * kCellCount);
+  for (const std::vector<GameRecord>& game : games) {
+    chunk.records.insert(chunk.records.end(), game.begin(), game.end());
+  }
+  return chunk;
+}
+
+Corpus assemble(const SelfplayOptions& options, std::span<const Chunk> chunks) {
+  validate(options);
+  std::vector<const Chunk*> ordered;
+  ordered.reserve(chunks.size());
+  for (const Chunk& chunk : chunks) {
+    ordered.push_back(&chunk);
+  }
+  std::ranges::sort(ordered, {}, &Chunk::game_begin);
+  std::uint64_t next_game = 0;
+  std::size_t record_count = 0;
+  for (const Chunk* chunk : ordered) {
+    if (chunk->game_begin != next_game || chunk->game_end <= chunk->game_begin) {
+      throw std::runtime_error{"self-play chunks do not cover each game once"};
+    }
+    if (chunk->git_commit != ordered.front()->git_commit ||
+        chunk->git_dirty != ordered.front()->git_dirty) {
+      throw std::runtime_error{"self-play chunks come from more than one build"};
+    }
+    const std::span<const GameRecord> records{chunk->records};
+    if (records.size() != (chunk->game_end - chunk->game_begin) * kCellCount) {
+      throw std::runtime_error{"a self-play chunk does not hold its games"};
+    }
+    for (std::uint64_t game = chunk->game_begin; game < chunk->game_end; ++game) {
+      check_game(records.subspan((game - chunk->game_begin) * kCellCount, kCellCount), game);
+    }
+    next_game = chunk->game_end;
+    record_count += records.size();
+  }
+  if (next_game != options.games || ordered.empty()) {
+    throw std::runtime_error{"self-play chunks do not cover each game once"};
+  }
+
+  std::vector<Copy> copies;
+  copies.reserve(record_count);
+  for (const Chunk* chunk : ordered) {
+    for (const GameRecord& record : chunk->records) {
+      const CanonicalPositionKey canonical = canonicalize_position_key(
+          make_position_key(record.player_one, record.player_two, side_to_move_at(record.ply)));
+      copies.push_back(Copy{.key = canonical.key,
+                            .game = record.game,
+                            .transform = canonical.transform,
+                            .record = &record});
+    }
+  }
+  std::ranges::sort(copies, key_less);
+
+  Corpus corpus{
+      .git_commit = ordered.front()->git_commit,
+      .git_dirty = ordered.front()->git_dirty,
+      .game_records = record_count,
+  };
+  const std::span<const Copy> all{copies};
+  for (std::size_t begin = 0; begin < all.size();) {
+    std::size_t end = begin + 1;
+    while (end < all.size() && all[end].key == all[begin].key) {
+      ++end;
+    }
+    corpus.positions.push_back(merge(all.subspan(begin, end - begin)));
+    begin = end;
+  }
+  return corpus;
+}
+
+Split split_of(Bitboard player_one, Bitboard player_two) noexcept {
+  const std::uint64_t bucket = mix(player_one ^ mix(player_two ^ kSplitSalt)) % kSplitBuckets;
+  if (bucket < kTestBuckets) {
+    return Split::kTest;
+  }
+  return bucket < kTestBuckets + kValidationBuckets ? Split::kValidation : Split::kTrain;
+}
+
+Position position_of(Bitboard player_one, Bitboard player_two) {
+  const int ply = std::popcount(player_one | player_two);
+  if (ply == kCellCount) {
+    throw std::invalid_argument{"a self-play position has no move to make"};
+  }
+  return position_of_stones(player_one, player_two);
+}
+
+FeatureRecord features_of(const PositionRecord& position_record) {
+  const Position position = position_of(position_record.player_one, position_record.player_two);
+  if (position.ply() != position_record.ply) {
+    throw std::runtime_error{"a self-play position record has the wrong ply"};
+  }
+  const bool player_one = position.side_to_move() == Player::kOne;
+  FeatureRecord features{.position = position_record};
+  features.own_gains.fill(kOccupiedGain);
+  features.opponent_gains.fill(kOccupiedGain);
+  for (Bitboard empty = position.legal_moves(); empty != 0; empty &= empty - 1) {
+    const int square = std::countr_zero(empty);
+    const ScoreByPlayer gains = position.score_gains_unchecked(square);
+    const Score own = player_one ? gains.player_one : gains.player_two;
+    const Score opponent = player_one ? gains.player_two : gains.player_one;
+    if (own < 0 || own > std::numeric_limits<std::int16_t>::max() || opponent < 0 ||
+        opponent > std::numeric_limits<std::int16_t>::max()) {
+      throw std::logic_error{"a gain does not fit a feature record"};
+    }
+    features.own_gains[static_cast<std::size_t>(square)] = static_cast<std::int16_t>(own);
+    features.opponent_gains[static_cast<std::size_t>(square)] = static_cast<std::int16_t>(opponent);
+  }
+  features.margin = side_to_move_margin(position);
+  return features;
+}
+
+std::vector<std::uint8_t> serialize_game_records(std::span<const GameRecord> records) {
+  ByteWriter writer{records.size() * kGameRecordBytes};
+  for (const GameRecord& record : records) {
+    write_game_record(writer, record);
+  }
+  return writer.take();
+}
+
+std::vector<GameRecord> parse_game_records(std::span<const std::uint8_t> bytes) {
+  return parse_records<GameRecord, kGameRecordBytes>(bytes, read_game_record);
+}
+
+std::vector<std::uint8_t> serialize_positions(std::span<const PositionRecord> records) {
+  ByteWriter writer{records.size() * kPositionRecordBytes};
+  for (const PositionRecord& record : records) {
+    write_position_record(writer, record);
+  }
+  return writer.take();
+}
+
+std::vector<PositionRecord> parse_positions(std::span<const std::uint8_t> bytes) {
+  return parse_records<PositionRecord, kPositionRecordBytes>(bytes, read_position_record);
+}
+
+std::vector<std::uint8_t> serialize_features(std::span<const FeatureRecord> records) {
+  ByteWriter writer{records.size() * kFeatureRecordBytes};
+  for (const FeatureRecord& record : records) {
+    write_position_record(writer, record.position);
+    for (const std::int16_t gain : record.own_gains) {
+      writer.i16(gain);
+    }
+    for (const std::int16_t gain : record.opponent_gains) {
+      writer.i16(gain);
+    }
+    writer.i32(record.margin);
+  }
+  return writer.take();
+}
+
+std::vector<FeatureRecord> parse_features(std::span<const std::uint8_t> bytes) {
+  return parse_records<FeatureRecord, kFeatureRecordBytes>(bytes, [](ByteReader& reader) {
+    FeatureRecord record{.position = read_position_record(reader)};
+    for (std::int16_t& gain : record.own_gains) {
+      gain = reader.i16();
+    }
+    for (std::int16_t& gain : record.opponent_gains) {
+      gain = reader.i16();
+    }
+    record.margin = reader.i32();
+    return record;
+  });
+}
+
+void reserve_chunk(const fs::path& directory) { reserve_directory(directory, kChunkType); }
+
+void write_chunk(const fs::path& directory, const SelfplayOptions& options, const Chunk& chunk) {
+  constexpr std::array<std::string_view, 1> kFiles{kChunkFileName};
+  require_reserved(directory, kChunkType, kFiles);
+  std::string bytes = chunk_header(options, chunk.game_begin, chunk.game_end, chunk.git_commit,
+                                   chunk.git_dirty, chunk.records.size());
+  const std::vector<std::uint8_t> records = serialize_game_records(chunk.records);
+  bytes.append(reinterpret_cast<const char*>(records.data()), records.size());
+  write_durably(directory / kChunkFileName, as_bytes(bytes));
+  minimax::commit_marker(directory / kIncompleteName, directory / kCompleteName,
+                         complete_marker(kChunkType, "sha256", labeling::sha256(bytes)));
+}
+
+Chunk read_chunk(const fs::path& directory, const SelfplayOptions& options) {
+  const std::string bytes = read_completed(directory, kChunkType, "sha256", kChunkFileName);
+  const std::size_t header_end = bytes.find("\n\n");
+  if (header_end == std::string::npos) {
+    throw std::runtime_error{"self-play chunk has no header: " + directory.string()};
+  }
+  const std::string_view header = std::string_view{bytes}.substr(0, header_end + 2);
+  const std::string_view dirty = header_value(header, "git_dirty");
+  Chunk chunk{
+      .game_begin = header_number(header, "game_begin"),
+      .game_end = header_number(header, "game_end"),
+      .git_commit = std::string{header_value(header, "git_commit")},
+      .git_dirty = dirty == "true",
+  };
+  const std::uint64_t records = header_number(header, "records");
+  if (header != chunk_header(options, chunk.game_begin, chunk.game_end, chunk.git_commit,
+                             chunk.git_dirty, records) ||
+      (dirty != "true" && dirty != "false")) {
+    throw std::runtime_error{"self-play chunk was played with other settings: " +
+                             directory.string()};
+  }
+  chunk.records = parse_game_records(as_bytes(std::string_view{bytes}.substr(header.size())));
+  if (chunk.records.size() != records) {
+    throw std::runtime_error{"self-play chunk does not hold the records it names: " +
+                             directory.string()};
+  }
+  return chunk;
+}
+
+void write_corpus(const fs::path& directory, const SelfplayOptions& options, const Corpus& corpus) {
+  reserve_directory(directory, kCorpusType);
+  const std::vector<std::uint8_t> records = serialize_positions(corpus.positions);
+  const std::string settings = settings_text(options);
+  const std::string manifest =
+      "{\n  \"schema\": \"" + std::string{kCorpusType} +
+      "\",\n  \"schema_version\": " + std::to_string(kSchemaVersion) + ",\n  \"corpus_id\": \"" +
+      options.corpus_id +
+      "\",\n  \"games_build\": " + build_json(corpus.git_commit, corpus.git_dirty) +
+      ",\n  \"assembly_build\": " + build_json(build::kGitCommit, build::kGitDirty) +
+      ",\n  \"settings\": " + settings_json(settings) + ",\n  \"settings_sha256\": \"" +
+      labeling::sha256_text(labeling::sha256(settings)) +
+      "\",\n  \"games\": " + std::to_string(options.games) +
+      ",\n  \"game_records\": " + std::to_string(corpus.game_records) +
+      ",\n  \"positions\": " + std::to_string(corpus.positions.size()) + ",\n  \"splits\": " +
+      splits_json(
+          count_splits(corpus.positions, [](const PositionRecord& record) { return record; })) +
+      ",\n  \"records\": {\"file\": \"" + std::string{kRecordsFileName} +
+      "\", \"record_bytes\": " + std::to_string(kPositionRecordBytes) + ", \"sha256\": \"" +
+      labeling::sha256_text(labeling::sha256(records)) + "\"}\n}\n";
+  write_durably(directory / kRecordsFileName, records);
+  write_durably(directory / kManifestFileName, as_bytes(manifest));
+  minimax::commit_marker(
+      directory / kIncompleteName, directory / kCompleteName,
+      complete_marker(kCorpusType, "manifest_sha256", labeling::sha256(manifest)));
+}
+
+std::vector<PositionRecord> read_corpus(const fs::path& directory) {
+  const std::string manifest =
+      read_completed(directory, kCorpusType, "manifest_sha256", kManifestFileName);
+  const std::string records = read_file(directory / kRecordsFileName);
+  if (manifest_string(manifest, "schema") != kCorpusType ||
+      manifest.find("\"schema_version\": " + std::to_string(kSchemaVersion) + ",") ==
+          std::string::npos ||
+      manifest.find("\"sha256\": \"" + labeling::sha256_text(labeling::sha256(records)) + "\"") ==
+          std::string::npos) {
+    throw std::runtime_error{"self-play corpus records do not match its manifest: " +
+                             directory.string()};
+  }
+  return parse_positions(as_bytes(records));
+}
+
+std::size_t write_features(const fs::path& directory, const fs::path& corpus_directory) {
+  const std::vector<PositionRecord> positions = read_corpus(corpus_directory);
+  const std::string corpus_manifest = read_file(corpus_directory / kManifestFileName);
+  reserve_directory(directory, kFeaturesType);
+  std::vector<FeatureRecord> features;
+  features.reserve(positions.size());
+  for (const PositionRecord& position : positions) {
+    features.push_back(features_of(position));
+  }
+  const std::vector<std::uint8_t> bytes = serialize_features(features);
+  const std::string manifest =
+      "{\n  \"schema\": \"" + std::string{kFeaturesType} +
+      "\",\n  \"schema_version\": " + std::to_string(kSchemaVersion) +
+      ",\n  \"build\": " + build_json(build::kGitCommit, build::kGitDirty) +
+      ",\n  \"corpus\": {\"corpus_id\": \"" + manifest_string(corpus_manifest, "corpus_id") +
+      "\", \"manifest_sha256\": \"" + labeling::sha256_text(labeling::sha256(corpus_manifest)) +
+      "\"},\n  \"records\": " + std::to_string(features.size()) + ",\n  \"splits\": " +
+      splits_json(
+          count_splits(features, [](const FeatureRecord& record) { return record.position; })) +
+      ",\n  \"occupied_gain\": " + std::to_string(kOccupiedGain) +
+      ",\n  \"features\": {\"file\": \"" + std::string{kFeaturesFileName} +
+      "\", \"record_bytes\": " + std::to_string(kFeatureRecordBytes) + ", \"sha256\": \"" +
+      labeling::sha256_text(labeling::sha256(bytes)) + "\"}\n}\n";
+  write_durably(directory / kFeaturesFileName, bytes);
+  write_durably(directory / kManifestFileName, as_bytes(manifest));
+  minimax::commit_marker(
+      directory / kIncompleteName, directory / kCompleteName,
+      complete_marker(kFeaturesType, "manifest_sha256", labeling::sha256(manifest)));
+  return features.size();
+}
+
+}  // namespace poe2::mcts::selfplay

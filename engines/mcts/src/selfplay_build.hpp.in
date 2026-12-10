@@ -1,0 +1,13 @@
+#ifndef POE2_MCTS_SELFPLAY_BUILD_HPP
+#define POE2_MCTS_SELFPLAY_BUILD_HPP
+
+#include <string_view>
+
+namespace poe2::mcts::selfplay::build {
+
+inline constexpr std::string_view kGitCommit = "@POE2_MCTS_GIT_COMMIT@";
+inline constexpr bool kGitDirty = @POE2_MCTS_GIT_DIRTY@;
+
+}  // namespace poe2::mcts::selfplay::build
+
+#endif  // POE2_MCTS_SELFPLAY_BUILD_HPP

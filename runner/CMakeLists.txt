@@ -52,6 +52,17 @@ target_link_libraries(poe2_minimax_data
 
 target_compile_features(poe2_minimax_data PRIVATE cxx_std_23)
 
+add_executable(poe2_mcts_data
+  src/mcts_data_main.cpp
+)
+
+target_link_libraries(poe2_mcts_data
+  PRIVATE
+    poe2::mcts_selfplay
+)
+
+target_compile_features(poe2_mcts_data PRIVATE cxx_std_23)
+
 add_test(
   NAME runner_first_legal_match
   COMMAND poe2_runner match

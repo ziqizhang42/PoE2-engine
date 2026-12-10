@@ -1,0 +1,163 @@
+#ifndef POE2_MCTS_SELFPLAY_HPP
+#define POE2_MCTS_SELFPLAY_HPP
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "poe2/board.hpp"
+#include "poe2/mcts/search.hpp"
+
+// Self-play data for MCTS's nets (docs/mcts-data.md): games of the engine against itself, the
+// search's visits at every move, and the result.
+namespace poe2::mcts::selfplay {
+
+inline constexpr std::uint32_t kSchemaVersion = 1;
+inline constexpr std::size_t kGameRecordBytes = 236;
+inline constexpr std::size_t kPositionRecordBytes = 236;
+inline constexpr std::size_t kFeatureRecordBytes = 436;
+// A square that is not empty has this gain in a feature record.
+inline constexpr std::int16_t kOccupiedGain = -32768;
+
+enum class Split : std::uint8_t {
+  kTrain = 0,
+  kValidation = 1,
+  kTest = 2,
+};
+
+[[nodiscard]] std::string_view split_name(Split split) noexcept;
+
+struct SelfplayOptions {
+  std::string corpus_id;
+  std::uint64_t seed = 0;
+  std::uint64_t games = 0;
+  std::uint64_t simulations = 0;
+  // Moves before this ply are drawn in proportion to the root's visits; later ones are the most
+  // visited.
+  std::uint32_t temperature_plies = 0;
+  std::size_t workers = 1;
+  // The search that plays both sides, without a time limit. A search's result depends only on the
+  // position and these options, so a position is searched alike in every game.
+  SearchOptions search;
+};
+
+// Called with the number of games finished so far.
+using Progress = std::function<void(std::uint64_t)>;
+
+// One move of one game, from the point of view of the side to move.
+struct GameRecord {
+  Bitboard player_one = 0;
+  Bitboard player_two = 0;
+  std::uint64_t game = 0;
+  std::uint8_t ply = 0;
+  std::uint8_t move = 0;
+  // Half-points: 2 for a win, 1 for a draw, 0 for a loss.
+  std::uint8_t result = 0;
+  // The final margin in half-points after the handicap.
+  std::int32_t final_margin = 0;
+  // The root's mean chance of a win over its children's visits.
+  double root_value = 0.0;
+  std::array<std::uint32_t, kCellCount> visits{};
+
+  friend bool operator==(const GameRecord&, const GameRecord&) = default;
+};
+
+// Every copy of one position, turned and mirrored ones included, merged in the orientation of its
+// canonical key.
+struct PositionRecord {
+  Bitboard player_one = 0;
+  Bitboard player_two = 0;
+  std::uint32_t count = 0;
+  std::uint32_t result_sum = 0;
+  std::int32_t final_margin_sum = 0;
+  std::uint8_t ply = 0;
+  Split split = Split::kTrain;
+  double root_value_sum = 0.0;
+  std::array<std::uint32_t, kCellCount> visits{};
+
+  friend bool operator==(const PositionRecord&, const PositionRecord&) = default;
+};
+
+struct FeatureRecord {
+  PositionRecord position;
+  // The points the side to move, or the opponent, would gain on each square.
+  std::array<std::int16_t, kCellCount> own_gains{};
+  std::array<std::int16_t, kCellCount> opponent_gains{};
+  // The side to move's margin in half-points after the handicap, the value's input.
+  std::int32_t margin = 0;
+
+  friend bool operator==(const FeatureRecord&, const FeatureRecord&) = default;
+};
+
+struct Chunk {
+  std::uint64_t game_begin = 0;
+  std::uint64_t game_end = 0;
+  std::string git_commit;
+  bool git_dirty = false;
+  std::vector<GameRecord> records;
+};
+
+struct Corpus {
+  std::string git_commit;
+  bool git_dirty = false;
+  std::uint64_t game_records = 0;
+  std::vector<PositionRecord> positions;
+};
+
+// The settings that decide the games, as recorded in every chunk and the manifest.
+[[nodiscard]] std::string settings_text(const SelfplayOptions& options);
+
+// Throws std::invalid_argument for options that cannot make a corpus.
+void validate(const SelfplayOptions& options);
+
+// Plays games [game_begin, game_end) on options.workers threads; the records are the same for any
+// number of workers.
+[[nodiscard]] Chunk play_chunk(const SelfplayOptions& options, std::uint64_t game_begin,
+                               std::uint64_t game_end, const Progress& progress = {});
+// Plays one game.
+[[nodiscard]] std::vector<GameRecord> play_game(const SelfplayOptions& options, std::uint64_t game);
+
+// Merges the copies of each position and assigns its split. The chunks must cover every game
+// once and come from one build; the result does not depend on how the games were chunked.
+[[nodiscard]] Corpus assemble(const SelfplayOptions& options, std::span<const Chunk> chunks);
+[[nodiscard]] FeatureRecord features_of(const PositionRecord& position);
+// The position with these stones, which must be a position of the game with a move left; throws
+// std::invalid_argument otherwise.
+[[nodiscard]] Position position_of(Bitboard player_one, Bitboard player_two);
+// The split of a canonical position, the same in every corpus.
+[[nodiscard]] Split split_of(Bitboard player_one, Bitboard player_two) noexcept;
+
+[[nodiscard]] std::vector<std::uint8_t> serialize_game_records(std::span<const GameRecord> records);
+[[nodiscard]] std::vector<GameRecord> parse_game_records(std::span<const std::uint8_t> bytes);
+[[nodiscard]] std::vector<std::uint8_t> serialize_positions(
+    std::span<const PositionRecord> records);
+[[nodiscard]] std::vector<PositionRecord> parse_positions(std::span<const std::uint8_t> bytes);
+[[nodiscard]] std::vector<std::uint8_t> serialize_features(std::span<const FeatureRecord> records);
+[[nodiscard]] std::vector<FeatureRecord> parse_features(std::span<const std::uint8_t> bytes);
+
+// Create-only artifacts: a directory is reserved with an INCOMPLETE marker and committed with a
+// COMPLETE marker that names the SHA-256 of its data file.
+// Reserves a chunk's directory before its games are played, so that two runs cannot write it.
+void reserve_chunk(const std::filesystem::path& directory);
+void write_chunk(const std::filesystem::path& directory, const SelfplayOptions& options,
+                 const Chunk& chunk);
+// Reads a COMPLETE chunk whose settings are `options`'s, verifying its digest.
+[[nodiscard]] Chunk read_chunk(const std::filesystem::path& directory,
+                               const SelfplayOptions& options);
+void write_corpus(const std::filesystem::path& directory, const SelfplayOptions& options,
+                  const Corpus& corpus);
+// Reads a COMPLETE corpus, verifying its digest; returns its positions.
+[[nodiscard]] std::vector<PositionRecord> read_corpus(const std::filesystem::path& directory);
+// Writes the features of a COMPLETE corpus; returns how many records it wrote.
+std::size_t write_features(const std::filesystem::path& directory,
+                           const std::filesystem::path& corpus_directory);
+
+}  // namespace poe2::mcts::selfplay
+
+#endif  // POE2_MCTS_SELFPLAY_HPP

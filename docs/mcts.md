@@ -211,6 +211,11 @@ weights (7 × i16), opponent-gain weights (7 × i16), value intercepts (49 × i3
 value slopes (49 × i16, by ply). Intercepts must lie within ±2^24, which keeps every logit inside
 32 bits.
 
+### Self-play data
+
+`poe2_mcts_data` plays the games MCTS's nets learn from and turns them into training records:
+[mcts-data.md](mcts-data.md).
+
 ## Speed
 
 On the development machine the release build runs 0.61 to 0.83 million simulations a second on

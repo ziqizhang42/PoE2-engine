@@ -68,12 +68,14 @@ add_executable(poe2_mcts_tests
   mcts_net_test.cpp
   mcts_options_test.cpp
   mcts_search_test.cpp
+  mcts_selfplay_test.cpp
 )
 
 target_link_libraries(poe2_mcts_tests
   PRIVATE
     poe2::engine_stdio
     poe2::mcts_engine
+    poe2::mcts_selfplay
     Catch2::Catch2WithMain
 )
 

@@ -61,28 +61,8 @@ endif()
 target_compile_features(poe2_minimax_engine PUBLIC cxx_std_23)
 
 if(POE2_BUILD_NATIVE_APPS)
-  set(POE2_LABEL_GIT_COMMIT "unknown")
-  set(POE2_LABEL_GIT_DIRTY false)
-  find_package(Git QUIET)
-  if(Git_FOUND)
-    execute_process(
-      COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
-      WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-      OUTPUT_VARIABLE POE2_LABEL_GIT_COMMIT
-      OUTPUT_STRIP_TRAILING_WHITESPACE
-      ERROR_QUIET
-    )
-    execute_process(
-      COMMAND ${GIT_EXECUTABLE} status --porcelain --untracked-files=normal
-      WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-      OUTPUT_VARIABLE POE2_LABEL_GIT_STATUS
-      OUTPUT_STRIP_TRAILING_WHITESPACE
-      ERROR_QUIET
-    )
-    if(POE2_LABEL_GIT_STATUS)
-      set(POE2_LABEL_GIT_DIRTY true)
-    endif()
-  endif()
+  include(${PROJECT_SOURCE_DIR}/cmake/GitState.cmake)
+  poe2_git_state(POE2_LABEL_GIT_COMMIT POE2_LABEL_GIT_DIRTY)
   if(POE2_ENABLE_NATIVE_ARCH)
     set(POE2_LABEL_NATIVE_ARCH true)
   else()

@@ -58,3 +58,39 @@ target_link_libraries(poe2_mcts_infer
 )
 
 target_compile_features(poe2_mcts_infer PRIVATE cxx_std_23)
+
+find_package(Threads REQUIRED)
+include(${PROJECT_SOURCE_DIR}/cmake/GitState.cmake)
+poe2_git_state(POE2_MCTS_GIT_COMMIT POE2_MCTS_GIT_DIRTY)
+
+configure_file(
+  src/selfplay_build.hpp.in
+  ${CMAKE_CURRENT_BINARY_DIR}/generated/poe2/mcts/selfplay_build.hpp
+  @ONLY
+)
+
+add_library(poe2_mcts_selfplay STATIC
+  src/selfplay.cpp
+)
+
+add_library(poe2::mcts_selfplay ALIAS poe2_mcts_selfplay)
+
+target_include_directories(poe2_mcts_selfplay
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}/generated
+)
+
+target_link_libraries(poe2_mcts_selfplay
+  PUBLIC
+    poe2::mcts_engine
+  PRIVATE
+    poe2::minimax_labeling
+    Threads::Threads
+)
+
+target_compile_features(poe2_mcts_selfplay PUBLIC cxx_std_23)
+
+# Self-play steers its moves by the search's floating-point results, as the search does.
+target_compile_options(poe2_mcts_selfplay PRIVATE -ffp-contract=off)
