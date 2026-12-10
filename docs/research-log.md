@@ -4,6 +4,59 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-10: what should MCTS's value read, and learn from?
+
+Line patterns, and the game's result. On `mcts1/g000`'s own games, a value that also reads the
+lines on the board predicts the result far better early in the game than `mcts-v0`'s margin, and
+minimax's `pattern-gain` evaluation as a single input does as well as a convolutional net trained
+on the whole board. Training on the search's root value instead of the result made every value
+worse.
+
+The data was `g000`'s 490,000 game records of 10,000 games, split by game (games whose number
+ends in 0 for test, in 1 for validation), so that no value could learn a game's result from its
+neighbouring positions; each record was joined to its position's gains and margin. Every linear
+value kept `mcts-v0`'s intercept and margin slope for each ply and added weights for each of 7
+phases of 7 plies over its inputs:
+
+- gain summaries: each side's 6 largest gains, its squares that gain at least 2, 4, 8, 16, and 32
+  points, and its mean gain;
+- line segments: each side's stretches of a line free of the other side's stones, in all four
+  directions, counted by length and by own stones, and its runs by length;
+- minimax's evaluation of the position with `run2/g000` (`poe2_minimax_infer`).
+
+The convolutional net read the stones, the ply, and the margin through 5 residual blocks of 64
+channels, trained with the board's 8 symmetries for 40 epochs on the GPU. Log loss against the
+result on the 1,000 test games, by ply:
+
+| Value, trained on results | 0–5 | 6–11 | 12–17 | 18–23 | 0–23 | All |
+|---|---:|---:|---:|---:|---:|---:|
+| Ply only | 0.681 | 0.681 | 0.681 | 0.681 | 0.681 | 0.681 |
+| Margin (`mcts-v0`) | 0.681 | 0.656 | 0.538 | 0.425 | 0.575 | 0.408 |
+| Margin and gain summaries | 0.669 | 0.563 | 0.399 | 0.257 | 0.472 | 0.276 |
+| Margin and line segments | 0.623 | 0.484 | 0.322 | 0.221 | 0.412 | 0.244 |
+| Margin, gains, and segments | 0.622 | 0.468 | 0.294 | 0.194 | 0.395 | 0.231 |
+| Margin and minimax's evaluation | 0.614 | 0.433 | 0.238 | 0.167 | 0.363 | 0.208 |
+| All of these | 0.613 | 0.432 | 0.235 | 0.163 | 0.361 | 0.205 |
+| Convolutional net | 0.614 | 0.432 | 0.234 | 0.174 | 0.364 | 0.220 |
+| The search's root value itself | 0.642 | 0.553 | 0.447 | 0.347 | 0.497 | 0.302 |
+
+So the early game's results can be learned: most of `g000`'s coin flip there was blindness, not
+luck. The convolutional net, with 14 epochs or 40, came no closer than minimax's evaluation, and
+did worse from ply 18 on, where the exact score matters more; with this much data about 0.36 for
+plies 0 to 23 is what a value reaches. The linear fits had converged: the gains and segments fit,
+run four times as long, moved by less than 0.001.
+
+Trained on the root value, the mean chance of a win over the self-play search's visits, each
+value scored about what the root value itself scores (0.497 to 0.500 for plies 0 to 23 with
+minimax's evaluation, the convolutional net, or all inputs, against 0.36 trained on results): it
+learns the search's estimate, mistakes included, and a search of random playouts misjudges early
+positions. The mean of the two targets fell between them (0.415 to 0.426).
+
+Conclusion: the next design's value reads line patterns, such as `pattern-gain`'s, and learns from
+the game's result. A log loss is not a game result: whether such a value makes MCTS beat playouts
+is for games to show. The scripts, dataset, and results are in
+`build/mcts-pipeline/value-inputs/`.
+
 ## 2026-12-10: can MCTS's first net of its own beat random playouts?
 
 No, far from it: `mcts1/g000` lost its gate to random playouts 0 to 70, and every PUCT constant
@@ -80,9 +133,8 @@ nothing more than whose turn it is. A search of an opening ends most of its simu
 it ranks moves by the points they score soon, as a greedy player with lookahead would, and cannot
 see a stone that scores nothing now but starts a line that will. A playout's error is noise,
 which 60,000 of them average away; the net's is the same blind spot at every leaf, which more
-simulations repeat. How much of the early loss any value could remove is not known: the games
-were played by 2,000-simulation playout searches, weak enough that their early results are partly
-luck. The script and positions are in `build/mcts-pipeline/diagnosis/`.
+simulations repeat. How much of the early loss a value could remove is measured in the entry
+above. The script and positions are in `build/mcts-pipeline/diagnosis/`.
 
 Conclusion: `g001` and `g002` were not started, by the owner's rule to stop after a lost gate.
 A chain that starts from playouts can climb only once its first net beats them, so the next net
