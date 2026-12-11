@@ -4,6 +4,94 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-11: can MCTS's nets climb by learning from their own games?
+
+Not yet. `mcts2/g000`, the first net of design `mcts-v1`, beat random playouts 81 to 27, but
+`g001`, which learned from `g000`'s self-play games, lost to `g000`. Its policy was not the
+problem; its value was. It learned the positions that games between copies of `g000` reach, and
+judges the others, where a search spends most of its time, worse than `g000` does.
+
+Design `mcts-v1` ([mcts.md](mcts.md)) keeps `mcts-v0`'s policy and adds the line patterns and
+gain summaries of the entry below to the value: 5,425 parameters, 190 to 200 ns a position
+against `mcts-v0`'s 82. Before the run, a copy of `g000` trained outside it on `mcts1/g000`'s
+games, the games `mcts2/g000` learns from, played 200 games each against playouts on the
+shuffled `development-v2` book at 100 ms a move, nothing in the ledger:
+
+| Search | Value | Score against playouts |
+|---|---|---:|
+| PUCT c 0.5 | `mcts-v1` | 78.5% (157–43) |
+| PUCT c 1 | `mcts-v1` | 75.5% (151–49) |
+| PUCT c 2 | `mcts-v1` | 75.5% (151–49) |
+| UCB1 c 0.5 | `mcts-v1` | 51.5% (103–97) |
+| UCB1 c 0.5 | minimax's `run2/g000` | 53.0% (106–94) |
+
+The run kept PUCT c 1, since 200 games cannot separate the three. Why UCB1 gains so little from
+the same value is not measured; it tries every move of a node before searching below it, which
+keeps its tree wide and shallow.
+
+`recipes/mcts2.toml` is `mcts1`'s recipe with the new design and an L2 grid of 1e-6, 1e-5, and
+1e-4. Its `g000` replayed `mcts1/g000`'s 10,000 playout games byte for byte, and its net has the
+screen copy's parameters (the files differ only in name). Each generation took under 2 minutes
+of self-play, 26 to 33 minutes of training on 8 threads (`mcts-v0`'s took 9), and a gate on build
+`000269-cfe9c70a5765` (`holdout-v2`, 100 ms, 6 workers, alternative 20 normalized Elo). Both
+chose L2 1e-6, the grid's lowest, and every fit stopped at its 500 iterations. On each
+generation's own sealed test split:
+
+| | g000 | g001 |
+|---|---:|---:|
+| Learned from | playouts' games | `g000`'s games |
+| Distinct positions of 490,000 game records | 454,494 | 360,439 |
+| Policy cross-entropy | 2.863 | 2.433 |
+| Top move agreement | 23.2% | 40.9% |
+| Value log loss | 0.195 | 0.194 |
+
+`g000`'s gate decided `accept_alt` after 108 games against playouts, 81 to 27 (75.0%, 95%
+interval 64.7% to 85.4%). `g001`'s decided `accept_null` after 264 games against `g000`, 114 to
+150 (43.2%, 95% interval 35.3% to 50.9%), an estimated −60 normalized Elo. Both are in
+`eval/results.csv` with kind `mcts-training-gate` and in `models/mcts-index.csv`.
+
+To find which half of `g001` loses, each of these played 200 games against `g000` (PUCT c 1) on
+the shuffled `development-v2` book at 100 ms. Policy and value share no parameters, so a hybrid
+is the two nets' tables swapped:
+
+| Against `g000` | Score |
+|---|---:|
+| `g001` at c 1 | 39.0% (78–122) |
+| `g001`'s policy with `g000`'s value | 49.0% (98–102) |
+| `g000`'s policy with `g001`'s value | 32.0% (64–136) |
+| `g001` at c 0.5 | 37.5% (75–125) |
+| `g001` at c 2 | 42.5% (85–115) |
+
+The value loses the games, and no constant rescues it. The value log loss of both nets on both
+generations' test splits shows why:
+
+| Test positions | Net | Plies 0–11 | 12–23 | 24–35 | 36–48 | All |
+|---|---|---:|---:|---:|---:|---:|
+| Playouts' games | g000 | 0.520 | 0.199 | 0.080 | 0.037 | 0.195 |
+| Playouts' games | g001 | 0.767 | 0.344 | 0.156 | 0.052 | 0.310 |
+| `g000`'s games | g000 | 0.468 | 0.229 | 0.144 | 0.101 | 0.236 |
+| `g000`'s games | g001 | 0.411 | 0.172 | 0.118 | 0.076 | 0.194 |
+
+`g001` is better on the games it learned from and far worse elsewhere, in the first 12 plies
+worse than an even chance (0.693). Games between copies of `g000` follow one player's habits:
+after the 12 sampled moves both sides play the most visited move, and 33% of the game records
+are at positions reached more than once, against 8% in playouts' games. A search judges many
+positions that no such game reaches, and there `g001`'s value was never taught. Its own test
+split cannot show this, since its positions come from the same games
+([mcts-data.md](mcts-data.md), splits).
+
+On the way, one open question closed: `g000`'s train loss is above its test loss (0.205 against
+0.195) because the train split holds more of the early game, 25.0% of its weight in plies 0–11
+against 22.0%, where the loss is highest; stage by stage the two splits are alike.
+
+Conclusion: `g002` was not started, since the chain stops at a lost gate, and `g000` remains the
+run's best net. A generation's value has to learn from more than its parent's games. Candidates,
+not yet chosen: train on earlier generations' games as well, which keeps playouts' varied
+positions in every generation; make self-play more varied (more sampled moves, noise in the
+root's priors as AlphaZero adds, or openings from a book); or both. The screen, the run's log,
+and the diagnosis (`run.sh`, the hybrid nets, `value_cross.py`) are in
+`build/mcts-pipeline/v1/{screen,run,diagnosis}/`.
+
 ## 2026-12-11: does a line-pattern value make MCTS beat random playouts?
 
 Yes, narrowly: MCTS judging positions by minimax's net, `run2/g000`, through the win-chance
