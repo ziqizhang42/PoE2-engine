@@ -6,6 +6,10 @@
 
 - A `go movetime` of about 292 years or more (above about 9.2 trillion ms; the protocol accepts up to 2^63 − 1) is now a time limit that never runs out. Through 0.11.0 it overflowed minimax's deadline, which then fell anywhere: `go movetime 9223372036854775807` answered the first empty square at once without finishing a depth, and `go movetime 288230376151716744` searched for 5 seconds. Shorter times search as before, and the runner, gates, and the browser package never send such a time. The engines share the one function that makes a deadline (`poe2::engine::deadline_after`).
 
+### Browser package
+
+- `analyze` takes `maxNodes`, a limit on the positions a 7x7 search may search, as the native engine's `go nodes`. Such a search runs on one thread, so a new engine returns the same move for it every time and on any device: an opponent of fixed strength. `searchTimeMs` stays required and the first limit reached stops the search; the 3x3 and 5x5 boards ignore it. A request without it returns what it did ([docs/wasm.md](docs/wasm.md#use)).
+
 ### MCTS engine
 
 - `engines/mcts` is a second engine for the 7x7 game, `poe2_mcts`: a Monte Carlo tree search (UCT), an experiment to improve in measured steps. It judges the position a simulation reaches by a game of uniformly random moves (`--value playout`, the default) or by minimax's `pattern-gain` net (`--value net`, with `--net <file>` as minimax takes it), whose score a fitted curve turns into a chance of winning (`tools/mcts_win_chance.py`). Selection maximizes the chance of winning (`--objective win`, the default) or the mean point margin (`--objective margin`), and every node keeps both; its exploration constant is 0.5 (`--exploration`), which beat UCT's √2 in a gate. It plays through the engine protocol, so the runner can match it against minimax (`mcts/poe2_mcts` in eval). A search with a simulation limit gives the same result for a position every time. The release build runs about 0.7 million simulations a second on one thread with either value. Minimax and the browser package are unchanged ([docs/mcts.md](docs/mcts.md)).

@@ -165,6 +165,27 @@ const invalidDepth = engine.analyze({ moves: [], searchTimeMs: 10, maxDepth: 50 
 assert.equal(invalidDepth.ok, false);
 assert.equal(invalidDepth.error.code, "invalid_max_depth");
 
+for (const maxNodes of [0, -1, 1.5, "100", 2 ** 53, Number.NaN, Infinity, null]) {
+  const invalidNodes = engine.analyze({ moves: [], searchTimeMs: 10, maxNodes });
+  assert.equal(invalidNodes.ok, false);
+  assert.equal(invalidNodes.error.code, "invalid_max_nodes");
+  assert.equal(invalidNodes.error.field, "maxNodes");
+  assert.equal(invalidNodes.error.message, "maxNodes must be an integer from 1 through 9007199254740991");
+}
+
+// A node limit stops the 7x7 search, and a new engine returns the same result for it every time:
+// such a search runs on one thread, whatever the engine's threads (below).
+const nodeLimited = { moves: ["d4", "a1", "c4"], searchTimeMs: 600000, maxNodes: 20000, multiPv: 2 };
+const nodeLimitedResult = (await createEngine({ wasmUrl: wasmPath })).analyze(nodeLimited);
+assert.equal(nodeLimitedResult.ok, true);
+assert(nodeLimitedResult.nodes > 0 && nodeLimitedResult.nodes <= 20000);
+assert(nodeLimitedResult.completedDepth >= 1);
+assert.deepEqual((await createEngine({ wasmUrl: wasmPath })).analyze(nodeLimited), nodeLimitedResult);
+const cutShortByNodes = engine.analyze({ moves: [], searchTimeMs: 600000, maxNodes: 1 });
+assert.equal(cutShortByNodes.ok, false);
+assert.equal(cutShortByNodes.error.code, "search_incomplete");
+assert.equal(cutShortByNodes.error.message, "maxNodes was reached before depth 1 completed");
+
 for (const multiPv of [0, 6, 1.5, "2"]) {
   const invalidMultiPv = engine.analyze({ moves: [], searchTimeMs: 10, multiPv });
   assert.equal(invalidMultiPv.ok, false);
@@ -529,6 +550,7 @@ for (const [solvedRequest, code, message] of [
   [{ moves: new Array(26).fill("a1") }, "invalid_history", "moves cannot contain more than 25 entries"],
   [{ moves: [], multiPv: 26 }, "invalid_multi_pv", "multiPv must be an integer from 1 through 25"],
   [{ moves: [], maxDepth: 50 }, "invalid_max_depth", "maxDepth must be an integer from 1 through 49"],
+  [{ moves: [], maxNodes: 0 }, "invalid_max_nodes", "maxNodes must be an integer from 1 through 9007199254740991"],
   [{ moves: [], searchTimeMs: 0 }, "invalid_search_time", "searchTimeMs must be between 1 and 2147483647"],
   [{ moves: ["a1", "a1"] }, "illegal_history_move", "history move is illegal in the reconstructed position"],
 ]) {
@@ -708,6 +730,10 @@ if (support.maxThreads > 1) {
   const threaded = await createEngine({ threads });
   assert.deepEqual(threaded.info, { ...engine.info, threads });
   assert.equal((await createEngine({ threads: 10 ** 6 })).info.threads, support.maxThreads);
+
+  const nodeLimitedThreads = await createEngine({ threads });
+  assert.deepEqual(nodeLimitedThreads.analyze(nodeLimited), nodeLimitedResult);
+  nodeLimitedThreads.dispose();
 
   // An exact result is the result of perfect play however many threads found it.
   const threadedTimed = threaded.analyze({ moves: moves.slice(0, 41), searchTimeMs: 60000, multiPv: 2 });

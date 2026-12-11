@@ -240,6 +240,50 @@ TEST_CASE("WASM adapter validates search limits", "[wasm][adapter][errors]") {
   }
 }
 
+TEST_CASE("WASM adapter stops a 7x7 search at maxNodes, on one thread whatever it was given",
+          "[wasm][adapter][nodes]") {
+  for (const std::uint64_t nodes : {std::uint64_t{0}, poe2::wasm::kLargestMaxNodes + 1}) {
+    poe2::wasm::Analyzer analyzer;
+    const poe2::wasm::AnalysisError error =
+        require_error(analyzer.analyze(poe2::wasm::AnalysisRequest{
+                          .search_time_ms = 10,
+                          .max_nodes = nodes,
+                      }),
+                      poe2::wasm::AnalysisErrorCode::kInvalidMaxNodes);
+    REQUIRE(error.field == poe2::wasm::AnalysisErrorField::kMaxNodes);
+  }
+
+  // A node limit the search never reaches changes nothing at a fixed depth.
+  const poe2::wasm::AnalysisRequest fixed_depth{
+      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_depth = 4, .multi_pv = 2};
+  poe2::wasm::AnalysisRequest unreached = fixed_depth;
+  unreached.max_nodes = poe2::wasm::kLargestMaxNodes;
+  REQUIRE(require_success(poe2::wasm::Analyzer{}.analyze(unreached)) ==
+          require_success(poe2::wasm::Analyzer{}.analyze(fixed_depth)));
+
+  for (const std::uint64_t nodes : {std::uint64_t{5000}, std::uint64_t{60000}}) {
+    const poe2::wasm::AnalysisRequest request{
+        .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = nodes, .multi_pv = 2};
+    poe2::wasm::Analyzer analyzer;
+    const poe2::wasm::AnalysisSuccess first = require_success(analyzer.analyze(request));
+    REQUIRE(first.completed_depth >= 1);
+    REQUIRE(first.nodes <= nodes);
+    REQUIRE_FALSE(first.exact);
+    require_aliases(first);
+
+    poe2::wasm::Analyzer threaded{poe2::wasm::AnalyzerOptions{.threads = 4}};
+    REQUIRE(require_success(threaded.analyze(request)) == first);
+    analyzer.new_game();
+    REQUIRE(require_success(analyzer.analyze(request)) == first);
+  }
+
+  poe2::wasm::Analyzer analyzer;
+  const poe2::wasm::AnalysisError cut_short = require_error(
+      analyzer.analyze(poe2::wasm::AnalysisRequest{.search_time_ms = 600000, .max_nodes = 1}),
+      poe2::wasm::AnalysisErrorCode::kSearchIncomplete);
+  REQUIRE(cut_short.message == "maxNodes was reached before depth 1 completed");
+}
+
 TEST_CASE("WASM adapter accepts uppercase input and emits canonical notation", "[wasm][adapter]") {
   poe2::wasm::Analyzer analyzer;
   const poe2::wasm::AnalysisSuccess result =

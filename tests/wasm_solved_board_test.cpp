@@ -259,9 +259,12 @@ TEST_CASE("a solved board accepts the search limits and ignores them", "[wasm][s
   const std::vector<std::string> moves{"B2", "a1"};
   const AnalysisSuccess plain = require_success(poe2::wasm::analyze_solved(
       analyzer, AnalysisRequest{.moves = moves, .search_time_ms = 1, .multi_pv = 16}));
-  const AnalysisSuccess limited = require_success(poe2::wasm::analyze_solved(
-      analyzer,
-      AnalysisRequest{.moves = moves, .search_time_ms = 60000, .max_depth = 1, .multi_pv = 16}));
+  const AnalysisSuccess limited =
+      require_success(poe2::wasm::analyze_solved(analyzer, AnalysisRequest{.moves = moves,
+                                                                           .search_time_ms = 60000,
+                                                                           .max_depth = 1,
+                                                                           .max_nodes = 1,
+                                                                           .multi_pv = 16}));
   REQUIRE(limited == plain);
   REQUIRE(plain.completed_depth == 14);
 
@@ -270,6 +273,9 @@ TEST_CASE("a solved board accepts the search limits and ignores them", "[wasm][s
   require_error(
       poe2::wasm::analyze_solved(analyzer, AnalysisRequest{.search_time_ms = 1, .max_depth = 50}),
       AnalysisErrorCode::kInvalidMaxDepth, AnalysisErrorField::kMaxDepth);
+  require_error(
+      poe2::wasm::analyze_solved(analyzer, AnalysisRequest{.search_time_ms = 1, .max_nodes = 0}),
+      AnalysisErrorCode::kInvalidMaxNodes, AnalysisErrorField::kMaxNodes);
 }
 
 TEST_CASE("a solved board names what is wrong with a request", "[wasm][solved]") {

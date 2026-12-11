@@ -30,6 +30,8 @@ inline constexpr int kSolvedBoardSize = 5;
 // The board that is analyzed exactly from the table of the whole game built into the engine.
 inline constexpr int kSmallestBoardSize = 3;
 inline constexpr int kLargestHandicapHalfPoints = 1000;
+// JavaScript's largest safe integer, Number.MAX_SAFE_INTEGER.
+inline constexpr std::uint64_t kLargestMaxNodes = (std::uint64_t{1} << 53U) - 1;
 
 enum class AnalysisErrorCode : std::uint8_t {
   kInvalidRequest = 0,
@@ -43,6 +45,7 @@ enum class AnalysisErrorCode : std::uint8_t {
   kSearchIncomplete,
   kUnsupportedBoardSize,
   kInvalidHandicap,
+  kInvalidMaxNodes,
 };
 
 enum class AnalysisErrorField : std::uint8_t {
@@ -53,12 +56,16 @@ enum class AnalysisErrorField : std::uint8_t {
   kMultiPv,
   kBoardSize,
   kHandicapHalfPoints,
+  kMaxNodes,
 };
 
 struct AnalysisRequest {
   std::vector<std::string> moves;
   int search_time_ms = 0;
   std::optional<int> max_depth;
+  // The 7x7 search stops after this many positions. It then runs on one thread, so a new engine
+  // returns the same result for it every time.
+  std::optional<std::uint64_t> max_nodes;
   int multi_pv = 1;
   int board_size = kBoardSize;
   // What Player 2 starts with, default_handicap_half_points() of the board when it is not given.

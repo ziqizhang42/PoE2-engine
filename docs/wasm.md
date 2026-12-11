@@ -65,6 +65,8 @@ const result = engine.analyze(
 
 `moves` is a legal history in `a1`–`g7` notation, `searchTimeMs` is a positive integer, `multiPv` accepts 1–5 and defaults to 1, and `maxDepth` accepts 1–49 for bounded tests.
 
+`maxNodes`, an integer from 1 through `Number.MAX_SAFE_INTEGER`, stops the 7x7 search after that many positions, and the result is the deepest depth it completed, as when time runs out. A search with it runs on one thread whatever the engine's `threads`, so a new engine, or one after `reset()`, returns the same result for it every time and on any device, as the native engine's `go nodes` does. That makes it the limit for an opponent of fixed strength; a search with a time limit goes deeper on a faster device. `searchTimeMs` and `maxDepth` still apply, and the first limit reached stops the search, so for a limit of positions alone give a time it will not reach. A limit too small to complete depth 1 returns `search_incomplete`. A request without `maxNodes` searches as before.
+
 Successful responses contain `lines`, `completedDepth`, cumulative `nodes`, and `exact`; failures contain a structured `error`. `lines` remains in engine preference order, so do not re-sort it numerically. A line is one group of moves that turn or mirror into each other in the position, all listed in `equivalentMoves`.
 
 `onProgress` is called after each completed depth. A timed search that reaches the end of the game searches its last depth twice, the second time with every move in full, and reports that depth both times.
@@ -280,7 +282,7 @@ A request names its board with `boardSize`, 7 by default. On the 3x3 board:
 
 - `moves` is in `a1`–`c3` notation and `multiPv` accepts 1–9, so 9 lines always cover every legal move.
 - Every evaluation comes from the table: `nodes` is always 0, and the principal variation of every line reaches the end of the game.
-- `completedDepth` is the number of empty squares, `searchTimeMs` and `maxDepth` are checked as on the 7x7 board and then ignored, and `onProgress` is called once, with what `analyze` then returns.
+- `completedDepth` is the number of empty squares, `searchTimeMs`, `maxDepth`, and `maxNodes` are checked as on the 7x7 board and then ignored, and `onProgress` is called once, with what `analyze` then returns.
 - Measured in Node on the development machine, `createEngine({ boardSizes: [3] })` takes 13 ms and an analysis with every line 0.04 ms (median of 2,000 random positions; the first after `createEngine` takes about 4 ms). No browser was timed.
 
 The empty 3x3 board is worth 7 points to Player 1: b2 is worth 7, an edge square 2, and a corner −1.
@@ -288,7 +290,7 @@ The empty 3x3 board is worth 7 points to Player 1: b2 is worth 7, an edge square
 On the 5x5 board:
 
 - `moves` is in `a1`–`e5` notation and `multiPv` accepts 1–25. Asking for more lines than the position has groups of moves returns them all, so 25 lines always cover every legal move.
-- There is no time limit. `searchTimeMs` and `maxDepth` are checked as on the 7x7 board and then ignored.
+- There is no time limit. `searchTimeMs`, `maxDepth`, and `maxNodes` are checked as on the 7x7 board and then ignored.
 - `completedDepth` is the number of empty squares. `nodes` counts the positions searched to find the evaluations, and is 0 when the table held them: every position with at most 7 stones.
 - `onProgress` is called once, as soon as every evaluation is known. Its lines carry the moves the table knows, which can be the move alone. `analyze` then follows the first line to the end of the game and returns; the result differs from the report only in the first line's `principalVariation` and the result's own.
 - An analysis cannot be interrupted, and a new engine has to unpack the table again, so let a running analysis finish instead of terminating its Worker.

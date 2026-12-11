@@ -86,6 +86,13 @@ constexpr std::size_t kSmallestBoardSearchBytes = 0;
                       "maxDepth must be an integer from 1 through 49",
                       AnalysisErrorField::kMaxDepth);
   }
+  if (request.max_nodes.has_value() &&
+      (*request.max_nodes == 0 || *request.max_nodes > kLargestMaxNodes)) {
+    return make_error(
+        AnalysisErrorCode::kInvalidMaxNodes,
+        "maxNodes must be an integer from 1 through " + std::to_string(kLargestMaxNodes),
+        AnalysisErrorField::kMaxNodes);
+  }
   if (request.multi_pv < 1 || request.multi_pv > largest_multi_pv(board_size)) {
     return make_error(
         AnalysisErrorCode::kInvalidMultiPv,
@@ -233,6 +240,7 @@ template <int N>
   const engine::EngineLimits limits{
       .depth = request.max_depth,
       .move_time = std::chrono::milliseconds{request.search_time_ms},
+      .nodes = request.max_nodes,
   };
   minimax::AnalysisProgressSink search_progress;
   if (progress) {
@@ -244,6 +252,10 @@ template <int N>
       search.analyze(position, limits, request.multi_pv, search_progress);
   AnalysisSuccess success = make_success(result, root_player, handicap);
   if (success.lines.empty() || success.completed_depth <= 0) {
+    if (request.max_nodes.has_value() && success.nodes >= *request.max_nodes) {
+      return make_error(AnalysisErrorCode::kSearchIncomplete,
+                        "maxNodes was reached before depth 1 completed");
+    }
     return make_error(AnalysisErrorCode::kSearchIncomplete,
                       "search time expired before depth 1 completed");
   }
@@ -434,6 +446,8 @@ std::string_view analysis_error_code_name(AnalysisErrorCode code) noexcept {
       return "unsupported_board_size";
     case AnalysisErrorCode::kInvalidHandicap:
       return "invalid_handicap";
+    case AnalysisErrorCode::kInvalidMaxNodes:
+      return "invalid_max_nodes";
   }
   return "invalid_request";
 }
@@ -454,6 +468,8 @@ std::string_view analysis_error_field_name(AnalysisErrorField field) noexcept {
       return "boardSize";
     case AnalysisErrorField::kHandicapHalfPoints:
       return "handicapHalfPoints";
+    case AnalysisErrorField::kMaxNodes:
+      return "maxNodes";
   }
   return "request";
 }

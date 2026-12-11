@@ -397,6 +397,18 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
     max_depth = max_depth_value->as<int>();
   }
 
+  std::optional<std::uint64_t> max_nodes;
+  if (const std::optional<val> max_nodes_value = given(request_value, "maxNodes");
+      max_nodes_value.has_value()) {
+    if (!is_safe_integer(*max_nodes_value) || max_nodes_value->as<double>() < 1) {
+      return error_value(
+          AnalysisErrorCode::kInvalidMaxNodes,
+          "maxNodes must be an integer from 1 through " + std::to_string(kLargestMaxNodes),
+          AnalysisErrorField::kMaxNodes);
+    }
+    max_nodes = static_cast<std::uint64_t>(max_nodes_value->as<double>());
+  }
+
   int multi_pv = 1;
   if (const std::optional<val> multi_pv_value = given(request_value, "multiPv");
       multi_pv_value.has_value()) {
@@ -422,6 +434,7 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
           .moves = std::move(moves),
           .search_time_ms = static_cast<int>(search_time),
           .max_depth = max_depth,
+          .max_nodes = max_nodes,
           .multi_pv = multi_pv,
           .board_size = board_size,
           .handicap_half_points = handicap_half_points,

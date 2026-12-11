@@ -30,6 +30,13 @@ export interface AnalysisRequest {
   readonly searchTimeMs: number;
   /** 1–49. The 3x3 and 5x5 boards ignore it. */
   readonly maxDepth?: number;
+  /**
+   * The most positions the 7x7 search may search, an integer from 1 through
+   * `Number.MAX_SAFE_INTEGER`. A search with it runs on one thread, so a new engine returns the
+   * same result for it every time; `searchTimeMs` and `maxDepth` still apply, and the first limit
+   * reached stops the search. The 3x3 and 5x5 boards ignore it.
+   */
+  readonly maxNodes?: number;
   /** 1–5 on the 7x7 board, 1–9 on the 3x3 board, and 1–25 on the 5x5 board; the default is 1. */
   readonly multiPv?: number;
   /** The default is 7. The engine must have been created with the size. */
@@ -93,7 +100,8 @@ export type AnalysisErrorCode =
   | "terminal_position"
   | "search_incomplete"
   | "unsupported_board_size"
-  | "invalid_handicap";
+  | "invalid_handicap"
+  | "invalid_max_nodes";
 
 export interface AnalysisError {
   readonly code: AnalysisErrorCode;
@@ -105,7 +113,8 @@ export interface AnalysisError {
     | "maxDepth"
     | "multiPv"
     | "boardSize"
-    | "handicapHalfPoints";
+    | "handicapHalfPoints"
+    | "maxNodes";
   /** Zero-based index in `moves`. */
   readonly moveIndex?: number;
   readonly move?: string;

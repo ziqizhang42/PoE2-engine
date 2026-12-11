@@ -27,6 +27,8 @@ const result = engine.analyze(
 
 `moves` is a legal history in `a1`–`g7` notation, `searchTimeMs` is a positive integer, `multiPv` accepts 1–5 and defaults to 1, and `maxDepth` accepts 1–49 for bounded tests.
 
+`maxNodes`, an integer from 1 through `Number.MAX_SAFE_INTEGER`, stops the 7x7 search after that many positions. Such a search runs on one thread, so a new engine returns the same result for it every time and on any device: the limit for an opponent of fixed strength. The first of `searchTimeMs`, `maxDepth`, and `maxNodes` reached stops the search.
+
 Successful responses contain ranked `lines`, `completedDepth`, cumulative `nodes`, and `exact`; failures contain a structured `error`. `lines` remains in engine preference order, so do not re-sort it numerically.
 
 An engine keeps what it has searched for the requests that follow, so a later position of the same game is searched sooner. `engine.reset()` forgets it: the next request returns exactly what it would on a new engine. `engine.dispose()` frees the engine's memory and ends its threads' Workers; afterwards `analyze` returns `invalid_request` and `reset` throws. To change `threads` or `hashMb`, dispose of the engine and create another.
@@ -102,7 +104,7 @@ const engine = await createEngine({ wasmUrl, tableUrl, boardSizes: [3, 5] });
 const result = engine.analyze({ moves: ["c3", "b2"], searchTimeMs: 1, boardSize: 5, multiPv: 25 });
 ```
 
-On both boards `searchTimeMs` and `maxDepth` are checked and then ignored, and `onProgress` is called once, as soon as every evaluation is known: `analyze` then only carries the first line on to the end of the game. `engine.info.boardSizes` lists what the engine holds.
+On both boards `searchTimeMs`, `maxDepth`, and `maxNodes` are checked and then ignored, and `onProgress` is called once, as soon as every evaluation is known: `analyze` then only carries the first line on to the end of the game. `engine.info.boardSizes` lists what the engine holds.
 
 - **3x3**: the table of the whole game is in the engine file, so 3 in `boardSizes` downloads nothing more. `moves` is in `a1`–`c3` notation and `multiPv` accepts 1–9. Nothing is searched (`nodes` is 0), and every line already reaches the end of the game.
 - **5x5**: with 5 in `boardSizes`, `createEngine` downloads the 2.7 MB table and unpacks it before it resolves. `moves` is in `a1`–`e5` notation and `multiPv` accepts 1–25. An analysis cannot be interrupted, and a new engine unpacks the table again, so let a running 5x5 analysis finish instead of terminating its Worker.
