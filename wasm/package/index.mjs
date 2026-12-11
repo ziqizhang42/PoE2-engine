@@ -118,6 +118,18 @@ function requestedThreads(threads) {
   return threads;
 }
 
+export const supportedSearches = Object.freeze(["minimax", "mcts"]);
+
+function requestedSearch(search) {
+  if (search === undefined) {
+    return "minimax";
+  }
+  if (!supportedSearches.includes(search)) {
+    throw new TypeError(`search must be one of ${supportedSearches.map((name) => `"${name}"`).join(", ")}`);
+  }
+  return search;
+}
+
 function isNode() {
   return Boolean(globalThis.process?.versions?.node) && globalThis.process?.type !== "renderer";
 }
@@ -218,9 +230,14 @@ function requireVectorInstructions() {
   }
 }
 
-// The search tables, which the engine reports when the memory cannot hold them.
-function searchTablesMb(boardSizes, hashMb) {
-  const fullBoardMb = boardSizes.includes(7) ? 2 ** Math.floor(Math.log2(hashMb ?? defaultHashMb)) : 0;
+// The search tables, which the engine reports when the memory cannot hold them. Minimax's table
+// is the largest power of two within hashMb; MCTS's tree takes hashMb.
+function searchTablesMb(boardSizes, hashMb, search) {
+  let fullBoardMb = 0;
+  if (boardSizes.includes(7)) {
+    const asked = hashMb ?? defaultHashMb;
+    fullBoardMb = search === "mcts" ? asked : 2 ** Math.floor(Math.log2(asked));
+  }
   return fullBoardMb + (boardSizes.includes(5) ? solvedSearchMb : 0);
 }
 
@@ -236,11 +253,11 @@ function outOfMemory(tablesMb) {
 // at that size and never grows, because Emscripten grows a memory by at least 5% of its size, room
 // that a memory sized to a table of 1024 MiB does not have. A page is taken from the system only
 // when the engine first writes it.
-function engineMemory(boardSizes, hashMb, threads) {
+function engineMemory(boardSizes, hashMb, threads, search) {
   if (!makesSharedMemory()) {
     throw new EngineLoadError("this browser's WebAssembly cannot make a shared memory, which the engine runs in");
   }
-  const tablesMb = searchTablesMb(boardSizes, hashMb);
+  const tablesMb = searchTablesMb(boardSizes, hashMb, search);
   const bytes =
     baseMemoryBytes +
     tablesMb * mebibyte +
@@ -345,15 +362,18 @@ export default async function createEngine(options = {}) {
   const boardSizes = requestedBoardSizes(options.boardSizes);
   const hashMb = requestedHashMb(options.hashMb);
   const askedThreads = requestedThreads(options.threads);
+  const search = requestedSearch(options.search);
   requireVectorInstructions();
   const support = threadSupport();
-  const threads = boardSizes.includes(7) ? Math.min(askedThreads, support.maxThreads) : 1;
-  const memory = engineMemory(boardSizes, hashMb, threads);
+  // MCTS searches on one thread.
+  const threads =
+    boardSizes.includes(7) && search === "minimax" ? Math.min(askedThreads, support.maxThreads) : 1;
+  const memory = engineMemory(boardSizes, hashMb, threads, search);
   const [module, table] = await Promise.all([
     loadModule(options, memory, threads - 1),
     boardSizes.includes(5) ? tableBytes(options.tableUrl ?? packagedTableUrl) : undefined,
   ]);
-  let analyzer = new module.BrowserAnalyzer({ boardSizes, net, table, hashMb, threads });
+  let analyzer = new module.BrowserAnalyzer({ boardSizes, net, table, hashMb, threads, search });
   const netError = analyzer.netError();
   const tableError = analyzer.tableError();
   const memoryError = analyzer.memoryError();
@@ -361,7 +381,7 @@ export default async function createEngine(options = {}) {
     analyzer.delete();
     module.PThread.terminateAllThreads();
     if (memoryError !== "") {
-      throw outOfMemory(searchTablesMb(boardSizes, hashMb));
+      throw outOfMemory(searchTablesMb(boardSizes, hashMb, search));
     }
     throw netError !== ""
       ? new NetLoadError(netError)

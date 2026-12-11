@@ -1,10 +1,13 @@
 add_library(poe2_mcts_engine STATIC
-  src/engine.cpp
   src/net.cpp
-  src/options.cpp
   src/puct.cpp
   src/search.cpp
 )
+
+# The engine protocol and its options are the native programs'; the browser package searches only.
+if(POE2_BUILD_NATIVE_APPS)
+  target_sources(poe2_mcts_engine PRIVATE src/engine.cpp src/options.cpp)
+endif()
 
 add_library(poe2::mcts_engine ALIAS poe2_mcts_engine)
 
@@ -35,6 +38,11 @@ target_compile_features(poe2_mcts_engine PUBLIC cxx_std_23)
 # floating-point means, so one such difference changes the rest of a search: without this, a
 # search's result would depend on the build (docs/mcts.md, Limits).
 target_compile_options(poe2_mcts_engine PRIVATE -ffp-contract=off)
+
+# The browser package searches with the library; the programs and self-play are native only.
+if(NOT POE2_BUILD_NATIVE_APPS)
+  return()
+endif()
 
 add_executable(poe2_mcts
   src/main.cpp

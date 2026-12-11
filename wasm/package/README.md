@@ -1,6 +1,6 @@
 # @poe2/engine-wasm
 
-Browser WebAssembly package for the PoE2 engine: the 7x7 board by search, and the 3x3 and 5x5 boards solved.
+Browser WebAssembly package for the PoE2 engine: the 7x7 board by search (minimax, or MCTS on request), and the 3x3 and 5x5 boards solved.
 
 ## Use
 
@@ -119,6 +119,15 @@ const engine = await createEngine({ wasmUrl, net });
 console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256: "…", design: "pattern-gain-v1" }
 ```
 
-`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, its table's `hashMb`, its `threads`, and `maxThreads`.
+`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, its table's `hashMb`, its `threads`, `maxThreads`, and its 7x7 `search`.
+
+## MCTS
+
+`createEngine({ search: "mcts" })` searches the 7x7 board by Monte Carlo tree search instead of minimax: UCB1 (exploration 0.5) judging positions by random playouts and playing for the win, the native `poe2_mcts` in its default settings. It uses no net. `search` is `"minimax"` (the default) or `"mcts"`, listed in `supportedSearches`; anything else is a `TypeError`. `engine.info.search` reports it. Requests are the same as for minimax, and:
+
+- `nodes` and `maxNodes` count simulations. With `maxNodes` a position's result is the same every time, on every device, and on a reused engine.
+- `lines` are ordered by visits; each line adds `visits` and `winRate`, Player 1's share of the simulations' results after the handicap (a draw counts half). `evaluationHalfPoints` is Player 1's mean final margin of those simulations, which play random moves, so it is a rough guide, not a judgment of best play.
+- Only the first line's `principalVariation` goes beyond its move, and `completedDepth` is its length. `exact` is always false, `maxDepth` is ignored, and `onProgress` is called once.
+- It runs on one thread whatever `threads` says. `hashMb` (64 by default) is its tree's memory.
 
 Build and installation instructions are in `docs/wasm.md` in the source repository.

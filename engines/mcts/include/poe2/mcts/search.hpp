@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "poe2/board.hpp"
 #include "poe2/engine.hpp"
 #include "poe2/mcts/net.hpp"
 #include "poe2/minimax/net.hpp"
@@ -159,8 +160,11 @@ class Search final {
   [[nodiscard]] std::size_t tree_storage_bytes() const noexcept;
 
   // Stops at the simulation limit or the time limit, whichever comes first, and ignores a depth
-  // limit. Without either limit it searches nothing and names the first legal move.
-  [[nodiscard]] SearchResult search(const Position& position, const engine::EngineLimits& limits);
+  // limit. Without either limit it searches nothing and names the first legal move. A game is won
+  // or lost by its final margin after Player 2's handicap, in half-points; an MCTS net learned
+  // the standard one, so a search with an MCTS net throws std::invalid_argument for any other.
+  [[nodiscard]] SearchResult search(const Position& position, const engine::EngineLimits& limits,
+                                    int handicap_half_points = kPlayerTwoHandicapHalfPoints);
 
  private:
   SearchOptions options_;

@@ -2,6 +2,7 @@
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -11,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include "poe2/mcts/search.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/minimax/search.hpp"
 #include "poe2/wasm/adapter.hpp"
@@ -492,4 +494,112 @@ TEST_CASE("WASM adapter analyzes with a given net or the built-in one", "[wasm][
   REQUIRE(changed.net().name() == "test/shifted");
   REQUIRE(require_success(changed.analyze(request)).evaluation_half_points !=
           expected.evaluation_half_points);
+}
+
+TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][adapter][mcts]") {
+  poe2::wasm::Analyzer analyzer{poe2::wasm::AnalyzerOptions{
+      .threads = 4,
+      .search = poe2::wasm::SearchKind::kMcts,
+  }};
+  REQUIRE(analyzer.search_kind() == poe2::wasm::SearchKind::kMcts);
+  REQUIRE(analyzer.threads() == 1);
+  REQUIRE(analyzer.board_sizes() == std::vector<int>{poe2::kBoardSize});
+  REQUIRE(analyzer.hash_storage_bytes() <= poe2::wasm::kDefaultHashBytes);
+  REQUIRE(analyzer.hash_storage_bytes() + sizeof(poe2::mcts::TreeNode) >
+          poe2::wasm::kDefaultHashBytes);
+
+  const poe2::wasm::AnalysisRequest request{
+      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 20000, .multi_pv = 3};
+  const poe2::wasm::AnalysisSuccess result = require_success(analyzer.analyze(request));
+  require_aliases(result);
+  REQUIRE(result.nodes == 20000);
+  REQUIRE(result.lines.size() == 3);
+  REQUIRE_FALSE(result.exact);
+  REQUIRE(result.completed_depth == static_cast<int>(result.principal_variation.size()));
+
+  poe2::Position position;
+  for (const char* name : {"d4", "a1", "c4"}) {
+    const std::optional<poe2::Move> move = poe2::parse_move(name);
+    REQUIRE((move.has_value() && position.play(move->square)));
+  }
+  poe2::mcts::Search direct{poe2::mcts::SearchOptions{.tree_bytes = poe2::wasm::kDefaultHashBytes}};
+  const poe2::mcts::SearchResult expected =
+      direct.search(position, poe2::engine::EngineLimits{.nodes = 20000});
+  REQUIRE(expected.best_move.has_value());
+  REQUIRE(poe2::parse_move(result.best_move) == expected.best_move);
+  REQUIRE(result.principal_variation.size() == expected.principal_variation.size());
+  const poe2::mcts::RootMove& best = expected.root_moves.front();
+  // Player 2 is to move, and the evaluation is Player 1's.
+  REQUIRE(result.evaluation_half_points ==
+          -static_cast<poe2::Score>(std::lround(best.mean_margin)));
+  REQUIRE(result.lines.front().visits == best.visits);
+  REQUIRE(result.lines.front().win_rate == 1.0 - best.win_rate);
+  for (std::size_t index = 0; index < result.lines.size(); ++index) {
+    const poe2::wasm::AnalysisLine& line = result.lines[index];
+    REQUIRE(line.rank == static_cast<int>(index) + 1);
+    REQUIRE(line.visits.has_value());
+    REQUIRE(line.win_rate.has_value());
+    REQUIRE(line.win_rate >= 0.0);
+    REQUIRE(line.win_rate <= 1.0);
+    REQUIRE(std::ranges::find(line.equivalent_moves, line.move) != line.equivalent_moves.end());
+    REQUIRE_FALSE(line.exact);
+    if (index > 0) {
+      REQUIRE(line.visits <= result.lines[index - 1].visits);
+      REQUIRE(line.principal_variation == std::vector<std::string>{line.move});
+    }
+  }
+
+  // A search with a simulation limit returns the same on any engine, and ignores a depth limit.
+  poe2::wasm::AnalysisRequest with_depth = request;
+  with_depth.max_depth = 1;
+  REQUIRE(require_success(analyzer.analyze(with_depth)) == result);
+  analyzer.new_game();
+  REQUIRE(require_success(analyzer.analyze(request)) == result);
+  REQUIRE(require_success(poe2::wasm::Analyzer{
+              poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}}
+                              .analyze(request)) == result);
+
+  // The handicap decides who wins: against 1000 half-points Player 1 wins no simulation.
+  poe2::wasm::AnalysisRequest hopeless = request;
+  hopeless.handicap_half_points = 1000;
+  for (const poe2::wasm::AnalysisLine& line : require_success(analyzer.analyze(hopeless)).lines) {
+    REQUIRE(line.win_rate == 0.0);
+    REQUIRE(line.evaluation_half_points < 0);
+  }
+
+  // Each line holds every move that turns or mirrors into it, and no move is in two lines.
+  const poe2::wasm::AnalysisSuccess opening = require_success(analyzer.analyze(
+      poe2::wasm::AnalysisRequest{.search_time_ms = 600000, .max_nodes = 30000, .multi_pv = 5}));
+  REQUIRE(opening.lines.size() == 5);
+  std::vector<std::string> seen;
+  for (const poe2::wasm::AnalysisLine& line : opening.lines) {
+    if (line.move == "d4") {
+      REQUIRE(line.equivalent_moves.size() == 1);
+    } else {
+      REQUIRE((line.equivalent_moves.size() == 4 || line.equivalent_moves.size() == 8));
+    }
+    for (const std::string& move : line.equivalent_moves) {
+      REQUIRE(std::ranges::find(seen, move) == seen.end());
+      seen.push_back(move);
+    }
+  }
+
+  const poe2::wasm::AnalysisError refused = require_error(
+      analyzer.analyze(poe2::wasm::AnalysisRequest{.search_time_ms = 10, .max_nodes = 0}),
+      poe2::wasm::AnalysisErrorCode::kInvalidMaxNodes);
+  REQUIRE(refused.field == poe2::wasm::AnalysisErrorField::kMaxNodes);
+
+  // Minimax's lines have neither.
+  const poe2::wasm::AnalysisSuccess minimax = require_success(poe2::wasm::Analyzer{}.analyze(
+      poe2::wasm::AnalysisRequest{.search_time_ms = 600000, .max_depth = 2}));
+  REQUIRE_FALSE(minimax.lines.front().visits.has_value());
+  REQUIRE_FALSE(minimax.lines.front().win_rate.has_value());
+  REQUIRE(poe2::wasm::Analyzer{}.search_kind() == poe2::wasm::SearchKind::kMinimax);
+
+  // An analyzer without the 7x7 board reports the search it was created with.
+  const poe2::wasm::Analyzer smallest{poe2::wasm::AnalyzerOptions{
+      .full_board = false, .smallest_board = true, .search = poe2::wasm::SearchKind::kMcts}};
+  REQUIRE(smallest.search_kind() == poe2::wasm::SearchKind::kMcts);
+  REQUIRE(smallest.board_sizes() == std::vector<int>{poe2::wasm::kSmallestBoardSize});
+  REQUIRE(smallest.hash_storage_bytes() == 0);
 }

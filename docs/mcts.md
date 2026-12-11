@@ -7,7 +7,8 @@ uniformly random moves (the first version, and the default), by minimax's `patte
 by the value of a net of its own ([Nets](#nets)). With a net of its own it can also search by
 PUCT, as AlphaZero does ([PUCT](#puct)). It uses the game's rules (`game/`), the engine protocol (`poe2_engine_stdio`),
 minimax's evaluator and nets, which it reads and does not change, and minimax's net file
-container. The browser package does not include it.
+container. The browser package searches with it in its default settings, random playouts and
+UCB1, when an engine is created with `search: "mcts"` ([wasm.md](wasm.md#mcts)).
 
 ```bash
 cmake --build --preset release --target poe2_mcts
@@ -42,8 +43,11 @@ Each simulation takes four steps from the position being searched:
 
 Every node keeps both results of its simulations, whatever the objective: the sum of the chances
 of winning and the sum of the final margins, in half-points after Player 2's handicap, each for
-the player who made the move into the node. The objective chooses which of the two selection
-uses:
+the player who made the move into the node. The handicap is 11 half-points, the game's, in the
+engine; `Search::search` takes another for the browser package, whose requests can name one. A
+handicap shifts every final margin, so with playouts it changes which games are won and so the
+search. MCTS nets were trained with 11, so a search with one refuses any other handicap.
+The objective chooses which of the two selection uses:
 
 - `win`, the default: the mean is the node's mean chance of winning.
 - `margin`: the mean is the node's mean margin divided by the range of final margins the
@@ -290,7 +294,8 @@ How it fares against random, greedy, and minimax opponents: `docs/research-log.m
 
 Each of these is a possible next step, to be measured before it is kept: keeping the tree from
 one move to the next, merging turned and mirrored positions, playouts that prefer good moves,
-mixing a playout with the net's score, a short playout before the net, threads, and the browser
-package. Before the browser package uses it, check that a
-search with a simulation limit gives the native result there: selection calls `std::log` and the
-win chance `std::exp`, whose last bit can differ between C libraries.
+mixing a playout with the net's score, a short playout before the net, threads, and nets in the
+browser package. There a search with random playouts and a simulation limit gives the native
+result (20,000 simulations after `d4 a1 c4` in Node, Chromium, Firefox, and WebKit), though
+selection calls `std::log`, whose last bit can differ between C libraries. The net value's win
+chance calls `std::exp` too; check it there before the package offers a net.

@@ -617,3 +617,43 @@ TEST_CASE("mcts with ucb1 and an mcts net finds the one winning move of a late p
   }
   REQUIRE(found == 4);
 }
+
+TEST_CASE("mcts judges a game against the handicap it is given", "[mcts][search][handicap]") {
+  const Position position = random_position(11, 30);
+  const EngineLimits limits{.nodes = 3000};
+  for (const Value value : kValues) {
+    Search search{small_tree(Objective::kWin, value)};
+    REQUIRE(search.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints) ==
+            search.search(position, limits));
+
+    // With the margin objective selection reads only differences of margins, so a handicap
+    // shifts every mean margin and moves no visit.
+    Search margin{small_tree(Objective::kMargin, value)};
+    const SearchResult standard = margin.search(position, limits);
+    const SearchResult shifted = margin.search(position, limits, 31);
+    REQUIRE(shifted.root_moves.size() == standard.root_moves.size());
+    const double shift = position.side_to_move() == poe2::Player::kOne ? -20.0 : 20.0;
+    for (std::size_t index = 0; index < standard.root_moves.size(); ++index) {
+      REQUIRE(shifted.root_moves[index].move == standard.root_moves[index].move);
+      REQUIRE(shifted.root_moves[index].visits == standard.root_moves[index].visits);
+      REQUIRE(std::abs(shifted.root_moves[index].mean_margin -
+                       (standard.root_moves[index].mean_margin + shift)) < 1e-9);
+    }
+
+    // No game can be won against a handicap of 1000 half-points, nor lost with -1000.
+    for (const int handicap : {1000, -1000}) {
+      const SearchResult decided = search.search(position, limits, handicap);
+      const bool player_one = position.side_to_move() == poe2::Player::kOne;
+      const double expected = (handicap > 0) == player_one ? 0.0 : 1.0;
+      for (const poe2::mcts::RootMove& move : decided.root_moves) {
+        REQUIRE(std::abs(move.win_rate - expected) < 1e-6);
+      }
+    }
+  }
+
+  Search with_mcts_net{ucb1_with_mcts_net()};
+  REQUIRE_THROWS_AS(with_mcts_net.search(position, limits, 12), std::invalid_argument);
+  Search with_puct{puct()};
+  REQUIRE_THROWS_AS(with_puct.search(position, limits, 12), std::invalid_argument);
+  REQUIRE_NOTHROW(with_puct.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints));
+}

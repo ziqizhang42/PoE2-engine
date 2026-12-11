@@ -72,13 +72,14 @@ struct Outcome {
 class TreeSearch final {
  public:
   TreeSearch(std::vector<TreeNode>& nodes, std::size_t capacity, const SearchOptions& options,
-             const minimax::PatternGainTables& net, const Position& root)
+             const minimax::PatternGainTables& net, const Position& root, int handicap_half_points)
       : nodes_{nodes},
         capacity_{capacity},
         options_{options},
         net_{net},
         root_{root},
-        random_{options.seed ^ root.hash()} {
+        random_{options.seed ^ root.hash()},
+        handicap_shift_{kPlayerTwoHandicapHalfPoints - handicap_half_points} {
     nodes_.clear();
     nodes_.push_back(TreeNode{.untried_moves = root.legal_moves()});
   }
@@ -155,7 +156,7 @@ class TreeSearch final {
 
   [[nodiscard]] Outcome judge(const Position& position) {
     if (options_.value == Value::kPlayout) {
-      return outcome_of_final_margin(play_out(position, random_));
+      return outcome_of_final_margin(play_out(position, random_) + handicap_shift_);
     }
 
     if (options_.mcts_net != nullptr) {
@@ -164,8 +165,11 @@ class TreeSearch final {
 
     const Bitboard legal_moves = position.legal_moves();
     const int empty_squares = std::popcount(legal_moves);
+    const Score shift =
+        position.side_to_move() == Player::kOne ? handicap_shift_ : -handicap_shift_;
     const minimax::FixedEvaluation score =
-        minimax::evaluate_pattern_gain_fixed(position, legal_moves, empty_squares, net_);
+        minimax::evaluate_pattern_gain_fixed(position, legal_moves, empty_squares, net_) +
+        (shift * kMarginUnitsPerHalfPoint);
     const double win =
         empty_squares <= kExactEmptySquares
             ? win_value(score)
@@ -267,6 +271,8 @@ class TreeSearch final {
   const minimax::PatternGainTables& net_;
   const Position& root_;
   Random random_;
+  // What player one's final margin gains from a handicap other than the standard one.
+  Score handicap_shift_;
   std::uint64_t simulations_ = 0;
   std::int64_t lowest_margin_ = std::numeric_limits<std::int64_t>::max();
   std::int64_t highest_margin_ = std::numeric_limits<std::int64_t>::min();
@@ -349,7 +355,11 @@ std::size_t Search::tree_storage_bytes() const noexcept {
          (options_.selection == Selection::kPuct ? sizeof(PuctNode) : sizeof(TreeNode));
 }
 
-SearchResult Search::search(const Position& position, const engine::EngineLimits& limits) {
+SearchResult Search::search(const Position& position, const engine::EngineLimits& limits,
+                            int handicap_half_points) {
+  if (options_.mcts_net != nullptr && handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+    throw std::invalid_argument{"an MCTS net searches with the standard handicap only"};
+  }
   const Bitboard legal_moves = position.legal_moves();
   if (legal_moves == 0) {
     return {};
@@ -363,7 +373,8 @@ SearchResult Search::search(const Position& position, const engine::EngineLimits
   if (options_.selection == Selection::kPuct) {
     return detail::search_puct(puct_nodes_, node_capacity_, options_, position, budget);
   }
-  TreeSearch tree{nodes_, node_capacity_, options_, net_->pattern_gain(), position};
+  TreeSearch tree{nodes_,   node_capacity_,      options_, net_->pattern_gain(),
+                  position, handicap_half_points};
   while (!budget.exhausted(tree.simulations())) {
     tree.run_simulation();
   }

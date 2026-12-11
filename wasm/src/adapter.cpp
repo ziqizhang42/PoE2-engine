@@ -1,12 +1,18 @@
 #include "poe2/wasm/adapter.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <stdexcept>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include "poe2/solved/built_in_table.hpp"
 #include "poe2/solved/rules.hpp"
+#include "poe2/symmetry.hpp"
 #include "poe2/transposition_table.hpp"
 #include "poe2/wasm/version.hpp"
 
@@ -210,9 +216,9 @@ template <int N>
                     AnalysisErrorField::kBoardSize);
 }
 
-[[nodiscard]] AnalysisResponse analyze_full_board(minimax::Search& search,
-                                                  const AnalysisRequest& request,
-                                                  const AnalysisProgressSink& progress) {
+// The 7x7 position a request names, or what is wrong with the request.
+[[nodiscard]] std::variant<Position, AnalysisError> full_board_position(
+    const AnalysisRequest& request) {
   if (std::optional<AnalysisError> error = limits_error(request, kBoardSize); error.has_value()) {
     return std::move(*error);
   }
@@ -234,6 +240,17 @@ template <int N>
   if (position.is_full()) {
     return terminal_position_error();
   }
+  return position;
+}
+
+[[nodiscard]] AnalysisResponse analyze_full_board(minimax::Search& search,
+                                                  const AnalysisRequest& request,
+                                                  const AnalysisProgressSink& progress) {
+  std::variant<Position, AnalysisError> parsed = full_board_position(request);
+  if (auto* error = std::get_if<AnalysisError>(&parsed); error != nullptr) {
+    return std::move(*error);
+  }
+  const Position& position = std::get<Position>(parsed);
 
   const Player root_player = position.side_to_move();
   const int handicap = handicap_half_points(request, kBoardSize);
@@ -267,13 +284,98 @@ template <int N>
   return success;
 }
 
+[[nodiscard]] PositionKey child_key(const Position& position, Move move) {
+  Position child = position;
+  if (!child.play(move.square)) {
+    throw std::logic_error{"MCTS named a move that is not legal"};
+  }
+  return canonicalize_position_key(child.key()).key;
+}
+
+// MCTS's root moves as lines, most visited first, each with every legal move that turns or
+// mirrors into it. Evaluations and win rates are Player 1's, as minimax's evaluations are.
+[[nodiscard]] AnalysisSuccess make_mcts_success(const mcts::SearchResult& result,
+                                                const Position& position, int multi_pv) {
+  AnalysisSuccess success{
+      .completed_depth = static_cast<int>(result.principal_variation.size()),
+      .nodes = result.simulations,
+  };
+  std::vector<std::pair<PositionKey, Move>> legal;
+  for (Bitboard moves = position.legal_moves(); moves != 0; moves &= moves - Bitboard{1}) {
+    const Move move{.square = square_from_index(std::countr_zero(moves))};
+    legal.emplace_back(child_key(position, move), move);
+  }
+  const bool player_one = position.side_to_move() == Player::kOne;
+  std::vector<PositionKey> line_keys;
+  for (const mcts::RootMove& root_move : result.root_moves) {
+    if (std::cmp_greater_equal(success.lines.size(), multi_pv)) {
+      break;
+    }
+    const PositionKey key = child_key(position, root_move.move);
+    if (std::ranges::find(line_keys, key) != line_keys.end()) {
+      continue;
+    }
+    line_keys.push_back(key);
+    std::vector<Move> equivalent;
+    for (const auto& [legal_key, move] : legal) {
+      if (legal_key == key) {
+        equivalent.push_back(move);
+      }
+    }
+    const double margin = player_one ? root_move.mean_margin : -root_move.mean_margin;
+    success.lines.push_back(AnalysisLine{
+        .rank = static_cast<int>(success.lines.size()) + 1,
+        .move = format_move(root_move.move),
+        .equivalent_moves = format_moves(equivalent),
+        .evaluation_half_points = static_cast<Score>(std::lround(margin)),
+        .principal_variation = {format_move(root_move.move)},
+        .exact = false,
+        .visits = root_move.visits,
+        .win_rate = player_one ? root_move.win_rate : 1.0 - root_move.win_rate,
+    });
+  }
+  if (!success.lines.empty()) {
+    success.lines.front().principal_variation = format_moves(result.principal_variation);
+    set_best_line_aliases(success);
+  }
+  return success;
+}
+
+[[nodiscard]] AnalysisResponse analyze_full_board_mcts(mcts::Search& search,
+                                                       const AnalysisRequest& request,
+                                                       const AnalysisProgressSink& progress) {
+  std::variant<Position, AnalysisError> parsed = full_board_position(request);
+  if (auto* error = std::get_if<AnalysisError>(&parsed); error != nullptr) {
+    return std::move(*error);
+  }
+  const Position& position = std::get<Position>(parsed);
+  const engine::EngineLimits limits{
+      .move_time = std::chrono::milliseconds{request.search_time_ms},
+      .nodes = request.max_nodes,
+  };
+  const mcts::SearchResult result =
+      search.search(position, limits, handicap_half_points(request, kBoardSize));
+  AnalysisSuccess success = make_mcts_success(result, position, request.multi_pv);
+  if (success.lines.empty()) {
+    return make_error(AnalysisErrorCode::kSearchIncomplete,
+                      "the search ended before it visited a move");
+  }
+  if (progress) {
+    progress(success);
+  }
+  return success;
+}
+
 }  // namespace
 
 Analyzer::Analyzer(std::size_t hash_bytes, std::shared_ptr<const minimax::Net> net)
     : Analyzer(AnalyzerOptions{.hash_bytes = hash_bytes, .net = std::move(net)}) {}
 
-Analyzer::Analyzer(AnalyzerOptions options) : net_(std::move(options.net)) {
-  if (options.full_board) {
+Analyzer::Analyzer(AnalyzerOptions options)
+    : search_kind_{options.search}, net_(std::move(options.net)) {
+  if (options.full_board && options.search == SearchKind::kMcts) {
+    mcts_.emplace(mcts::SearchOptions{.tree_bytes = options.hash_bytes});
+  } else if (options.full_board) {
     search_.emplace(minimax::SearchOptions{
         .hash_bytes = options.hash_bytes,
         .use_symmetry = true,
@@ -294,6 +396,9 @@ AnalysisResponse Analyzer::analyze(const AnalysisRequest& request,
                                    const AnalysisProgressSink& progress) {
   if (request.board_size == kBoardSize && search_.has_value()) {
     return analyze_full_board(*search_, request, progress);
+  }
+  if (request.board_size == kBoardSize && mcts_.has_value()) {
+    return analyze_full_board_mcts(*mcts_, request, progress);
   }
   if (request.board_size == kSolvedBoardSize && solved_.has_value()) {
     return analyze_solved(*solved_, request, progress);
@@ -376,23 +481,32 @@ std::vector<int> Analyzer::board_sizes() const {
   if (solved_.has_value()) {
     sizes.push_back(kSolvedBoardSize);
   }
-  if (search_.has_value()) {
+  if (search_.has_value() || mcts_.has_value()) {
     sizes.push_back(kBoardSize);
   }
   return sizes;
 }
 
 std::size_t search_table_bytes(const AnalyzerOptions& options) noexcept {
-  const std::size_t full_board_bytes =
-      options.full_board ? TranspositionTable::storage_bytes_for(options.hash_bytes) : 0;
+  std::size_t full_board_bytes = 0;
+  if (options.full_board) {
+    full_board_bytes = options.search == SearchKind::kMcts
+                           ? options.hash_bytes
+                           : TranspositionTable::storage_bytes_for(options.hash_bytes);
+  }
   const std::size_t solved_board_bytes =
       options.solved_table != nullptr ? options.solved_search_bytes : 0;
   return full_board_bytes + solved_board_bytes;
 }
 
 std::size_t Analyzer::hash_storage_bytes() const noexcept {
+  if (mcts_.has_value()) {
+    return mcts_->tree_storage_bytes();
+  }
   return search_.has_value() ? search_->transposition_table().storage_bytes() : 0;
 }
+
+SearchKind Analyzer::search_kind() const noexcept { return search_kind_; }
 
 int Analyzer::threads() const noexcept { return search_.has_value() ? search_->threads() : 1; }
 
@@ -472,6 +586,10 @@ std::string_view analysis_error_field_name(AnalysisErrorField field) noexcept {
       return "maxNodes";
   }
   return "request";
+}
+
+std::string_view search_kind_name(SearchKind kind) noexcept {
+  return kind == SearchKind::kMcts ? "mcts" : "minimax";
 }
 
 std::string_view engine_version() noexcept { return kEngineVersion; }

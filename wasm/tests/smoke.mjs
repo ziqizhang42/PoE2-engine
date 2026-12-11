@@ -181,6 +181,39 @@ assert.equal(nodeLimitedResult.ok, true);
 assert(nodeLimitedResult.nodes > 0 && nodeLimitedResult.nodes <= 20000);
 assert(nodeLimitedResult.completedDepth >= 1);
 assert.deepEqual((await createEngine({ wasmUrl: wasmPath })).analyze(nodeLimited), nodeLimitedResult);
+// With search "mcts" an engine analyzes the 7x7 board by MCTS with random playouts, on one thread,
+// and a search with a simulation limit gives what the native engine gives: `poe2_mcts` with
+// `go nodes 20000` after d4 a1 c4 plays e4 with Player 2's win rate 0.3027 and mean margin -28.30
+// and the principal variation e4 f2 c3 c1. Evaluations and win rates are Player 1's.
+const { supportedSearches } = await import(pathToFileURL(loaderPath).href);
+assert.deepEqual(supportedSearches, ["minimax", "mcts"]);
+assert.equal(engine.info.search, "minimax");
+const mcts = await createEngine({ wasmUrl: wasmPath, search: "mcts", threads: 4 });
+assert.deepEqual([mcts.info.search, mcts.info.threads, mcts.info.hashMb], ["mcts", 1, 64]);
+const mctsRequest = { moves: ["d4", "a1", "c4"], searchTimeMs: 600000, maxNodes: 20000, multiPv: 3 };
+const mctsUpdates = [];
+const mctsResult = mcts.analyze(mctsRequest, { onProgress: (update) => mctsUpdates.push(update) });
+assert.equal(mctsResult.ok, true);
+assert.equal(mctsResult.bestMove, "e4");
+assert.deepEqual(mctsResult.principalVariation, ["e4", "f2", "c3", "c1"]);
+assert.deepEqual([mctsResult.nodes, mctsResult.completedDepth, mctsResult.exact], [20000, 4, false]);
+assert.equal(mctsResult.evaluationHalfPoints, 28);
+assert(Math.abs(mctsResult.lines[0].winRate - (1 - 0.3027)) < 0.00005);
+assert.equal(mctsResult.lines.length, 3);
+assert(mctsResult.lines.every((line, index) => index === 0 || line.visits <= mctsResult.lines[index - 1].visits));
+assert.deepEqual(mctsUpdates, [mctsResult]);
+assert.deepEqual((await createEngine({ wasmUrl: wasmPath, search: "mcts" })).analyze(mctsRequest), mctsResult);
+const hopeless = mcts.analyze({ ...mctsRequest, handicapHalfPoints: 1000 });
+assert(hopeless.lines.every((line) => line.winRate === 0 && line.evaluationHalfPoints < 0));
+assert.equal("visits" in nodeLimitedResult.lines[0] || "winRate" in nodeLimitedResult.lines[0], false);
+for (const search of ["MCTS", "", null, 1]) {
+  await assert.rejects(createEngine({ wasmUrl: wasmPath, search }), TypeError);
+}
+mcts.dispose();
+const mctsWithout7x7 = await createEngine({ wasmUrl: wasmPath, search: "mcts", boardSizes: [3] });
+assert.deepEqual([mctsWithout7x7.info.search, mctsWithout7x7.info.hashMb, mctsWithout7x7.info.threads], ["mcts", 0, 1]);
+mctsWithout7x7.dispose();
+
 const cutShortByNodes = engine.analyze({ moves: [], searchTimeMs: 600000, maxNodes: 1 });
 assert.equal(cutShortByNodes.ok, false);
 assert.equal(cutShortByNodes.error.code, "search_incomplete");

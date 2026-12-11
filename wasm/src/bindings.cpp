@@ -37,10 +37,10 @@ using SolvedTable = solved::Table<kSolvedBoardSize>;
 class BrowserAnalyzer final {
  public:
   // `options` holds `boardSizes`, an array of the board sizes to analyze, and optionally `net`
-  // and `table` (the 5x5 board's), each a Uint8Array holding a file, `hashMb`, the 7x7 table's
-  // size in MiB, and `threads`, the threads that search each 7x7 position. A file the engine
-  // cannot use, or tables the memory cannot hold, leave the analyzer unable to analyze and the
-  // reason in net_error(), table_error(), or memory_error().
+  // and `table` (the 5x5 board's), each a Uint8Array holding a file, `hashMb`, the size in MiB of
+  // the 7x7 table or tree, `threads`, the threads that search each 7x7 position, and `search`,
+  // "minimax" or "mcts". A file the engine cannot use, or tables the memory cannot hold, leave the
+  // analyzer unable to analyze and the reason in net_error(), table_error(), or memory_error().
   explicit BrowserAnalyzer(const val& options);
 
   [[nodiscard]] std::string net_error() const { return net_error_; }
@@ -107,6 +107,10 @@ BrowserAnalyzer::BrowserAnalyzer(const val& options) {
   if (!options["threads"].isUndefined()) {
     analyzer_options.threads =
         std::clamp(options["threads"].as<int>(), 1, minimax::kMaximumSearchThreads);
+  }
+  if (!options["search"].isUndefined() &&
+      options["search"].as<std::string>() == search_kind_name(SearchKind::kMcts)) {
+    analyzer_options.search = SearchKind::kMcts;
   }
   if (!options["net"].isUndefined()) {
     analyzer_options.net = read_net(options["net"]);
@@ -197,9 +201,12 @@ val BrowserAnalyzer::info() const {
       board_sizes.call<void>("push", board_size);
     }
     response.set("boardSizes", board_sizes);
+    // A table's size is a power of two; MCTS's tree is whole nodes within its MiB.
     response.set("hashMb",
-                 static_cast<double>(analyzer_->hash_storage_bytes() / minimax::kMebibyte));
+                 static_cast<double>((analyzer_->hash_storage_bytes() + minimax::kMebibyte - 1) /
+                                     minimax::kMebibyte));
     response.set("threads", analyzer_->threads());
+    response.set("search", std::string{search_kind_name(analyzer_->search_kind())});
   }
   return response;
 }
@@ -253,6 +260,12 @@ val BrowserAnalyzer::info() const {
   value.set("evaluationHalfPoints", line.evaluation_half_points);
   value.set("principalVariation", move_array_value(line.principal_variation));
   value.set("exact", line.exact);
+  if (line.visits.has_value()) {
+    value.set("visits", static_cast<double>(*line.visits));
+  }
+  if (line.win_rate.has_value()) {
+    value.set("winRate", *line.win_rate);
+  }
   return value;
 }
 

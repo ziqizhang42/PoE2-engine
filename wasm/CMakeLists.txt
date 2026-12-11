@@ -19,6 +19,7 @@ target_include_directories(poe2_wasm_adapter
 
 target_link_libraries(poe2_wasm_adapter
   PUBLIC
+    poe2::mcts_engine
     poe2::minimax_engine
     poe2::solved
 )

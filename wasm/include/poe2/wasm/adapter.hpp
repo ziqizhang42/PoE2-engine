@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "poe2/board.hpp"
+#include "poe2/mcts/search.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/minimax/search.hpp"
 #include "poe2/move.hpp"
@@ -59,6 +60,15 @@ enum class AnalysisErrorField : std::uint8_t {
   kMaxNodes,
 };
 
+// The search that analyzes the 7x7 board.
+enum class SearchKind : std::uint8_t {
+  kMinimax = 0,
+  // Monte Carlo tree search with random playouts (UCB1), MCTS's native defaults.
+  kMcts,
+};
+
+[[nodiscard]] std::string_view search_kind_name(SearchKind kind) noexcept;
+
 struct AnalysisRequest {
   std::vector<std::string> moves;
   int search_time_ms = 0;
@@ -90,6 +100,10 @@ struct AnalysisLine {
   std::vector<std::string> principal_variation;
   // Whether the evaluation is the result of perfect play rather than an estimate.
   bool exact = false;
+  // MCTS's simulations through the move, and Player 1's mean result of them, a win 1 and a draw
+  // half; the other searches have none.
+  std::optional<std::uint64_t> visits;
+  std::optional<double> win_rate;
 
   friend bool operator==(const AnalysisLine&, const AnalysisLine&) = default;
 };
@@ -121,7 +135,10 @@ struct AnalyzerOptions {
   std::shared_ptr<const solved::Table<kSolvedBoardSize>> solved_table;
   std::size_t solved_search_bytes = kDefaultSolvedSearchBytes;
   // The threads that search each 7x7 position, from 1 through minimax::kMaximumSearchThreads.
+  // MCTS searches on one.
   int threads = 1;
+  // With MCTS, `hash_bytes` is the most its tree may take, and `net` is not read.
+  SearchKind search = SearchKind::kMinimax;
 };
 
 class Analyzer final {
@@ -144,10 +161,14 @@ class Analyzer final {
   // The threads that search each 7x7 position: 1 when the analyzer has no 7x7 board.
   [[nodiscard]] int threads() const noexcept;
   [[nodiscard]] const minimax::Net& net() const noexcept;
+  // The search the analyzer was created with, whether or not it analyzes the 7x7 board.
+  [[nodiscard]] SearchKind search_kind() const noexcept;
 
  private:
+  SearchKind search_kind_ = SearchKind::kMinimax;
   std::shared_ptr<const minimax::Net> net_;
   std::optional<minimax::Search> search_;
+  std::optional<mcts::Search> mcts_;
   std::optional<solved::Analyzer<kSolvedBoardSize>> solved_;
   std::optional<solved::Analyzer<kSmallestBoardSize>> smallest_;
 };
