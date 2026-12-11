@@ -4,6 +4,56 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-11: does more varied data stop MCTS's value from narrowing?
+
+It stops it getting worse, and no more yet. Three nets trained like `mcts2/g001` on more varied
+data each scored about even against `mcts2/g000`, where `g001` scored 39%, and none measurably
+better. Each was trained by hand outside the workflow with the trainer's settings (design `mcts-v1`,
+L2 from 1e-6, 1e-5, and 1e-4 by validation loss, which chose 1e-6 every time), nothing in the
+ledger:
+
+- A: the union of `mcts2/g000`'s corpus (playouts' games) and `g001`'s (`g000`'s games at 12
+  temperature plies), 815,000 positions: training on the previous generation's games too, as
+  minimax's `window` does.
+- B: 10,000 new games of `g000` as `g001`'s, seed and all, but with 24 temperature plies. The
+  share of game records at a position reached more than once fell from 0.334 to 0.179.
+- C: 20,000 new games of `g000` from mixed starts (`poe2_mcts_data --start-plies 46`, a4c87c4,
+  [mcts-data.md](mcts-data.md#games)): each game first plays 0 to 46 unrecorded moves by a player
+  drawn from minimax's position-source mix, then `g000`'s search plays it out, every move its most
+  visited, and records it from there. 517,413 game records; only 664 of its 427,599 positions occur
+  among playouts' games. Since a game records only the moves after its start, it has 33,072 game
+  records at plies 0 to 11, where the others have 120,000.
+
+Each played 200 games against `g000` (PUCT c 1) on the shuffled `development-v2` book at 100 ms a
+move, as `g001`'s diagnosis did, alone and with its value under `g001`'s policy:
+
+| Net | Score | 95% interval | Its value under `g001`'s policy |
+|---|---:|---:|---:|
+| `g001` (the diagnosis) | 39.0% | 30.0–47.7% | — |
+| A, both generations' games | 50.5% | 43.4–57.6% | 54.5% (47.1–62.3%) |
+| B, 24 temperature plies | 48.0% | 39.8–56.1% | 43.5% (35.3–51.3%) |
+| C, mixed starts | 52.0% | 43.0–61.0% | 48.0% (41.0–54.8%) |
+
+Value log loss on each corpus's test split, plies 0–11 / 12–23 / 24–35 / 36–48 / all:
+
+| Test positions | `g000` | `g001` | A | B | C |
+|---|---|---|---|---|---|
+| Playouts' games | .520 .199 .080 .037 / .195 | .767 .344 .156 .052 / .310 | .528 .209 .086 .037 / .201 | .649 .273 .122 .041 / .254 | 1.181 .279 .100 .038 / .366 |
+| `g000`'s, 12 temperature plies | .467 .229 .144 .101 / .236 | .411 .172 .117 .075 / .194 | .422 .187 .121 .079 / .202 | .432 .200 .124 .084 / .210 | .560 .213 .144 .094 / .253 |
+| `g000`'s, 24 temperature plies | .533 .284 .124 .081 / .256 | .517 .318 .114 .071 / .255 | .510 .280 .108 .067 / .242 | .493 .262 .099 .061 / .229 | .703 .323 .121 .076 / .306 |
+| `g000`'s, mixed starts | .642 .179 .138 .095 / .157 | .675 .238 .276 .228 / .274 | .682 .168 .145 .122 / .174 | .628 .195 .181 .107 / .178 | .806 .140 .094 .053 / .130 |
+
+A is the even one: about `g000` on playouts' games and about `g001` on `g000`'s. More temperature
+plies (B) widen the games too little to matter. C judges the middle and end of games away from
+`g000`'s own play far better than any other net, but the opening worst of all, worse than a coin
+flip on playouts' games: its corpus holds few early positions, and those follow random moves.
+
+Conclusion: the narrowing that sank `g001` is a matter of data, and each remedy removes it; whether
+any makes a generation stronger than its parent is below what 200 games can show (about 8 points
+either way). The candidates are C's games together with the earlier generations' (A), which would
+give the early game its positions back, judged by a gate rather than 200 games. The nets, scripts,
+and match logs are in `build/mcts-pipeline/v1/cheap/` and `build/mcts-pipeline/v1/start/`.
+
 ## 2026-12-11: can MCTS's nets climb by learning from their own games?
 
 Not yet. `mcts2/g000`, the first net of design `mcts-v1`, beat random playouts 81 to 27, but
