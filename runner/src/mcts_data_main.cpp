@@ -43,7 +43,7 @@ void print_usage(std::ostream& output) {
          << "                                   --output-dir <directory> [-- <engine options>]\n"
          << "  poe2_mcts_data features --corpus <directory> --output-dir <directory>\n"
          << "self-play options: --corpus-id <id> --seed <n> --games <n> --simulations <n>\n"
-         << "                   --temperature-plies <n>\n"
+         << "                   --temperature-plies <n> [--start-plies <n>]\n"
          << "engine options: as poe2_mcts takes them (--selection, --net, --value, ...)\n";
 }
 
@@ -96,6 +96,9 @@ void print_usage(std::ostream& output) {
       options.selfplay.temperature_plies = static_cast<std::uint32_t>(
           std::min<std::uint64_t>(parse_u64(argument, value), UINT32_MAX));
       has_temperature = true;
+    } else if (argument == "--start-plies") {
+      options.selfplay.start_plies = static_cast<std::uint32_t>(
+          std::min<std::uint64_t>(parse_u64(argument, value), UINT32_MAX));
     } else if (argument == "--workers") {
       options.selfplay.workers = parse_u64(argument, value);
     } else if (argument == "--game-begin") {

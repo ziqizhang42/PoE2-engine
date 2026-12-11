@@ -57,6 +57,15 @@ constexpr std::uint8_t kWin = 2;
 constexpr std::uint8_t kDraw = 1;
 constexpr std::uint8_t kLoss = 0;
 
+// The players of a game's start plies and their weights in 100, minimax's position-source mix
+// (docs/position-source.md): uniformly random moves, the largest immediate gain, that gain less
+// the opponent's best reply gain, and the self-play search with some moves random.
+enum class StartPlayer : std::uint8_t { kRandom, kImmediateGain, kOpponentAware, kNoisySearch };
+constexpr std::uint32_t kRandomWeight = 30;
+constexpr std::uint32_t kImmediateGainWeight = 20;
+constexpr std::uint32_t kOpponentAwareWeight = 20;
+constexpr std::uint32_t kNoisySearchPercent = 15;
+
 [[nodiscard]] std::uint64_t mix(std::uint64_t value) noexcept { return Random{value}.next(); }
 
 [[nodiscard]] Player side_to_move_at(int ply) noexcept {
@@ -354,17 +363,41 @@ void require_reserved(const fs::path& directory, std::string_view type,
   return position;
 }
 
-// One game's records must be the moves of one game from the empty board to the full one, each
-// with the visits of a search and the game's result for the side to move.
-void check_game(std::span<const GameRecord> records, std::uint64_t game) {
-  if (records.size() != static_cast<std::size_t>(kCellCount)) {
+// The random numbers of one game, from the seed and the game alone.
+[[nodiscard]] Random game_random(const SelfplayOptions& options, std::uint64_t game) noexcept {
+  return Random{mix(options.seed ^ mix(game ^ kGameSalt))};
+}
+
+// The ply of a game's first recorded position: the first number its random numbers give.
+[[nodiscard]] std::uint32_t start_ply(const SelfplayOptions& options, std::uint64_t game) noexcept {
+  if (options.start_plies == 0) {
+    return 0;
+  }
+  Random random = game_random(options, game);
+  return random.below(options.start_plies + 1);
+}
+
+// One game's records must be the moves of one game from a position of the game at its start ply
+// to the full board, each with the visits of a search and the game's result for the side to move.
+void check_game(std::span<const GameRecord> records, std::uint64_t game, std::uint32_t start_at) {
+  if (records.size() != static_cast<std::size_t>(kCellCount) - start_at ||
+      records.front().ply != start_at) {
     throw std::runtime_error{"self-play game " + std::to_string(game) + " is incomplete"};
   }
-  Bitboard player_one = 0;
-  Bitboard player_two = 0;
-  const std::int32_t player_one_margin = records.front().final_margin;
-  for (std::size_t ply = 0; ply < records.size(); ++ply) {
-    const GameRecord& record = records[ply];
+  const GameRecord& start = records.front();
+  Bitboard player_one = start.player_one;
+  Bitboard player_two = start.player_two;
+  if (std::popcount(player_one) != (start.ply + 1) / 2 ||
+      std::popcount(player_two) != start.ply / 2 || (player_one & player_two) != 0 ||
+      ((player_one | player_two) >> kCellCount) != 0) {
+    throw std::runtime_error{"self-play game " + std::to_string(game) +
+                             " starts from a position that is not one of the game"};
+  }
+  const std::int32_t player_one_margin =
+      start.ply % 2 == 0 ? start.final_margin : -start.final_margin;
+  for (std::size_t index = 0; index < records.size(); ++index) {
+    const GameRecord& record = records[index];
+    const std::size_t ply = start.ply + index;
     const bool first = ply % 2 == 0;
     const std::int32_t expected_margin = first ? player_one_margin : -player_one_margin;
     std::uint8_t expected_result = kDraw;
@@ -393,13 +426,108 @@ void check_game(std::span<const GameRecord> records, std::uint64_t game) {
   }
 }
 
+[[nodiscard]] int random_move(const Position& position, Random& random) {
+  Bitboard moves = position.legal_moves();
+  for (std::uint32_t skipped = random.below(static_cast<std::uint32_t>(std::popcount(moves)));
+       skipped > 0; --skipped) {
+    moves &= moves - Bitboard{1};
+  }
+  return std::countr_zero(moves);
+}
+
+// The legal move of the largest key, ties drawn at random.
+template <typename Key>
+[[nodiscard]] int best_move_by(const Position& position, Random& random, const Key& key) {
+  std::array<int, kCellCount> ties{};
+  std::uint32_t tie_count = 0;
+  Score best = std::numeric_limits<Score>::lowest();
+  for (Bitboard moves = position.legal_moves(); moves != 0; moves &= moves - Bitboard{1}) {
+    const int square = std::countr_zero(moves);
+    const Score value = key(square);
+    if (value > best) {
+      best = value;
+      tie_count = 0;
+    }
+    if (value == best) {
+      ties[tie_count++] = square;
+    }
+  }
+  return ties[random.below(tie_count)];
+}
+
+[[nodiscard]] Score own_gain(const Position& position, int square) {
+  const ScoreByPlayer gains = position.score_gains_unchecked(square);
+  return position.side_to_move() == Player::kOne ? gains.player_one : gains.player_two;
+}
+
+// The opponent's best gain in this position on a square other than the move's, as minimax's
+// opponent-aware player reads it.
+[[nodiscard]] Score opponent_aware_key(const Position& position, int square) {
+  Score reply = 0;
+  for (Bitboard moves = position.legal_moves(); moves != 0; moves &= moves - Bitboard{1}) {
+    const int other = std::countr_zero(moves);
+    if (other != square) {
+      const ScoreByPlayer gains = position.score_gains_unchecked(other);
+      reply = std::max(
+          reply, position.side_to_move() == Player::kOne ? gains.player_two : gains.player_one);
+    }
+  }
+  return own_gain(position, square) - reply;
+}
+
+[[nodiscard]] StartPlayer draw_start_player(Random& random) {
+  std::uint32_t draw = random.below(100);
+  if (draw < kRandomWeight) {
+    return StartPlayer::kRandom;
+  }
+  draw -= kRandomWeight;
+  if (draw < kImmediateGainWeight) {
+    return StartPlayer::kImmediateGain;
+  }
+  draw -= kImmediateGainWeight;
+  return draw < kOpponentAwareWeight ? StartPlayer::kOpponentAware : StartPlayer::kNoisySearch;
+}
+
+[[nodiscard]] int start_move(const Position& position, StartPlayer player, Random& random,
+                             Search& search, const engine::EngineLimits& limits) {
+  switch (player) {
+    case StartPlayer::kRandom:
+      return random_move(position, random);
+    case StartPlayer::kImmediateGain:
+      return best_move_by(position, random,
+                          [&position](int square) { return own_gain(position, square); });
+    case StartPlayer::kOpponentAware:
+      return best_move_by(position, random,
+                          [&position](int square) { return opponent_aware_key(position, square); });
+    case StartPlayer::kNoisySearch:
+      break;
+  }
+  if (random.below(100) < kNoisySearchPercent) {
+    return random_move(position, random);
+  }
+  const SearchResult result = search.search(position, limits);
+  if (!result.best_move.has_value()) {
+    throw std::runtime_error{"a self-play search visited no move; give it more simulations"};
+  }
+  return square_index(result.best_move->square);
+}
+
 [[nodiscard]] std::vector<GameRecord> play_with(Search& search, const SelfplayOptions& options,
                                                 std::uint64_t game) {
-  Random random{mix(options.seed ^ mix(game ^ kGameSalt))};
+  Random random = game_random(options, game);
   const engine::EngineLimits limits{.nodes = options.simulations};
   Position position;
+  if (options.start_plies > 0) {
+    const std::uint32_t start = random.below(options.start_plies + 1);
+    const StartPlayer player = draw_start_player(random);
+    while (std::cmp_less(position.ply(), start)) {
+      if (!position.play(square_from_index(start_move(position, player, random, search, limits)))) {
+        throw std::logic_error{"a self-play start player chose an illegal move"};
+      }
+    }
+  }
   std::vector<GameRecord> records;
-  records.reserve(kCellCount);
+  records.reserve(static_cast<std::size_t>(kCellCount - position.ply()));
   while (!position.is_full()) {
     const SearchResult result = search.search(position, limits);
     GameRecord record{
@@ -602,6 +730,9 @@ void validate(const SelfplayOptions& options) {
   if (std::cmp_greater(options.temperature_plies, kCellCount)) {
     throw std::invalid_argument{"temperature plies must be 0 to 49"};
   }
+  if (std::cmp_greater_equal(options.start_plies, kCellCount)) {
+    throw std::invalid_argument{"start plies must be 0 to 48"};
+  }
   if (options.workers == 0) {
     throw std::invalid_argument{"self-play needs at least one worker"};
   }
@@ -612,10 +743,14 @@ std::string settings_text(const SelfplayOptions& options) {
   std::string text = "corpus_id=" + options.corpus_id + "\nseed=" + std::to_string(options.seed) +
                      "\ngames=" + std::to_string(options.games) +
                      "\nsimulations=" + std::to_string(options.simulations) +
-                     "\ntemperature_plies=" + std::to_string(options.temperature_plies) +
-                     "\nselection=" + std::string{selection_name(search.selection)} +
-                     "\nobjective=" + std::string{objective_name(search.objective)} +
-                     "\nvalue=" + std::string{value_name(search.value)} + "\n";
+                     "\ntemperature_plies=" + std::to_string(options.temperature_plies) + "\n";
+  // Absent at 0, so that corpora made before start plies existed keep their settings.
+  if (options.start_plies > 0) {
+    text += "start_plies=" + std::to_string(options.start_plies) + "\n";
+  }
+  text += "selection=" + std::string{selection_name(search.selection)} +
+          "\nobjective=" + std::string{objective_name(search.objective)} +
+          "\nvalue=" + std::string{value_name(search.value)} + "\n";
   if (search.selection == Selection::kPuct) {
     text += "mcts_net=" +
             (search.mcts_net != nullptr ? std::string{search.mcts_net->sha256()} : "none") +
@@ -716,11 +851,18 @@ Corpus assemble(const SelfplayOptions& options, std::span<const Chunk> chunks) {
       throw std::runtime_error{"self-play chunks come from more than one build"};
     }
     const std::span<const GameRecord> records{chunk->records};
-    if (records.size() != (chunk->game_end - chunk->game_begin) * kCellCount) {
-      throw std::runtime_error{"a self-play chunk does not hold its games"};
-    }
+    std::size_t begin = 0;
     for (std::uint64_t game = chunk->game_begin; game < chunk->game_end; ++game) {
-      check_game(records.subspan((game - chunk->game_begin) * kCellCount, kCellCount), game);
+      const std::uint32_t start_at = start_ply(options, game);
+      const std::size_t length = static_cast<std::size_t>(kCellCount) - start_at;
+      if (length > records.size() - begin) {
+        throw std::runtime_error{"a self-play chunk does not hold its games"};
+      }
+      check_game(records.subspan(begin, length), game, start_at);
+      begin += length;
+    }
+    if (begin != records.size()) {
+      throw std::runtime_error{"a self-play chunk does not hold its games"};
     }
     next_game = chunk->game_end;
     record_count += records.size();

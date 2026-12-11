@@ -23,13 +23,25 @@ plays both sides: without them, UCB1 with random playouts; with
 
 ## Games
 
-Every game starts from the empty board and ends with it full, 49 moves. Each move is a search of
-`--simulations` simulations. Before ply `--temperature-plies` the move is drawn in proportion to
+Every game ends with the board full, and is recorded from the empty board unless it has start
+plies (below). Each recorded move is a search of `--simulations` simulations. Before ply `--temperature-plies` the move is drawn in proportion to
 the root's visits; from then on it is the most visited. Game `g` draws its moves from SplitMix64
 seeded with a mix of the corpus seed and `g`, and a search's result depends only on its position
 and settings ([mcts.md](mcts.md#limits)), so a game is the same whatever thread plays it and
 whatever chunk it is in. The data of a corpus is the same byte for byte for any number of workers
 and any chunking; the tests hold both.
+
+With `--start-plies n` (0, the default, starts every game from the empty board), a game first
+plays a number of moves drawn uniformly from 0 through n, the first number its random numbers
+give, and records none of them; the search then plays and records the rest, and every recorded
+position gets the result of that play. One player, drawn for the game, makes the unrecorded
+moves, in the mix of minimax's position sources ([position-source.md](position-source.md#what-is-sampled)):
+uniformly random moves in 30% of games, the largest immediate gain in 20%, that gain less the
+opponent's best gain on another square in 20%, and in 30% the self-play search with 15% of its
+moves random; ties are drawn at random. So a corpus holds positions that the search's own play
+does not reach, each labeled by what the search makes of it. Assembly checks that each game's
+records begin at its start ply. The settings name `start_plies` only when it is not 0, so a
+corpus made before it existed keeps its settings.
 
 A chunk records its build (commit and whether the tree had changes) and the settings, and
 assembly refuses chunks from more than one build or with other settings, chunks that do not

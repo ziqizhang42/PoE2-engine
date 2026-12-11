@@ -41,6 +41,10 @@ struct SelfplayOptions {
   // Moves before this ply are drawn in proportion to the root's visits; later ones are the most
   // visited.
   std::uint32_t temperature_plies = 0;
+  // A game's first moves, a number drawn uniformly from 0 through this, are played by a player
+  // drawn for the game from a fixed mix and are not recorded; the search plays the rest. With 0
+  // every game starts from the empty board.
+  std::uint32_t start_plies = 0;
   std::size_t workers = 1;
   // The search that plays both sides, without a time limit. A search's result depends only on the
   // position and these options, so a position is searched alike in every game.
@@ -50,7 +54,8 @@ struct SelfplayOptions {
 // Called with the number of games finished so far.
 using Progress = std::function<void(std::uint64_t)>;
 
-// One move of one game, from the point of view of the side to move.
+// One move of one game, from the point of view of the side to move. A game's records run from
+// its first recorded position, the empty board unless it has start plies, to the full board.
 struct GameRecord {
   Bitboard player_one = 0;
   Bitboard player_two = 0;

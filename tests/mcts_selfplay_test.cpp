@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstddef>
@@ -395,6 +396,43 @@ TEST_CASE("self-play artifacts are create-only and checked when read", "[mcts][s
                     ContainsSubstring("not a completed artifact"));
 }
 
+TEST_CASE("a game with start plies records the moves after them", "[mcts][selfplay][start]") {
+  selfplay::SelfplayOptions options = playout_options(24);
+  options.start_plies = 30;
+  std::array<bool, kCellCount> started{};
+  for (std::uint64_t game = 0; game < options.games; ++game) {
+    const std::vector<selfplay::GameRecord> records = selfplay::play_game(options, game);
+    REQUIRE_FALSE(records.empty());
+    const int start = records.front().ply;
+    CHECK(start <= 30);
+    CHECK(records.size() == static_cast<std::size_t>(kCellCount - start));
+    CHECK(std::popcount(records.front().player_one) == (start + 1) / 2);
+    CHECK(std::popcount(records.front().player_two) == start / 2);
+    CHECK(selfplay::play_game(options, game) == records);
+    started[static_cast<std::size_t>(start)] = true;
+  }
+  CHECK(std::ranges::count(started, true) >= 10);
+
+  const selfplay::Chunk serial = selfplay::play_chunk(options, 0, options.games);
+  options.workers = 3;
+  CHECK(selfplay::play_chunk(options, 0, options.games).records == serial.records);
+  const std::array whole{serial};
+  CHECK(selfplay::assemble(options, whole).game_records == serial.records.size());
+
+  std::vector<selfplay::GameRecord> shortened = serial.records;
+  const auto later = std::ranges::find_if(
+      shortened, [](const selfplay::GameRecord& record) { return record.ply > 0; });
+  REQUIRE(later != shortened.end());
+  shortened.erase(later);
+  const std::array cut{chunk_of(0, options.games, std::move(shortened))};
+  CHECK_THROWS_AS(selfplay::assemble(options, cut), std::runtime_error);
+
+  CHECK(selfplay::settings_text(options).find("\nstart_plies=30\n") != std::string::npos);
+  options.start_plies = 0;
+  CHECK(selfplay::settings_text(options).find("start_plies") == std::string::npos);
+  CHECK_THROWS_AS(selfplay::assemble(options, whole), std::runtime_error);
+}
+
 TEST_CASE("self-play options are checked", "[mcts][selfplay]") {
   selfplay::SelfplayOptions options = playout_options(1);
   CHECK_NOTHROW(selfplay::validate(options));
@@ -407,6 +445,11 @@ TEST_CASE("self-play options are checked", "[mcts][selfplay]") {
   CHECK_THROWS_AS(selfplay::validate(options), std::invalid_argument);
   options = playout_options(1);
   options.temperature_plies = 50;
+  CHECK_THROWS_AS(selfplay::validate(options), std::invalid_argument);
+  options = playout_options(1);
+  options.start_plies = 48;
+  CHECK_NOTHROW(selfplay::validate(options));
+  options.start_plies = 49;
   CHECK_THROWS_AS(selfplay::validate(options), std::invalid_argument);
   options = playout_options(2);
   CHECK_THROWS_AS(selfplay::play_chunk(options, 1, 3), std::invalid_argument);
