@@ -4,6 +4,33 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-11: how does the browser package's MCTS compare with minimax?
+
+As before, much weaker, and in a browser it searches exactly as natively. The package's MCTS
+(0.12.0) is `poe2_mcts` in its default settings: UCB1 with c 0.5, random playouts, and the win
+objective. On the release build of `000276-aaf5e4b7b348`, it played minimax with the built-in net
+(`run2/g000`), both on one thread, 1,000 games at 100 ms a move on the shuffled `holdout-v2` book,
+6 at a time, nothing in the ledger. It won 266 and lost 734: 26.6% (95% interval 22.6% to 30.3%,
+an estimated −220 normalized Elo), with no timeouts. Of the 500 opening pairs it lost both games
+of 240, split 254, and won both of 6. The 200 games at c 0.5 of 2026-12-09 scored 27.0%.
+
+A search with a simulation limit gives the native result in the package: after `d4 a1 c4` at
+20,000 simulations, `e4` with Player 1's win rate 0.6973, 28 half-points, the principal variation
+`e4 f2 c3 c1`, and the same visits on every line, in Node, Chromium 151, Firefox 153, and WebKit
+26.5, on plain and isolated pages. Selection calls `std::log`, whose last bit could differ between
+C libraries; here it did not.
+
+In 1,000 ms after `d4 c3` and after 10 stones, a new engine ran 0.56M and 0.60M simulations in
+Chromium, 0.54M and 0.59M in a Mozilla Firefox, 0.52M and 0.55M in WebKit, and 0.60M and 0.64M in
+Node, against 0.67M and 0.72M for the native release build with the same 64 MiB tree: 0.76 to 0.90
+of native, where minimax's searches get 0.69 to 0.70. One thread of minimax in the package that
+holds MCTS searched as many positions a second as 0.11.0's: 0.996 to 1.008 times in Chromium,
+Firefox (three sessions each), and WebKit, and 1.00 to 1.02 in Node (four positions, three runs).
+The engine file is 56 KB larger (1,148 KB, 236 KB compressed).
+
+Conclusion: the package can offer MCTS as a second, weaker opponent whose strength `maxNodes`
+fixes on every device. Nothing here changes what to try next for MCTS itself.
+
 ## 2026-12-11: does more varied data stop MCTS's value from narrowing?
 
 It stops it getting worse, and no more yet. Three nets trained like `mcts2/g001` on more varied

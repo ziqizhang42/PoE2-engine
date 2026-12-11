@@ -336,3 +336,14 @@ A request is the same as for minimax, and so is the shape of the result, with th
 - An MCTS search runs on one thread: an engine created with `threads` has one, `engine.info.threads` is 1, and it starts no Worker.
 - Each search builds its tree anew, so a reused engine returns exactly what a new engine returns, and `reset()` changes nothing for MCTS.
 - `hashMb` is the most memory the tree takes, 64 MiB by default, all of it rather than a power of two (`engine.info.hashMb` rounds up to whole MiB what it holds). A node takes 48 bytes, so 64 MiB holds 1,398,101. A simulation adds one node until the tree is full; after that, a simulation ends where it would have added one, and the search goes on.
+
+Simulations a second on the development machine, after `d4 c3` and after 10 stones, as the median of nine searches of 1,000 ms, each on a new engine in a new Worker of an isolated page (Firefox a Mozilla build, the median of three sessions):
+
+| | Chromium 151 | Firefox 153 | WebKit 26.5 | Node 24 | native release build |
+|---|---:|---:|---:|---:|---:|
+| after `d4 c3` | 0.56M (0.84) | 0.54M (0.81) | 0.52M (0.78) | 0.60M (0.90) | 0.67M |
+| after 10 stones | 0.60M (0.83) | 0.59M (0.82) | 0.55M (0.76) | 0.64M (0.89) | 0.72M |
+
+In parentheses against the native engine with a tree of the same size (`--tree-mb 64`). A browser runs MCTS at a larger share of native speed than minimax, whose share is 0.69 to 0.70 ([Speed](#speed)). So a search fills a 64 MiB tree after about 2.5 seconds; a longer one can be given a larger `hashMb`.
+
+MCTS with random playouts is much weaker than minimax with the built-in net: natively, at 100 ms a move on the shuffled `holdout-v2` book, it scored 26.6% against it in 1,000 games (95% interval 22.6% to 30.3%). Against minimax with the first net, `run1/g000`, it scored 69.0% in 200 games, and with the exploration constant of √2 it had before, it won every game against random moves and against the greedy engine and 99.5% against minimax with the `static` evaluator ([research-log.md](research-log.md), 2026-12-09 and 2026-12-11).
