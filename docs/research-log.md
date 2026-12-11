@@ -4,6 +4,42 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-11: does a line-pattern value make MCTS beat random playouts?
+
+Yes, narrowly: MCTS judging positions by minimax's net, `run2/g000`, through the win-chance
+curve, beat MCTS with random playouts. And a value of MCTS's own over the same line patterns,
+trained on the self-play games' results, comes close to that net offline.
+
+The `mcts-gate` played `--value net` against the default, random playouts, both UCB1 with c 0.5
+on build `000265-139cceed034b`, at 100 ms on the shuffled `holdout-v2` book with 6 workers and
+the alternative at 20 normalized Elo. It decided `accept_alt` after 880 games: 472 to 408, 53.6%
+(95% interval 49.0% to 58.3%), an estimated 30 normalized Elo. In 286 of the 440 opening pairs
+each side won one game.
+
+Offline, with the split and scoring of the entry below, a linear value with `mcts-v0`'s
+intercept and margin slope per ply plus `pattern-gain`'s own inputs, trained on `mcts1/g000`'s
+game results with L2 1e-5 chosen on the validation games:
+
+| Inputs besides margin and ply | Plies 0–23 | All |
+|---|---:|---:|
+| Line patterns (1,716 reversal orbits, knots at plies 0, 28, 49) | 0.373 | 0.229 |
+| Line patterns and the 19 gain summaries (knots at 0, 12, 24, 36, 49) | 0.369 | 0.219 |
+| Line patterns and the 12 ranking features | 0.373 | 0.224 |
+| Line patterns, gain summaries, and ranking features | 0.370 | 0.219 |
+| All of those and the two-ply closure | 0.370 | 0.217 |
+| Gain summaries and ranking features, no line patterns | 0.487 | 0.286 |
+| Minimax's evaluation with `run2/g000` | 0.363 | 0.208 |
+
+The line patterns carry nearly all of it; the gain summaries add a little, mostly late in the
+game, and the ranking features and the closure nothing. L2 1e-6 and 1e-7 and 1,000 iterations
+did no better. `run2/g000` was trained on minimax's labels of far more positions; 10,000 games of
+playouts teach a value of the same inputs nearly as much.
+
+Conclusion: design `mcts-v1` takes the line patterns and gain summaries into its value. The
+gate's run is in `build/eval/runs/`, its log in `build/mcts-gates/netvalue/`, and the fits in
+`build/mcts-pipeline/value-inputs/` (`patterns_fit.py`, `patterns_l2.py`,
+`patterns_ablation.py`).
+
 ## 2026-12-10: what should MCTS's value read, and learn from?
 
 Line patterns, and the game's result. On `mcts1/g000`'s own games, a value that also reads the
