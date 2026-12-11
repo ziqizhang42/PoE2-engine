@@ -3,9 +3,9 @@
 `poe2_mcts` is a second engine for the 7x7 game, a Monte Carlo tree search. It is an experiment:
 the aim is to see how the algorithm does in this game and to improve it in measured steps, not
 to make it beat minimax. By default it is UCT, and it judges a position either by a game of
-uniformly random moves (the first version, and the default) or by minimax's `pattern-gain` net.
-With a net of its own it searches by PUCT instead, as AlphaZero does ([PUCT](#puct),
-[Nets](#nets)). It uses the game's rules (`game/`), the engine protocol (`poe2_engine_stdio`),
+uniformly random moves (the first version, and the default), by minimax's `pattern-gain` net, or
+by the value of a net of its own ([Nets](#nets)). With a net of its own it can also search by
+PUCT, as AlphaZero does ([PUCT](#puct)). It uses the game's rules (`game/`), the engine protocol (`poe2_engine_stdio`),
 minimax's evaluator and nets, which it reads and does not change, and minimax's net file
 container. The browser package does not include it.
 
@@ -34,6 +34,10 @@ Each simulation takes four steps from the position being searched:
    - `net`: the net's score, the same one minimax's leaves use, as the margin. The chance of
      winning is read from the score by the curve below. With 2 empty squares or fewer the score
      is the result of perfect play, so the chance is 1 or 0.
+   - `net` with a net of an MCTS design (`--net`): as PUCT judges ([PUCT](#puct)), a full board
+     by its result and any other position by the net's value, its chance of winning. The net
+     gives no margin, so this needs `--objective win`, and the engine reports no margins and
+     no score.
 4. **Back up.** Add the result to every node on the way down.
 
 Every node keeps both results of its simulations, whatever the objective: the sum of the chances
@@ -72,7 +76,7 @@ positions, and it runs on one thread.
 
 `--selection puct` searches with a net of MCTS's own ([Nets](#nets)), which gives a position a
 value, the side to move's chance of winning, and a prior for each legal move. It needs such a net
-(`--net`), `--value net`, and `--objective win`:
+(`--net`), `--value net`, and `--objective win`, as a net of an MCTS design always does:
 
 ```bash
 build/release/engines/mcts/poe2_mcts --selection puct --value net --net <file>
@@ -100,7 +104,7 @@ one simulation, which judges the root itself, it plays the move with the highest
 |---|---|---|
 | `--objective win\|margin` | `win` | what selection maximizes |
 | `--value playout\|net` | `playout` | how a simulation judges the position it reaches |
-| `--net <file>` | built in | the net of the `net` value: a net file as minimax takes it ([nets](nets.md)), or one of an MCTS design ([Nets](#nets)), which PUCT requires |
+| `--net <file>` | built in | the net of the `net` value: a net file as minimax takes it ([nets](nets.md)), or one of an MCTS design ([Nets](#nets)), which PUCT requires and UCB1 may use |
 | `--selection ucb1\|puct` | `ucb1` | how a simulation chooses among a node's children |
 | `--exploration <c>` | 0.5 | UCB1's constant `c` above, any number from 0; 0 always takes the best mean |
 | `--puct <c>` | 1 | PUCT's constant `c`, any number from 0 |
@@ -109,8 +113,8 @@ one simulation, which judges the root itself, it plays the move with the highest
 | `--tree-mb <size>` | 256 | the most memory the tree may take, 1 through 65536 MiB |
 
 Each selection takes only its own constants: `--exploration` with PUCT, or `--puct` or
-`--first-play-reduction` with UCB1, is refused, and so is a net of an MCTS design with UCB1. The
-last `--net` given counts.
+`--first-play-reduction` with UCB1, is refused, and so is a net of an MCTS design without
+`--value net` and `--objective win`. The last `--net` given counts.
 
 ## Limits
 
@@ -164,8 +168,8 @@ bestmove d4
 
 `winrate` and `meanmargin` are the best move's, for the side to move. `nodes` is simulations.
 `lowestmargin` and `highestmargin` are the extremes of the simulations' final margins, for
-Player 1. With PUCT the first line is
-`info objective win value net selection puct winrate <rate> simulations <n> treenodes <n>
+Player 1. With a net of an MCTS design the first line is
+`info objective win value net selection <ucb1|puct> winrate <rate> simulations <n> treenodes <n>
 treecapacity <n>`, and the second has no score.
 
 The handshake and `--version` report `version`, `objective`, `value`, `net` (with the net value:
@@ -187,7 +191,8 @@ player-two bitboards in hex, one position a line, each with a move to make) and 
 position's value logit and then the policy logit of each legal move, in square order.
 `--iterations <n>` times n passes over the positions instead. `tests/fixtures/mcts-nets/<design>/`
 holds a reference net and 1,000 positions with their outputs, and the tests require every design
-the engine runs to reproduce them exactly.
+the engine runs to reproduce them exactly. The outputs of `mcts-v1`'s positions were computed by
+the training package from the rules (`poe2_training.mcts_net`), apart from the engine.
 
 ### `mcts-v0`
 
@@ -210,6 +215,39 @@ five tables, with fractional bits 10: class weights (70 × i16, `phase × 10 + c
 weights (7 × i16), opponent-gain weights (7 × i16), value intercepts (49 × i32, by ply), and
 value slopes (49 × i16, by ply). Intercepts must lie within ±2^24, which keeps every logit inside
 32 bits.
+
+### `mcts-v1`
+
+`mcts-v0`'s policy, and a value that also reads what minimax's `pattern-gain` design reads besides
+its two-ply closure: the patterns of stones on the board's lines and summaries of the gains. An
+offline study on `mcts1/g000`'s games found these the inputs that predict the result early in the
+game ([research log](research-log.md), 2026-12-10).
+
+- The value logit is `mcts-v0`'s (the ply's intercept plus the ply's slope times the margin), plus
+  a line part and a gain part.
+- The line part has one weight for each pattern a scoring line can hold, a pattern and its
+  reverse sharing one: 1,716 patterns, the 36 lines of two to seven squares in the four
+  directions. A line's pattern is a base-3 number, a digit per square along the line: 0 empty, 1
+  the side to move's stone, 2 the opponent's. The patterns of a length are numbered after those of
+  shorter lines (lengths 2 through 7 start at 0, 9, 36, 117, 360, and 1,089), and the shared
+  weights are numbered by length, then by the smaller of a pattern's number and its reverse's,
+  as minimax's `pattern-gain` numbers them. The part sums the weights of the 36 lines' patterns.
+- The gain part has a weight for each of 19 summaries of the gains, times the summary: the side
+  to move's four largest gains and the opponent's (0 for ranks beyond the legal moves), how many
+  moves gain 2, 4, 8, and 16 or more for each, whether a move is best for both, whether the
+  opponent's best move is unique, and how much the two-ply closure's choice takes from the
+  opponent's best reply (the least such amount when several moves tie for the choice), as
+  pattern-gain's gain features (`poe2_training.summaries`).
+- Each weight is given at knots of the ply, 0, 28, and 49 for lines and 0, 12, 24, 36, and 49 for
+  gains, and interpolated between the two around the ply: each part sums its inputs times the
+  two knots' weights, each scaled by the ply's distance to the other knot, and divides the sum by
+  the knots' distance once, rounding to the nearest integer with halves away from zero.
+
+The value of a turned or mirrored position is the same. The file has `mcts-v0`'s five tables and
+two more, with fractional bits 10: line weights (5,148 × i16, knot-major: `knot × 1716 +
+pattern`) and gain weights (95 × i16, knot-major: `knot × 19 + summary`), 5,425 weights in all. A
+net reads 2.3 times as long as one of `mcts-v0`: 190 to 200 ns a position against 82 on the
+reference nets' 1,000 positions (release build, 2026-12-11).
 
 ### Self-play data
 
@@ -252,7 +290,7 @@ How it fares against random, greedy, and minimax opponents: `docs/research-log.m
 
 Each of these is a possible next step, to be measured before it is kept: keeping the tree from
 one move to the next, merging turned and mirrored positions, playouts that prefer good moves,
-mixing a playout with the net's score, a short playout before the net, training its own nets
-(the pipeline is being built), threads, and the browser package. Before the browser package uses it, check that a
+mixing a playout with the net's score, a short playout before the net, threads, and the browser
+package. Before the browser package uses it, check that a
 search with a simulation limit gives the native result there: selection calls `std::log` and the
 win chance `std::exp`, whose last bit can differ between C libraries.

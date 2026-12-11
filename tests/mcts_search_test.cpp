@@ -380,11 +380,20 @@ TEST_CASE("mcts turns a higher net score into a higher chance, and surer late in
 
 namespace {
 
-[[nodiscard]] std::shared_ptr<const poe2::mcts::MctsNet> reference_mcts_net() {
+[[nodiscard]] std::shared_ptr<const poe2::mcts::MctsNet> reference_mcts_net(
+    std::string_view design = poe2::mcts::kMctsV0Design) {
   return poe2::mcts::load_any_net_file(std::filesystem::path{POE2_SOURCE_DIR} / "tests" /
-                                       "fixtures" / "mcts-nets" /
-                                       std::string{poe2::mcts::kMctsV0Design} / "reference.poe2net")
+                                       "fixtures" / "mcts-nets" / std::string{design} /
+                                       "reference.poe2net")
       .mcts;
+}
+
+[[nodiscard]] SearchOptions ucb1_with_mcts_net() {
+  return SearchOptions{
+      .value = Value::kNet,
+      .mcts_net = reference_mcts_net(poe2::mcts::kMctsV1Design),
+      .tree_bytes = poe2::mcts::kMebibyte,
+  };
 }
 
 [[nodiscard]] SearchOptions puct(std::size_t tree_bytes = poe2::mcts::kMebibyte) {
@@ -542,8 +551,10 @@ TEST_CASE("mcts with puct visits a move the net likes more first", "[mcts][searc
   REQUIRE(narrow.root_moves.size() < wide.root_moves.size());
 }
 
-TEST_CASE("mcts refuses puct without its net, the net value, and the win objective",
-          "[mcts][search][puct]") {
+TEST_CASE(
+    "mcts refuses puct without its net, and an mcts net without the net value and the win "
+    "objective",
+    "[mcts][search][puct]") {
   SearchOptions no_net = puct();
   no_net.mcts_net = nullptr;
   REQUIRE_THROWS_AS(Search{no_net}, std::invalid_argument);
@@ -556,7 +567,53 @@ TEST_CASE("mcts refuses puct without its net, the net value, and the win objecti
   margin.objective = Objective::kMargin;
   REQUIRE_THROWS_AS(Search{margin}, std::invalid_argument);
 
-  SearchOptions ucb1 = puct();
-  ucb1.selection = poe2::mcts::Selection::kUcb1;
-  REQUIRE_THROWS_AS(Search{ucb1}, std::invalid_argument);
+  SearchOptions ucb1_playouts = ucb1_with_mcts_net();
+  ucb1_playouts.value = Value::kPlayout;
+  REQUIRE_THROWS_AS(Search{ucb1_playouts}, std::invalid_argument);
+
+  SearchOptions ucb1_margin = ucb1_with_mcts_net();
+  ucb1_margin.objective = Objective::kMargin;
+  REQUIRE_THROWS_AS(Search{ucb1_margin}, std::invalid_argument);
+}
+
+TEST_CASE("mcts with ucb1 judges positions by an mcts net's value", "[mcts][search]") {
+  constexpr std::uint64_t kSimulations = 600;
+  Search search{ucb1_with_mcts_net()};
+  for (const Position& position :
+       {Position{}, position_after({"d4", "c3"}), random_position(7, 30)}) {
+    const SearchResult result = search.search(position, EngineLimits{.nodes = kSimulations});
+    require_consistent(position, result, kSimulations);
+    REQUIRE(result.lowest_margin == 0.0);
+    REQUIRE(result.highest_margin == 0.0);
+    REQUIRE(Search{ucb1_with_mcts_net()}.search(position, EngineLimits{.nodes = kSimulations}) ==
+            result);
+  }
+
+  const Position position = position_after({"d4", "c3", "e5"});
+  const EngineLimits limits{.nodes = 2000};
+  REQUIRE(search.search(position, limits) != Search{small_tree()}.search(position, limits));
+  SearchOptions other_net = ucb1_with_mcts_net();
+  other_net.mcts_net = reference_mcts_net();
+  REQUIRE(search.search(position, limits) != Search{other_net}.search(position, limits));
+}
+
+TEST_CASE("mcts with ucb1 and an mcts net finds the one winning move of a late position",
+          "[mcts][search]") {
+  int found = 0;
+  for (std::uint64_t seed = 1; found < 4 && seed < 2000; ++seed) {
+    const int empty_squares = 4 + static_cast<int>(seed % 2);
+    const Position position = random_position(seed, poe2::kCellCount - empty_squares);
+    const std::vector<ExactMove> moves = exact_moves(position);
+    if (std::ranges::count_if(moves, [](const ExactMove& move) { return move.margin > 0; }) != 1) {
+      continue;
+    }
+    ++found;
+
+    const auto winner =
+        std::ranges::find_if(moves, [](const ExactMove& move) { return move.margin > 0; });
+    Search search{ucb1_with_mcts_net()};
+    REQUIRE(best_square(search.search(position, EngineLimits{.nodes = 5000})) ==
+            winner->square_index);
+  }
+  REQUIRE(found == 4);
 }

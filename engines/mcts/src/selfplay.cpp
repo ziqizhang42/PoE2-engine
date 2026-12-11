@@ -622,7 +622,9 @@ std::string settings_text(const SelfplayOptions& options) {
             "\npuct=" + decimal(search.puct) +
             "\nfirst_play_reduction=" + decimal(search.first_play_reduction) + "\n";
   } else {
-    if (search.value == Value::kNet) {
+    if (search.mcts_net != nullptr) {
+      text += "mcts_net=" + std::string{search.mcts_net->sha256()} + "\n";
+    } else if (search.value == Value::kNet) {
       const std::shared_ptr<const minimax::Net> net =
           search.net != nullptr ? search.net : minimax::default_net();
       text += "value_net=" + std::string{net->sha256()} + "\n";

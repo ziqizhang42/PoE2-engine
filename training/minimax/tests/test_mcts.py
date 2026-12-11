@@ -13,12 +13,17 @@ from fixture import REPOSITORY, repository_temporary_directory
 from poe2_training.mcts_net import (
     CELL_COUNT,
     LOGIT_SCALE,
+    MCTS_DESIGNS,
     MCTS_V0_DESIGN,
-    MctsV0Parameters,
+    MCTS_V1_DESIGN,
+    LINE_ORBIT_COUNT,
+    MctsNetParameters,
     decode_mcts_net,
     encode_mcts_net,
+    input_gain_summaries,
     integer_outputs,
     is_mcts_net,
+    line_orbits,
     position_inputs,
     read_mcts_net,
     square_classes,
@@ -29,23 +34,28 @@ from poe2_training.mcts_training import (
     OCCUPIED_GAIN,
     MctsDataError,
     integer_parameters,
+    line_orbit_ids,
     logits,
     open_mcts_features,
     parameters_from_report,
     quantize,
+    record_gain_summaries,
+    record_inputs,
     tensors,
     train,
 )
+from poe2_training.patterns import REVERSAL_ORBITS
 from poe2_training.net_file import NetFileError, decode_net
 
-FIXTURES = REPOSITORY / "tests" / "fixtures" / "mcts-nets" / MCTS_V0_DESIGN
+MCTS_FIXTURES = REPOSITORY / "tests" / "fixtures" / "mcts-nets"
+FIXTURES = MCTS_FIXTURES / MCTS_V0_DESIGN
 REFERENCE_NET = FIXTURES / "reference.poe2net"
 MINIMAX_NET = REPOSITORY / "tests" / "fixtures" / "nets" / "pattern-gain-v1" / "reference.poe2net"
 
 
-def fixture_positions() -> list[tuple[int, int, list[int]]]:
+def fixture_positions(design: str = MCTS_V0_DESIGN) -> list[tuple[int, int, list[int]]]:
     rows = []
-    for line in (FIXTURES / "positions.txt").read_text().splitlines():
+    for line in (MCTS_FIXTURES / design / "positions.txt").read_text().splitlines():
         if not line or line.startswith("#"):
             continue
         fields = line.split()
@@ -72,7 +82,7 @@ def write_features(directory: Path, records: np.ndarray) -> None:
         f"poe2-mcts-features\nmanifest_sha256={hashlib.sha256(manifest).hexdigest()}\n")
 
 
-def planted_records(parameters: MctsV0Parameters, count: int, seed: int) -> np.ndarray:
+def planted_records(parameters: MctsNetParameters, count: int, seed: int) -> np.ndarray:
     """Random positions whose visits and results follow the planted net's outputs."""
     generator = np.random.default_rng(seed)
     records = np.zeros(count, dtype=FEATURE_DTYPE)
@@ -140,15 +150,53 @@ class MctsNetTest(unittest.TestCase):
                              {classes[square]})
 
     def test_rules_reproduce_the_engines_fixture_outputs(self) -> None:
-        parameters = read_mcts_net(REFERENCE_NET).parameters
-        for player_one, player_two, expected in fixture_positions()[::5]:
-            value, policy = integer_outputs(parameters, position_inputs(player_one, player_two))
-            self.assertEqual([value, *(policy[square] for square in sorted(policy))], expected)
+        self.assertEqual(sorted(path.name for path in MCTS_FIXTURES.iterdir()),
+                         sorted(MCTS_DESIGNS))
+        for design in MCTS_DESIGNS:
+            net = read_mcts_net(MCTS_FIXTURES / design / "reference.poe2net")
+            self.assertEqual(net.design, design)
+            self.assertEqual(net.parameters.design, design)
+            for player_one, player_two, expected in fixture_positions(design)[::5]:
+                value, policy = integer_outputs(net.parameters,
+                                                position_inputs(player_one, player_two))
+                self.assertEqual([value, *(policy[square] for square in sorted(policy))],
+                                 expected)
+
+    def test_v1_reference_net_round_trips_and_names_its_design(self) -> None:
+        path = MCTS_FIXTURES / MCTS_V1_DESIGN / "reference.poe2net"
+        net = read_mcts_net(path)
+        self.assertEqual(net.parameters.parameter_count, 5425)
+        self.assertEqual(encode_mcts_net(net.parameters, net.metadata), path.read_bytes())
+        self.assertTrue(is_mcts_net(path))
+        without = replace(net.parameters, line=None, gain=None)
+        self.assertEqual(decode_mcts_net(encode_mcts_net(without, net.metadata)).design,
+                         MCTS_V0_DESIGN)
+        with self.assertRaisesRegex(NetFileError, "both line and gain"):
+            encode_mcts_net(replace(net.parameters, gain=None), net.metadata)
+
+    def test_v1_inputs_follow_the_board(self) -> None:
+        # The empty board: every line is empty, and each player's 49 moves gain a point each.
+        empty = position_inputs(0, 0)
+        orbits = line_orbits(empty.own_stones, empty.opponent_stones)
+        self.assertEqual(len(orbits), 36)
+        self.assertEqual(input_gain_summaries(empty),
+                         (1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0))
+        # A turned or mirrored board reads the same orbits, and the stones' owners count from the
+        # side to move.
+        one, two = 1 << 0 | 1 << 1, 1 << 8 | 1 << 16
+        inputs = position_inputs(one, two)
+        turned = position_inputs(*(sum(1 << symmetric_squares(square)[3] for square in range(49)
+                                       if bits >> square & 1) for bits in (one, two)))
+        self.assertEqual(sorted(line_orbits(inputs.own_stones, inputs.opponent_stones)),
+                         sorted(line_orbits(turned.own_stones, turned.opponent_stones)))
+        self.assertEqual(input_gain_summaries(inputs), input_gain_summaries(turned))
+        self.assertNotEqual(sorted(line_orbits(inputs.own_stones, inputs.opponent_stones)),
+                            sorted(line_orbits(inputs.opponent_stones, inputs.own_stones)))
 
 
 class MctsTrainingTest(unittest.TestCase):
     def test_training_recovers_a_planted_net_and_writes_its_report(self) -> None:
-        planted = MctsV0Parameters(
+        planted = MctsNetParameters(
             square_class=tuple((index % 10) * 150 - 600 for index in range(70)),
             own_gain=(900,) * 7, opponent_gain=(500,) * 7,
             value_intercept=(-300,) * CELL_COUNT, value_slope=(80,) * CELL_COUNT)
@@ -182,6 +230,65 @@ class MctsTrainingTest(unittest.TestCase):
             self.assertEqual(round(float(value[index]) * LOGIT_SCALE), expected_value)
             for square, logit in expected_policy.items():
                 self.assertEqual(round(float(policy[index, square]) * LOGIT_SCALE), logit)
+
+    def test_v1_model_logits_are_the_engines_integers_within_its_rounding(self) -> None:
+        net = read_mcts_net(MCTS_FIXTURES / MCTS_V1_DESIGN / "reference.poe2net").parameters
+        records = planted_records(net, 60, 4)
+        orbit_ids = line_orbit_ids(records)
+        summaries = record_gain_summaries(records)
+        data = tensors(torch, records, MCTS_V1_DESIGN)
+        policy, value = logits(torch, integer_parameters(torch, net), data)
+        for index, record in enumerate(records):
+            inputs = record_inputs(record)
+            self.assertEqual(tuple(orbit_ids[index]),
+                             line_orbits(inputs.own_stones, inputs.opponent_stones))
+            self.assertEqual(tuple(int(item) for item in summaries[index]),
+                             input_gain_summaries(inputs))
+            expected_value, expected_policy = integer_outputs(net, inputs)
+            # The engine rounds the line part and the gain part once each.
+            self.assertLessEqual(abs(float(value[index]) * LOGIT_SCALE - expected_value), 1.0)
+            for square, logit in expected_policy.items():
+                self.assertEqual(round(float(policy[index, square]) * LOGIT_SCALE), logit)
+
+    def test_v1_fits_line_patterns_that_v0_cannot(self) -> None:
+        # Each orbit's weight is 400 times the side to move's stones in it less the opponent's.
+        balance = np.zeros(LINE_ORBIT_COUNT, dtype=np.int64)
+        for raw, orbit in enumerate(REVERSAL_ORBITS.raw_to_orbit):
+            length = next(length for length, offset in zip(range(7, 1, -1),
+                                                           REVERSAL_ORBITS.pattern_offsets[::-1])
+                          if raw >= offset)
+            code = raw - REVERSAL_ORBITS.pattern_offsets[length - 2]
+            digits = [code // 3 ** place % 3 for place in range(length)]
+            balance[orbit] = digits.count(1) - digits.count(2)
+        planted = MctsNetParameters(
+            square_class=tuple((index % 10) * 150 - 600 for index in range(70)),
+            own_gain=(900,) * 7, opponent_gain=(500,) * 7,
+            value_intercept=(-300,) * CELL_COUNT, value_slope=(0,) * CELL_COUNT,
+            line=tuple(int(value) for value in np.tile(400 * balance, 3)),
+            gain=(0,) * 95)
+        records = planted_records(planted, 2500, 11)
+        reports = {}
+        with repository_temporary_directory() as temporary:
+            root = Path(temporary)
+            write_features(root / "features", records)
+            for design in (MCTS_V0_DESIGN, MCTS_V1_DESIGN):
+                reports[design] = train(root / "features", root / design, l2_grid=(1e-6, 1e-2),
+                                        max_iterations=300, threads=2, design=design)
+        v1 = reports[MCTS_V1_DESIGN]
+        self.assertEqual(v1["design"], MCTS_V1_DESIGN)
+        self.assertEqual(parameters_from_report(v1).parameter_count, 5425)
+        self.assertEqual(v1["clipped_parameters"], 0)
+        self.assertIn("gain_standardization", v1["settings"])
+        self.assertNotIn("gain_standardization", reports[MCTS_V0_DESIGN]["settings"])
+        selected = next(item for item in v1["fits"] if item["l2"] == v1["selected_l2"])
+        self.assertLess(abs(v1["quantized"]["validation"]["value_log_loss"] -
+                            selected["validation"]["value_log_loss"]), 0.001)
+        # 1,500 training positions are too few for 5,148 line weights to generalize; the test
+        # asks only that v1 can express what v0 cannot.
+        least = {design: next(item for item in report["fits"] if item["l2"] == 1e-6)
+                 for design, report in reports.items()}
+        self.assertLess(least[MCTS_V1_DESIGN]["train"]["value_log_loss"],
+                        least[MCTS_V0_DESIGN]["train"]["value_log_loss"] - 0.1)
 
     def test_quantization_rounds_and_counts_clipping(self) -> None:
         parameters = {

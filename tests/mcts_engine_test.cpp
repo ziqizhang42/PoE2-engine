@@ -130,6 +130,33 @@ TEST_CASE("mcts engine with puct returns the search's move and line but no score
   REQUIRE(lines == std::vector<std::string>{poe2::mcts::search_diagnostics(expected, search)});
 }
 
+TEST_CASE("mcts engine with ucb1 and an mcts net reports no margin and no score",
+          "[mcts][engine]") {
+  const SearchOptions options{
+      .value = poe2::mcts::Value::kNet,
+      .mcts_net = reference_mcts_net(),
+      .tree_bytes = poe2::mcts::kMebibyte,
+  };
+  MctsEngine engine{options};
+  std::vector<std::string> lines;
+  const poe2::engine::InfoSink info = [&lines](std::string_view line) { lines.emplace_back(line); };
+
+  const poe2::engine::EngineResult result =
+      engine.choose_move(poe2::Position{}, poe2::engine::EngineLimits{.nodes = 300}, info);
+  poe2::mcts::Search search{options};
+  const poe2::mcts::SearchResult expected =
+      search.search(poe2::Position{}, poe2::engine::EngineLimits{.nodes = 300});
+
+  REQUIRE(result.best_move == expected.best_move);
+  REQUIRE_FALSE(result.score.has_value());
+  REQUIRE(result.principal_variation == expected.principal_variation);
+  REQUIRE(lines == std::vector<std::string>{poe2::mcts::search_diagnostics(expected, search)});
+  REQUIRE(lines.front().starts_with("objective win value net selection ucb1 winrate "));
+  REQUIRE(lines.front().ends_with(" simulations 300 treenodes 301 treecapacity " +
+                                  std::to_string(search.node_capacity())));
+  REQUIRE(lines.front().find("margin") == std::string::npos);
+}
+
 TEST_CASE("mcts diagnostics name the best move's results and the tree", "[mcts][engine]") {
   const poe2::mcts::Search search{SearchOptions{
       .objective = poe2::mcts::Objective::kMargin,

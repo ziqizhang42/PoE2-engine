@@ -7,6 +7,7 @@
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,6 +21,9 @@
 namespace poe2::mcts {
 
 inline constexpr std::string_view kMctsV0Design = "mcts-v0";
+// mcts-v0 plus a value that reads the patterns of stones on the scoring lines and summaries of
+// the gains.
+inline constexpr std::string_view kMctsV1Design = "mcts-v1";
 
 // The squares of the board fall into 10 classes under its turns and mirrors.
 inline constexpr std::size_t kSquareClassCount = 10;
@@ -34,6 +38,16 @@ inline constexpr double kLogitScale = 1 << kLogitFractionalBits;
 // Keeps every logit well inside 32 bits (see net.cpp).
 inline constexpr std::int32_t kMaximumValueIntercept = std::int32_t{1} << 24;
 
+// mcts-v1's value has one weight for each pattern of stones a scoring line can hold, a pattern and
+// its reverse sharing one, and one for each of 19 summaries of the gains. Each weight is given at
+// knots of the ply and interpolated between them.
+inline constexpr std::size_t kScoringLineCount = 36;
+inline constexpr std::size_t kLinePatternCount = 3276;
+inline constexpr std::size_t kLinePatternOrbitCount = 1716;
+inline constexpr std::size_t kGainSummaryCount = 19;
+inline constexpr std::array<std::uint8_t, 3> kLineKnots{{0, 28, 49}};
+inline constexpr std::array<std::uint8_t, 5> kGainKnots{{0, 12, 24, 36, 49}};
+
 // The class of each square, numbered in the order the classes first appear by square index: a1
 // is class 0, b1 class 1, and so on.
 [[nodiscard]] const std::array<std::uint8_t, kCellCount>& square_classes() noexcept;
@@ -42,8 +56,18 @@ inline constexpr std::int32_t kMaximumValueIntercept = std::int32_t{1} << 24;
   return static_cast<std::size_t>(ply / kPliesPerPhase);
 }
 
-// Every learned value of design mcts-v0, in file order.
-struct MctsV0Parameters {
+// The weights mcts-v1 adds to mcts-v0's value, in file order.
+struct ValuePatternParameters {
+  // Knot-major: [knot * kLinePatternOrbitCount + orbit].
+  std::array<std::int16_t, kLineKnots.size() * kLinePatternOrbitCount> line{};
+  // Knot-major: [knot * kGainSummaryCount + summary], each times the summary.
+  std::array<std::int16_t, kGainKnots.size() * kGainSummaryCount> gain{};
+
+  friend bool operator==(const ValuePatternParameters&, const ValuePatternParameters&) = default;
+};
+
+// Every learned value of a net, in file order.
+struct MctsNetParameters {
   // [phase * kSquareClassCount + class].
   std::array<std::int16_t, kPhaseCount * kSquareClassCount> square_class{};
   // Per phase, times the points the side to move would gain on the square.
@@ -54,8 +78,10 @@ struct MctsV0Parameters {
   std::array<std::int32_t, kValuePlyCount> value_intercept{};
   // Per ply, times the side to move's margin in half-points after the handicap.
   std::array<std::int16_t, kValuePlyCount> value_slope{};
+  // Present in design mcts-v1 only.
+  std::optional<ValuePatternParameters> value_patterns;
 
-  friend bool operator==(const MctsV0Parameters&, const MctsV0Parameters&) = default;
+  friend bool operator==(const MctsNetParameters&, const MctsNetParameters&) = default;
 };
 
 // A net's integer outputs for one position that is not over, all in units of 2^-10.
@@ -70,9 +96,11 @@ struct NetOutput {
 
 class MctsNet final {
  public:
-  MctsNet(std::string sha256, minimax::NetMetadata metadata, const MctsV0Parameters& parameters);
+  MctsNet(std::string sha256, minimax::NetMetadata metadata, const MctsNetParameters& parameters);
 
-  [[nodiscard]] std::string_view design() const noexcept { return kMctsV0Design; }
+  [[nodiscard]] std::string_view design() const noexcept {
+    return parameters_.value_patterns.has_value() ? kMctsV1Design : kMctsV0Design;
+  }
   [[nodiscard]] std::string_view sha256() const noexcept { return sha256_; }
   // The first 12 hex digits of the file's SHA-256.
   [[nodiscard]] std::string_view id() const noexcept {
@@ -81,7 +109,7 @@ class MctsNet final {
   [[nodiscard]] std::string_view name() const noexcept;
   [[nodiscard]] std::string_view metadata_value(std::string_view key) const noexcept;
   [[nodiscard]] const minimax::NetMetadata& metadata() const noexcept { return metadata_; }
-  [[nodiscard]] const MctsV0Parameters& parameters() const noexcept { return parameters_; }
+  [[nodiscard]] const MctsNetParameters& parameters() const noexcept { return parameters_; }
 
   // Evaluates positions[i] into outputs[i]. Every position must have a legal move. A search
   // passes one position at a time; a net that runs faster on many at once can take more without
@@ -91,8 +119,13 @@ class MctsNet final {
  private:
   std::string sha256_;
   minimax::NetMetadata metadata_;
-  MctsV0Parameters parameters_;
+  MctsNetParameters parameters_;
 };
+
+// The orbit of each pattern a scoring line can hold, numbered as minimax's pattern-gain numbers
+// them (docs/nets.md): a line's pattern counts the side to move's stones as 1 and the
+// opponent's as 2, a base-3 digit per cell along the line, after the patterns of shorter lines.
+[[nodiscard]] const std::array<std::uint16_t, kLinePatternCount>& line_pattern_orbits() noexcept;
 
 // The side to move's margin in half-points after Player 2's handicap: the value's input.
 [[nodiscard]] Score side_to_move_margin(const Position& position) noexcept;
@@ -113,7 +146,7 @@ class MctsNet final {
 // Throws minimax::NetError with the reason.
 [[nodiscard]] std::shared_ptr<const MctsNet> parse_mcts_net(std::span<const std::uint8_t> bytes);
 [[nodiscard]] std::vector<std::uint8_t> serialize_mcts_net(const minimax::NetMetadata& metadata,
-                                                           const MctsV0Parameters& parameters);
+                                                           const MctsNetParameters& parameters);
 
 // A net file of either engine's designs.
 struct LoadedNet {

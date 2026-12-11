@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "poe2/mcts/net.hpp"
 #include "poe2/minimax/evaluation.hpp"
 #include "search_internal.hpp"
 
@@ -157,6 +158,10 @@ class TreeSearch final {
       return outcome_of_final_margin(play_out(position, random_));
     }
 
+    if (options_.mcts_net != nullptr) {
+      return judge_by_mcts_net(position);
+    }
+
     const Bitboard legal_moves = position.legal_moves();
     const int empty_squares = std::popcount(legal_moves);
     const minimax::FixedEvaluation score =
@@ -169,6 +174,18 @@ class TreeSearch final {
       return Outcome{.win = win, .margin = score};
     }
     return Outcome{.win = 1.0 - win, .margin = -std::int64_t{score}};
+  }
+
+  // As PUCT judges: a full board by its result, any other position by the net's value. The net
+  // gives no margin, which the win objective does not read.
+  [[nodiscard]] Outcome judge_by_mcts_net(const Position& position) const {
+    if (position.legal_moves() == 0) {
+      return Outcome{.win = win_value(final_margin(position)), .margin = 0};
+    }
+    NetOutput output;
+    options_.mcts_net->evaluate(std::span{&position, 1}, std::span{&output, 1});
+    const double win = value_win_chance(output.value_logit);
+    return Outcome{.win = position.side_to_move() == Player::kOne ? win : 1.0 - win, .margin = 0};
   }
 
   [[nodiscard]] std::uint32_t select_child(std::uint32_t parent) const noexcept {
@@ -295,13 +312,12 @@ double win_chance(double score, int empty_squares) noexcept {
 namespace {
 
 [[nodiscard]] SearchOptions checked(const SearchOptions& options) {
-  if (options.selection == Selection::kPuct) {
-    if (options.mcts_net == nullptr || options.value != Value::kNet ||
-        options.objective != Objective::kWin) {
-      throw std::invalid_argument{"PUCT needs an MCTS net, the net value, and the win objective"};
-    }
-  } else if (options.mcts_net != nullptr) {
-    throw std::invalid_argument{"an MCTS net needs PUCT"};
+  if (options.mcts_net != nullptr &&
+      (options.value != Value::kNet || options.objective != Objective::kWin)) {
+    throw std::invalid_argument{"an MCTS net needs the net value and the win objective"};
+  }
+  if (options.selection == Selection::kPuct && options.mcts_net == nullptr) {
+    throw std::invalid_argument{"PUCT needs an MCTS net"};
   }
   return options;
 }

@@ -13,17 +13,26 @@ import numpy as np
 
 from .mcts_net import (
     CELL_COUNT,
+    GAIN_KNOTS,
+    GAIN_SUMMARY_COUNT,
+    LINE_KNOTS,
+    LINE_ORBIT_COUNT,
     LOGIT_SCALE,
     MAXIMUM_VALUE_INTERCEPT,
+    MCTS_DESIGNS,
     MCTS_V0_DESIGN,
+    MCTS_V1_DESIGN,
     PHASE_COUNT,
     PLIES_PER_PHASE,
     SQUARE_CLASS_COUNT,
-    MctsV0Parameters,
+    MctsNetParameters,
     PositionInputs,
+    scoring_lines,
     square_classes,
     validate_parameters,
 )
+from .patterns import REVERSAL_ORBITS
+from .summaries import fit_standardization, gain_summaries, phase_interpolation
 from .shared import (
     complete_json_report,
     git_provenance,
@@ -113,17 +122,20 @@ def open_mcts_features(directory: Path) -> MctsFeatures:
 
 
 def record_inputs(record: np.void) -> PositionInputs:
-    """Return what mcts-v0 reads from one feature record."""
+    """Return what an MCTS net reads from one feature record."""
     def gains(field: str) -> tuple[int | None, ...]:
         return tuple(None if gain == OCCUPIED_GAIN else int(gain) for gain in record[field])
 
+    first = int(record["ply"]) % 2 == 0
+    one, two = int(record["player_one"]), int(record["player_two"])
     return PositionInputs(ply=int(record["ply"]), own_gains=gains("own_gains"),
-                          opponent_gains=gains("opponent_gains"), margin=int(record["margin"]))
+                          opponent_gains=gains("opponent_gains"), margin=int(record["margin"]),
+                          own_stones=one if first else two, opponent_stones=two if first else one)
 
 
 @dataclass(frozen=True)
 class Tensors:
-    """One split's records as the model reads them."""
+    """One split's records as the model reads them; mcts-v1's inputs only for that design."""
 
     legal: Any
     own: Any
@@ -134,14 +146,49 @@ class Tensors:
     margin: Any
     value_target: Any
     weight: Any
+    orbits: Any = None
+    line_phase: Any = None
+    summaries: Any = None
+    gain_phase: Any = None
 
 
-def tensors(torch: Any, records: np.ndarray) -> Tensors:
+def line_orbit_ids(records: np.ndarray) -> np.ndarray:
+    """Return each record's 36 line-pattern orbits, from the side to move's point of view."""
+    first = records["ply"] % 2 == 0
+    own = np.where(first, records["player_one"], records["player_two"])
+    opponent = np.where(first, records["player_two"], records["player_one"])
+    ids = np.empty((len(records), len(scoring_lines())), dtype=np.int64)
+    for index, line in enumerate(scoring_lines()):
+        code = np.zeros(len(records), dtype=np.int64)
+        for place, square in enumerate(line):
+            shift = np.uint64(square)
+            digit = ((own >> shift) & np.uint64(1)) + 2 * ((opponent >> shift) & np.uint64(1))
+            code += digit.astype(np.int64) * 3 ** place
+        offset = REVERSAL_ORBITS.pattern_offsets[len(line) - 2]
+        ids[:, index] = REVERSAL_ORBITS.raw_to_orbit[offset + code]
+    return ids
+
+
+def record_gain_summaries(records: np.ndarray) -> np.ndarray:
+    """Return each record's 19 gain summaries, as mcts-v1 reads them."""
+    return gain_summaries(records["own_gains"], records["opponent_gains"])
+
+
+def tensors(torch: Any, records: np.ndarray, design: str = MCTS_V0_DESIGN) -> Tensors:
     """Return the inputs and targets of records; each counts as often as the games reached it."""
     legal = records["own_gains"] != OCCUPIED_GAIN
     visits = records["visits"].astype(np.float64)
     ply = records["ply"].astype(np.int64)
     float64 = torch.float64
+    patterns = {}
+    if design == MCTS_V1_DESIGN:
+        plies = np.arange(CELL_COUNT)
+        patterns = {
+            "orbits": torch.from_numpy(line_orbit_ids(records)),
+            "line_phase": torch.from_numpy(phase_interpolation(plies, LINE_KNOTS)[ply]),
+            "summaries": torch.from_numpy(record_gain_summaries(records)),
+            "gain_phase": torch.from_numpy(phase_interpolation(plies, GAIN_KNOTS)[ply]),
+        }
     return Tensors(
         legal=torch.from_numpy(legal),
         own=torch.from_numpy(np.where(legal, records["own_gains"], 0).astype(np.float64)),
@@ -154,15 +201,21 @@ def tensors(torch: Any, records: np.ndarray) -> Tensors:
         value_target=torch.from_numpy(
             records["result_sum"].astype(np.float64) / (2.0 * records["count"])),
         weight=torch.as_tensor(records["count"].astype(np.float64), dtype=float64),
+        **patterns,
     )
 
 
-PARAMETER_SHAPES = {
+V0_PARAMETER_SHAPES = {
     "square_class": (PHASE_COUNT, SQUARE_CLASS_COUNT),
     "own_gain": (PHASE_COUNT,),
     "opponent_gain": (PHASE_COUNT,),
     "value_intercept": (CELL_COUNT,),
     "value_slope": (CELL_COUNT,),
+}
+PARAMETER_SHAPES = {
+    MCTS_V0_DESIGN: V0_PARAMETER_SHAPES,
+    MCTS_V1_DESIGN: {**V0_PARAMETER_SHAPES, "line": (len(LINE_KNOTS), LINE_ORBIT_COUNT),
+                     "gain": (len(GAIN_KNOTS), GAIN_SUMMARY_COUNT)},
 }
 
 
@@ -174,6 +227,10 @@ def logits(torch: Any, parameters: dict[str, Any], data: Tensors) -> tuple[Any, 
               parameters["own_gain"][phase, None] * data.own +
               parameters["opponent_gain"][phase, None] * data.opponent)
     value = parameters["value_intercept"][data.ply] + parameters["value_slope"][data.ply] * data.margin
+    if "line" in parameters:
+        per_knot = torch.nn.functional.embedding_bag(data.orbits, parameters["line"].T, mode="sum")
+        value = value + (per_knot * data.line_phase).sum(dim=1)
+        value = value + ((data.summaries @ parameters["gain"].T) * data.gain_phase).sum(dim=1)
     return policy, value
 
 
@@ -191,19 +248,48 @@ def losses(torch: Any, policy: Any, value: Any, data: Tensors) -> tuple[Any, Any
     return ((data.weight * policy_loss).sum() / total, (data.weight * value_loss).sum() / total)
 
 
-def fit(torch: Any, data: Tensors, l2: float, max_iterations: int) -> tuple[dict[str, Any], int]:
+@dataclass(frozen=True)
+class GainScaling:
+    """The train split's count-weighted center and scale of each gain summary. The fit regularizes
+    weights on standardized summaries, so that one L2 suits summaries of every range, and
+    returns them as weights on the summaries themselves, with the centers moved into the
+    intercepts."""
+
+    center: Any
+    scale: Any
+
+
+def gain_scaling(torch: Any, data: Tensors) -> GainScaling:
+    """Return the train split's standardization of the gain summaries."""
+    standardization = fit_standardization(data.summaries.numpy(), weights=data.weight.numpy())
+    return GainScaling(center=torch.from_numpy(standardization.center),
+                       scale=torch.from_numpy(standardization.scale))
+
+
+def fit(torch: Any, data: Tensors, l2: float, max_iterations: int,
+        design: str = MCTS_V0_DESIGN,
+        scaling: GainScaling | None = None) -> tuple[dict[str, Any], int]:
     """Minimize the training loss, a convex function, by L-BFGS from zero."""
     # Margins run to tens of half-points, so the optimizer moves slopes in units of
     # MARGIN_SCALE per half-point, which keeps them on the scale of the other parameters.
     raw = {name: torch.zeros(shape, dtype=torch.float64, requires_grad=True)
-           for name, shape in PARAMETER_SHAPES.items()}
+           for name, shape in PARAMETER_SHAPES[design].items()}
     optimizer = torch.optim.LBFGS(
         list(raw.values()), lr=1.0, max_iter=max_iterations, history_size=50,
         tolerance_grad=1e-10, tolerance_change=1e-14, line_search_fn="strong_wolfe")
     regularized = ("square_class", "own_gain", "opponent_gain", "value_slope")
+    if design == MCTS_V1_DESIGN:
+        assert scaling is not None
+        regularized = (*regularized, "line", "gain")
+        knots_by_ply = torch.from_numpy(phase_interpolation(np.arange(CELL_COUNT), GAIN_KNOTS))
 
     def model() -> dict[str, Any]:
-        return {**raw, "value_slope": raw["value_slope"] / MARGIN_SCALE}
+        result = {**raw, "value_slope": raw["value_slope"] / MARGIN_SCALE}
+        if design == MCTS_V1_DESIGN:
+            centered = (raw["gain"] * (scaling.center / scaling.scale)).sum(dim=1)
+            result["gain"] = raw["gain"] / scaling.scale
+            result["value_intercept"] = raw["value_intercept"] - knots_by_ply @ centered
+        return result
 
     def closure() -> Any:
         optimizer.zero_grad()
@@ -211,7 +297,8 @@ def fit(torch: Any, data: Tensors, l2: float, max_iterations: int) -> tuple[dict
         policy, value = logits(torch, parameters, data)
         policy_loss, value_loss = losses(torch, policy, value, data)
         loss = policy_loss + value_loss + l2 * sum(
-            (parameters[name] ** 2).sum() for name in regularized)
+            (raw[name] ** 2).sum() if name == "gain" else (parameters[name] ** 2).sum()
+            for name in regularized)
         loss.backward()
         return loss
 
@@ -220,7 +307,7 @@ def fit(torch: Any, data: Tensors, l2: float, max_iterations: int) -> tuple[dict
     return {name: value.detach() for name, value in model().items()}, int(iterations)
 
 
-def quantize(parameters: dict[str, Any]) -> tuple[MctsV0Parameters, int]:
+def quantize(parameters: dict[str, Any]) -> tuple[MctsNetParameters, int]:
     """Return the net's integers, logits in units of 2^-10, and how many were clipped."""
     clipped = 0
 
@@ -236,22 +323,26 @@ def quantize(parameters: dict[str, Any]) -> tuple[MctsV0Parameters, int]:
         return tuple(values)
 
     weight = (-(1 << 15), (1 << 15) - 1)
-    result = MctsV0Parameters(
+    patterns = {}
+    if "line" in parameters:
+        patterns = {"line": scaled("line", *weight), "gain": scaled("gain", *weight)}
+    result = MctsNetParameters(
         square_class=scaled("square_class", *weight),
         own_gain=scaled("own_gain", *weight),
         opponent_gain=scaled("opponent_gain", *weight),
         value_intercept=scaled("value_intercept", -MAXIMUM_VALUE_INTERCEPT,
                                MAXIMUM_VALUE_INTERCEPT),
         value_slope=scaled("value_slope", *weight),
+        **patterns,
     )
     validate_parameters(result)
     return result, clipped
 
 
-def integer_parameters(torch: Any, parameters: MctsV0Parameters) -> dict[str, Any]:
+def integer_parameters(torch: Any, parameters: MctsNetParameters) -> dict[str, Any]:
     """Return a net's integers as the natural-unit tensors the model reads."""
     return {name: torch.tensor(getattr(parameters, name), dtype=torch.float64).reshape(shape) /
-            LOGIT_SCALE for name, shape in PARAMETER_SHAPES.items()}
+            LOGIT_SCALE for name, shape in PARAMETER_SHAPES[parameters.design].items()}
 
 
 def metrics(torch: Any, parameters: dict[str, Any], data: Tensors) -> dict[str, float]:
@@ -299,19 +390,21 @@ def split_records(records: np.ndarray, split: str) -> np.ndarray:
 
 
 def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[float, ...],
-          max_iterations: int, threads: int) -> dict[str, Any]:
+          max_iterations: int, threads: int, design: str = MCTS_V0_DESIGN) -> dict[str, Any]:
     """Train on the train split, pick L2 by validation loss, and write the training report."""
     import torch
 
+    _require(design in MCTS_DESIGNS, f"unknown MCTS net design: {design}")
     torch.set_num_threads(threads)
     features = open_mcts_features(features_directory)
-    train_data = tensors(torch, split_records(features.records, "train"))
-    validation_data = tensors(torch, split_records(features.records, "validation"))
+    train_data = tensors(torch, split_records(features.records, "train"), design)
+    validation_data = tensors(torch, split_records(features.records, "validation"), design)
+    scaling = gain_scaling(torch, train_data) if design == MCTS_V1_DESIGN else None
     root = reserve_report_directory(output_directory, TRAINING_SCHEMA)
     fits = []
     best: tuple[float, float, dict[str, Any]] | None = None
     for l2 in l2_grid:
-        parameters, iterations = fit(torch, train_data, l2, max_iterations)
+        parameters, iterations = fit(torch, train_data, l2, max_iterations, design, scaling)
         validation = metrics(torch, parameters, validation_data)
         fits.append({"l2": l2, "iterations": iterations,
                      "train": metrics(torch, parameters, train_data),
@@ -323,14 +416,18 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
     _, selected_l2, selected = best
     integers, clipped = quantize(selected)
     quantized = integer_parameters(torch, integers)
+    settings = {"l2_grid": list(l2_grid), "max_iterations": max_iterations,
+                "weighting": "count", "selection": "validation policy cross-entropy plus "
+                                                   "value log loss"}
+    if scaling is not None:
+        settings["gain_standardization"] = {"center": scaling.center.tolist(),
+                                            "scale": scaling.scale.tolist()}
     report = {
         "schema": TRAINING_SCHEMA, "schema_version": TRAINING_SCHEMA_VERSION,
-        "created_at_utc": now_utc(), "design": MCTS_V0_DESIGN,
+        "created_at_utc": now_utc(), "design": design,
         "git": git_provenance(), "training_source_sha256": training_source_digest(),
         "runtime": {**runtime_provenance(torch, torch.device("cpu")), "threads": threads},
-        "settings": {"l2_grid": list(l2_grid), "max_iterations": max_iterations,
-                     "weighting": "count", "selection": "validation policy cross-entropy plus "
-                                                        "value log loss"},
+        "settings": settings,
         "features": {
             "directory": str(features.directory), "manifest_sha256": features.manifest_sha256,
             "features_sha256": features.features_sha256, "corpus": features.manifest["corpus"],
@@ -339,7 +436,7 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
         "fits": fits,
         "selected_l2": selected_l2,
         "float_parameters": {name: value.flatten().tolist() for name, value in selected.items()},
-        "parameters": {name: list(getattr(integers, name)) for name in PARAMETER_SHAPES},
+        "parameters": {name: list(getattr(integers, name)) for name in PARAMETER_SHAPES[design]},
         "clipped_parameters": clipped,
         "quantized": {
             "train": metrics(torch, quantized, train_data),
@@ -350,12 +447,15 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
     return report
 
 
-def parameters_from_report(report: dict[str, Any]) -> MctsV0Parameters:
+def parameters_from_report(report: dict[str, Any]) -> MctsNetParameters:
     """Return the integer net a training report selected."""
+    design = report.get("design")
     tables = report.get("parameters")
-    _require(isinstance(tables, dict) and set(tables) == set(PARAMETER_SHAPES),
+    _require(design in MCTS_DESIGNS and isinstance(tables, dict) and
+             set(tables) == set(PARAMETER_SHAPES[design]),
              "MCTS training report has no net parameters")
-    parameters = MctsV0Parameters(**{name: tuple(tables[name]) for name in PARAMETER_SHAPES})
+    parameters = MctsNetParameters(**{name: tuple(tables[name])
+                                      for name in PARAMETER_SHAPES[design]})
     validate_parameters(parameters)
     return parameters
 
@@ -374,9 +474,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--l2", type=_floats, default=DEFAULT_L2)
     parser.add_argument("--max-iterations", type=int, default=DEFAULT_MAX_ITERATIONS)
     parser.add_argument("--threads", type=int, default=DEFAULT_THREADS)
+    parser.add_argument("--design", choices=MCTS_DESIGNS, default=MCTS_V0_DESIGN)
     arguments = parser.parse_args(argv)
     report = train(arguments.features, arguments.output_dir, l2_grid=arguments.l2,
-                   max_iterations=arguments.max_iterations, threads=arguments.threads)
+                   max_iterations=arguments.max_iterations, threads=arguments.threads,
+                   design=arguments.design)
     selected = next(item for item in report["fits"] if item["l2"] == report["selected_l2"])
     validation = report["quantized"]["validation"]
     print(f"mcts_training l2={report['selected_l2']} iterations={selected['iterations']} "

@@ -62,8 +62,10 @@ std::string search_diagnostics(const SearchResult& result, const Search& search)
   line += objective_name(search.options().objective);
   line += " value ";
   line += value_name(search.options().value);
-  if (search.options().selection == Selection::kPuct) {
-    line += " selection puct";
+  // An MCTS net's value has no margin to report.
+  if (search.mcts_net() != nullptr) {
+    line += " selection ";
+    line += selection_name(search.options().selection);
     if (!result.root_moves.empty()) {
       line += " winrate " + format_fixed(result.root_moves.front().win_rate, 4);
     }
@@ -107,7 +109,7 @@ engine::EngineResult MctsEngine::choose_move(const Position& position,
       .nodes = result.simulations,
       .principal_variation = result.principal_variation,
   };
-  if (!result.root_moves.empty() && search_.options().selection == Selection::kUcb1) {
+  if (!result.root_moves.empty() && search_.mcts_net() == nullptr) {
     engine_result.score = static_cast<Score>(std::lround(result.root_moves.front().mean_margin));
   }
   return engine_result;

@@ -68,9 +68,12 @@ tables of the same names override them key by key:
 | | `workers` | 6 | threads that play games; not fingerprinted, since it changes no byte |
 | | `chunk_games` | 1000 | games of one chunk, the unit a stopped run resumes from |
 | | `tree_mb` | 64 | the search's tree memory |
-| `search` | `puct` | 1.0 | PUCT's constant, when a net searches: in self-play and in gates |
+| `search` | `selection` | `puct` | how a net searches, in self-play and in gates: `puct` with its priors and values, or `ucb1` with its values ([mcts.md](mcts.md#search)) |
+| | `puct` | 1.0 | PUCT's constant |
 | | `first_play_reduction` | 0 | PUCT's first-play reduction |
-| `training` | `l2` | `[1e-6, 1e-4, 1e-2]` | L2 strengths tried; validation loss picks one |
+| | `exploration` | 0.5 | UCB1's constant |
+| `training` | `design` | `mcts-v0` | the net's design ([mcts.md](mcts.md#nets)) |
+| | `l2` | `[1e-6, 1e-4, 1e-2]` | L2 strengths tried; validation loss picks one |
 | | `max_iterations` | 500 | L-BFGS iterations of each fit |
 | | `threads` | 8 | PyTorch threads |
 | `candidate_validation` | `samples` | 2048 | test positions compared with the engine |
@@ -83,7 +86,14 @@ tables of the same names override them key by key:
 
 Self-play by `playouts` uses no search table, so a change to `[defaults.search]` changes only
 the stages where a net searches: every candidate and gate, and the self-play of generations
-taught by a net.
+taught by a net. A recipe may not set the constants of the selection it does not use. The
+settings added after `mcts1` (`selection`, `exploration`, `design`) enter fingerprints and
+records only when they differ from their defaults, so `mcts1` keeps its own.
+
+For `mcts-v1`, training standardizes the 19 gain summaries by their count-weighted mean and
+spread over the train split, so that one L2 strength suits summaries of every range, and turns
+the fitted weights back into weights on the summaries themselves, moving the means into the
+intercepts; the report records the standardization.
 
 ## Stages
 
@@ -93,7 +103,7 @@ Each generation runs six stages, each a create-only artifact under the run folde
 |---|---|---|
 | `selfplay:<g>:chunk:<begin>-<end>` | `datasets/<g>/chunks/chunk-…` | plays games [begin, end) ([mcts-data.md](mcts-data.md)) |
 | `selfplay:<g>:corpus` | `datasets/<g>/corpus` | merges the chunks by position and splits them |
-| `selfplay:<g>:features` | `datasets/<g>/features` | the `mcts-v0` inputs of each position |
+| `selfplay:<g>:features` | `datasets/<g>/features` | each position's stones, gains, margin, visits, and results ([mcts-data.md](mcts-data.md)) |
 | `iteration:<g>:training` | `iterations/<g>/training` | fits the net on the train split (`poe2_training.mcts_training`) |
 | `iteration:<g>:candidate` | `iterations/<g>/candidate` | exports and checks the net |
 | `iteration:<g>:engine-gate` | `iterations/<g>/engine-gate` | plays the net against its parent's |
@@ -129,7 +139,8 @@ whatever it decided. It authenticates every artifact of the generation again, th
 - the net as `models/candidate-sha256-<digest>.poe2net`, beside minimax's, and a record of it
   (`.json`, schema `poe2-archived-mcts-model`): its lineage, its self-play and search settings,
   its training, its validation and test metrics, and its benchmarks;
-- one row in `models/mcts-index.csv`, MCTS's counterpart of `models/index.csv`.
+- one row in `models/mcts-index.csv`, MCTS's counterpart of `models/index.csv`. Its `puct`
+  column is empty for a run that searches by UCB1, whose constant is in the model's record.
 
 A generation taught by an earlier one is promoted after it. Record each in its own commit, as
 a minimax gate is: `record mcts-training-gate result for mcts1/g000 vs playouts`.

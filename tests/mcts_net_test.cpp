@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cmath>
 #include <cstddef>
@@ -35,8 +37,8 @@ namespace {
   return fs::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "mcts-nets";
 }
 
-[[nodiscard]] fs::path reference_net_path() {
-  return mcts_net_fixtures() / std::string{poe2::mcts::kMctsV0Design} / "reference.poe2net";
+[[nodiscard]] fs::path reference_net_path(std::string_view design = poe2::mcts::kMctsV0Design) {
+  return mcts_net_fixtures() / std::string{design} / "reference.poe2net";
 }
 
 [[nodiscard]] std::vector<std::uint8_t> read_bytes(const fs::path& path) {
@@ -45,8 +47,9 @@ namespace {
   return {std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
 }
 
-[[nodiscard]] std::shared_ptr<const MctsNet> reference_net() {
-  return poe2::mcts::parse_mcts_net(read_bytes(reference_net_path()));
+[[nodiscard]] std::shared_ptr<const MctsNet> reference_net(
+    std::string_view design = poe2::mcts::kMctsV0Design) {
+  return poe2::mcts::parse_mcts_net(read_bytes(reference_net_path(design)));
 }
 
 [[nodiscard]] Position position_from_bitboards(Bitboard player_one, Bitboard player_two) {
@@ -191,13 +194,64 @@ TEST_CASE("mcts net files carry their name and identity and have one encoding", 
   REQUIRE(net->id() == net->sha256().substr(0, 12));
   REQUIRE(poe2::mcts::serialize_mcts_net(net->metadata(), net->parameters()) == bytes);
 
-  poe2::mcts::MctsV0Parameters changed = net->parameters();
+  poe2::mcts::MctsNetParameters changed = net->parameters();
   changed.value_slope.back() = static_cast<std::int16_t>(changed.value_slope.back() + 1);
   const std::shared_ptr<const MctsNet> other =
       poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "test/net"}}, changed));
   REQUIRE(other->parameters() == changed);
   REQUIRE(other->name() == "test/net");
   REQUIRE(other->sha256() != net->sha256());
+}
+
+TEST_CASE("an mcts-v1 net carries its line and gain weights and has one encoding", "[mcts][net]") {
+  const std::vector<std::uint8_t> bytes = read_bytes(reference_net_path(poe2::mcts::kMctsV1Design));
+  const std::shared_ptr<const MctsNet> net = poe2::mcts::parse_mcts_net(bytes);
+  REQUIRE(net->design() == poe2::mcts::kMctsV1Design);
+  REQUIRE(net->name() == "reference/mcts-v1");
+  REQUIRE(net->parameters().value_patterns.has_value());
+  REQUIRE(poe2::mcts::serialize_mcts_net(net->metadata(), net->parameters()) == bytes);
+
+  poe2::mcts::MctsNetParameters changed = net->parameters();
+  if (changed.value_patterns.has_value()) {
+    std::int16_t& last_gain_weight = changed.value_patterns->gain.back();
+    last_gain_weight = static_cast<std::int16_t>(last_gain_weight + 1);
+  }
+  const std::shared_ptr<const MctsNet> other =
+      poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "test/net"}}, changed));
+  REQUIRE(other->parameters() == changed);
+
+  // Without its line and gain weights, the same net is one of design mcts-v0.
+  poe2::mcts::MctsNetParameters without = net->parameters();
+  without.value_patterns.reset();
+  REQUIRE(poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "x"}}, without))
+              ->design() == poe2::mcts::kMctsV0Design);
+
+  constexpr std::size_t kFirstTableSizeOffset = 56;
+  constexpr std::size_t kLineTableSizeOffset =
+      kFirstTableSizeOffset + (std::size_t{5} * sizeof(std::uint32_t));
+  std::vector<std::uint8_t> sizes = bytes;
+  ++sizes[kLineTableSizeOffset];
+  require_rejected(resealed(sizes), "net table sizes do not match design mcts-v1");
+}
+
+TEST_CASE("an mcts-v1 net numbers line patterns as minimax's pattern-gain does", "[mcts][net]") {
+  // A pattern-gain net whose first knot's weight for each orbit is the orbit's number shows its
+  // numbering in its lookup table at ply 0, which holds 28 times that knot's weight.
+  poe2::minimax::PatternGainParameters parameters;
+  parameters.line_knots = poe2::minimax::kPatternGainLineKnots;
+  parameters.gain_knots = poe2::minimax::kPatternGainKnots;
+  for (std::size_t orbit = 0; orbit < poe2::minimax::kPatternGainOrbitCount; ++orbit) {
+    parameters.line_weights[orbit] = static_cast<std::int16_t>(orbit);
+  }
+  const poe2::minimax::Net minimax_net{"0", {{"name", "orbits"}}, parameters};
+  const auto& numerators = minimax_net.pattern_gain().line_weights.front();
+  const auto& orbits = poe2::mcts::line_pattern_orbits();
+  static_assert(poe2::mcts::kLinePatternCount == poe2::minimax::kPatternGainRawPatternCount);
+  static_assert(poe2::mcts::kLinePatternOrbitCount == poe2::minimax::kPatternGainOrbitCount);
+  for (std::size_t pattern = 0; pattern < orbits.size(); ++pattern) {
+    REQUIRE(numerators[pattern] == 28 * std::int32_t{orbits[pattern]});
+  }
+  REQUIRE(std::ranges::max(orbits) + 1 == poe2::mcts::kLinePatternOrbitCount);
 }
 
 TEST_CASE("mcts nets the engine cannot run are refused", "[mcts][net]") {
@@ -218,7 +272,7 @@ TEST_CASE("mcts nets the engine cannot run are refused", "[mcts][net]") {
   ++damaged[kFirstTableSizeOffset + 40];
   require_rejected(damaged, "net file is damaged");
 
-  poe2::mcts::MctsV0Parameters parameters = reference_net()->parameters();
+  poe2::mcts::MctsNetParameters parameters = reference_net()->parameters();
   parameters.value_intercept.front() = poe2::mcts::kMaximumValueIntercept + 1;
   require_rejected(poe2::mcts::serialize_mcts_net({{"name", "x"}}, parameters),
                    "net value intercepts must lie within +/-2^24");
@@ -232,7 +286,7 @@ TEST_CASE("mcts nets the engine cannot run are refused", "[mcts][net]") {
                                std::string{poe2::minimax::kPatternGainDesign} / "reference.poe2net";
   require_rejected(read_bytes(minimax_net),
                    "net design \"pattern-gain-v1\" is not supported by this engine (supported: "
-                   "mcts-v0)");
+                   "mcts-v0, mcts-v1)");
   const auto refused = poe2::minimax::try_parse_net(valid);
   REQUIRE_FALSE(refused.has_value());
   REQUIRE(refused.error() ==
@@ -268,7 +322,7 @@ TEST_CASE("mcts loads a net of either engine's designs and names every design it
     REQUIRE(std::string{error.what()} ==
             "net file " + path.string() +
                 ": net design \"ncts-v0\" is not supported by this engine (supported: "
-                "pattern-gain-v1, pattern-gain-v2, mcts-v0)");
+                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1)");
   }
   fs::remove(path);
 
@@ -277,7 +331,8 @@ TEST_CASE("mcts loads a net of either engine's designs and names every design it
 }
 
 TEST_CASE("an mcts net turns its policy with the board and keeps its value", "[mcts][net]") {
-  const std::shared_ptr<const MctsNet> net = reference_net();
+  const std::string_view design = GENERATE(from_range(poe2::mcts::supported_mcts_net_designs()));
+  const std::shared_ptr<const MctsNet> net = reference_net(design);
   for (const Position& position : random_positions(5, 60)) {
     const NetOutput output = evaluate(*net, position);
     for (const poe2::Symmetry symmetry : poe2::kAllSymmetries) {
@@ -297,7 +352,8 @@ TEST_CASE("an mcts net turns its policy with the board and keeps its value", "[m
 }
 
 TEST_CASE("an mcts net evaluates many positions as it does each alone", "[mcts][net]") {
-  const std::shared_ptr<const MctsNet> net = reference_net();
+  const std::string_view design = GENERATE(from_range(poe2::mcts::supported_mcts_net_designs()));
+  const std::shared_ptr<const MctsNet> net = reference_net(design);
   const std::vector<Position> positions = random_positions(6, 40);
   std::vector<NetOutput> outputs(positions.size());
   net->evaluate(positions, outputs);

@@ -18,9 +18,9 @@ namespace {
       .string();
 }
 
-[[nodiscard]] std::string reference_mcts_net() {
+[[nodiscard]] std::string reference_mcts_net(std::string_view design = poe2::mcts::kMctsV0Design) {
   return (std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "mcts-nets" /
-          std::string{poe2::mcts::kMctsV0Design} / "reference.poe2net")
+          std::string{design} / "reference.poe2net")
       .string();
 }
 
@@ -165,23 +165,42 @@ TEST_CASE("mcts options read puct and its net", "[mcts][cli][puct]") {
   REQUIRE(bounds.has_value());
 }
 
+TEST_CASE("mcts options read ucb1 with an mcts net's value", "[mcts][cli]") {
+  std::string error;
+  const std::optional<poe2::mcts::SearchOptions> options =
+      parse({"--value", "net", "--net", reference_mcts_net(poe2::mcts::kMctsV1Design),
+             "--exploration", "0.25"},
+            error);
+  if (!options.has_value()) {
+    FAIL("ucb1 with an mcts net should parse: " + error);
+    return;
+  }
+  REQUIRE(options->selection == poe2::mcts::Selection::kUcb1);
+  REQUIRE(options->mcts_net != nullptr);
+  REQUIRE(options->mcts_net->design() == poe2::mcts::kMctsV1Design);
+  REQUIRE(options->net == nullptr);
+  REQUIRE(options->exploration == 0.25);
+  REQUIRE(error.empty());
+}
+
 TEST_CASE("mcts options refuse settings that do not go together", "[mcts][cli][puct]") {
   const std::string mcts_net = reference_mcts_net();
   const std::string minimax_net = reference_net(poe2::minimax::kPatternGainDesign);
   require_rejected({"--selection", "puct", "--value", "net"},
-                   "--selection puct needs a net of design mcts-v0 (--net)");
+                   "--selection puct needs a net of an MCTS design (--net)");
   require_rejected({"--selection", "puct", "--value", "net", "--net", minimax_net},
-                   "--selection puct needs a net of design mcts-v0 (--net)");
+                   "--selection puct needs a net of an MCTS design (--net)");
   require_rejected({"--selection", "puct", "--net", mcts_net},
-                   "--selection puct needs --value net");
+                   "a net of design mcts-v0 needs --value net");
   require_rejected(
       {"--selection", "puct", "--value", "net", "--net", mcts_net, "--objective", "margin"},
-      "--selection puct needs --objective win");
+      "a net of design mcts-v0 needs --objective win");
   require_rejected(
       {"--selection", "puct", "--value", "net", "--net", mcts_net, "--exploration", "0.5"},
       "--exploration is a setting of --selection ucb1");
-  require_rejected({"--value", "net", "--net", mcts_net},
-                   "a net of design mcts-v0 needs --selection puct");
+  require_rejected({"--net", mcts_net}, "a net of design mcts-v0 needs --value net");
+  require_rejected({"--value", "net", "--net", mcts_net, "--objective", "margin"},
+                   "a net of design mcts-v0 needs --objective win");
   require_rejected({"--puct", "1"}, "--puct is a setting of --selection puct");
   require_rejected({"--selection", "ucb1", "--first-play-reduction", "0"},
                    "--first-play-reduction is a setting of --selection puct");

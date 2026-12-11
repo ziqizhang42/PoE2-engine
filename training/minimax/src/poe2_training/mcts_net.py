@@ -1,4 +1,5 @@
-"""Read and write MCTS nets of design mcts-v0, and compute their outputs from the rules."""
+"""Read and write MCTS nets of designs mcts-v0 and mcts-v1, and compute their outputs from the
+rules."""
 
 from __future__ import annotations
 
@@ -8,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+
+import numpy as np
 
 from .net_file import (
     CONTAINER_VERSION,
@@ -19,9 +22,14 @@ from .net_file import (
     decode_metadata,
     encode_metadata,
 )
+from .patterns import REVERSAL_ORBIT_COUNT, REVERSAL_ORBITS
+from .summaries import GAIN_SUMMARY_NAMES, OCCUPIED_GAIN, gain_summaries
 
 MCTS_V0_DESIGN = "mcts-v0"
-MCTS_DESIGNS = (MCTS_V0_DESIGN,)
+# mcts-v0 plus a value that reads the patterns of stones on the scoring lines and summaries of
+# the gains.
+MCTS_V1_DESIGN = "mcts-v1"
+MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN)
 # Logits count 2^-10.
 FRACTIONAL_BITS = 10
 LOGIT_SCALE = 1 << FRACTIONAL_BITS
@@ -32,27 +40,51 @@ PLIES_PER_PHASE = 7
 SQUARE_CLASS_COUNT = 10
 PLAYER_TWO_HANDICAP_HALF_POINTS = 11
 MAXIMUM_VALUE_INTERCEPT = 1 << 24
+LINE_KNOTS = (0, 28, 49)
+GAIN_KNOTS = (0, 12, 24, 36, 49)
+LINE_ORBIT_COUNT = REVERSAL_ORBIT_COUNT
+GAIN_SUMMARY_COUNT = len(GAIN_SUMMARY_NAMES)
 # Square-class weights (i16, phase-major), own-gain and opponent-gain weights (i16, by phase),
-# value intercepts (i32, by ply), and value slopes (i16, by ply).
-TABLE_SIZES = (PHASE_COUNT * SQUARE_CLASS_COUNT, PHASE_COUNT, PHASE_COUNT, CELL_COUNT, CELL_COUNT)
-_TABLE_CODES = "hhhih"
-PARAMETER_COUNT = sum(TABLE_SIZES)
+# value intercepts (i32, by ply), and value slopes (i16, by ply); mcts-v1 adds line weights and
+# gain weights (i16, knot-major).
+V0_TABLE_SIZES = (PHASE_COUNT * SQUARE_CLASS_COUNT, PHASE_COUNT, PHASE_COUNT, CELL_COUNT,
+                  CELL_COUNT)
+V1_TABLE_SIZES = V0_TABLE_SIZES + (len(LINE_KNOTS) * LINE_ORBIT_COUNT,
+                                   len(GAIN_KNOTS) * GAIN_SUMMARY_COUNT)
+TABLE_SIZES = {MCTS_V0_DESIGN: V0_TABLE_SIZES, MCTS_V1_DESIGN: V1_TABLE_SIZES}
+_TABLE_CODES = "hhhihhh"
+_TABLE_LABELS = ("square-class weights", "own-gain weights", "opponent-gain weights",
+                 "value intercepts", "value slopes", "line weights", "gain weights")
 _DIRECTIONS = ((0, 1), (1, 0), (1, 1), (1, -1))
 
 
 @dataclass(frozen=True)
-class MctsV0Parameters:
-    """Integer parameters of one mcts-v0 net, in file order."""
+class MctsNetParameters:
+    """Integer parameters of one MCTS net, in file order; mcts-v1 alone has line and gain
+    weights."""
 
     square_class: tuple[int, ...]
     own_gain: tuple[int, ...]
     opponent_gain: tuple[int, ...]
     value_intercept: tuple[int, ...]
     value_slope: tuple[int, ...]
+    line: tuple[int, ...] | None = None
+    gain: tuple[int, ...] | None = None
+
+    @property
+    def design(self) -> str:
+        return MCTS_V0_DESIGN if self.line is None else MCTS_V1_DESIGN
+
+    @property
+    def parameter_count(self) -> int:
+        return sum(TABLE_SIZES[self.design])
 
     def tables(self) -> tuple[tuple[int, ...], ...]:
-        return (self.square_class, self.own_gain, self.opponent_gain, self.value_intercept,
-                self.value_slope)
+        tables = (self.square_class, self.own_gain, self.opponent_gain, self.value_intercept,
+                  self.value_slope)
+        if self.line is None or self.gain is None:
+            return tables
+        return (*tables, self.line, self.gain)
 
 
 @dataclass(frozen=True)
@@ -60,7 +92,7 @@ class MctsNetFile:
     """One decoded MCTS net file and its identity."""
 
     design: str
-    parameters: MctsV0Parameters
+    parameters: MctsNetParameters
     metadata: dict[str, str]
     sha256: str
 
@@ -103,34 +135,36 @@ def phase_of_ply(ply: int) -> int:
     return min(ply // PLIES_PER_PHASE, PHASE_COUNT - 1)
 
 
-def validate_parameters(parameters: MctsV0Parameters) -> None:
-    labels = ("square-class weights", "own-gain weights", "opponent-gain weights",
-              "value intercepts", "value slopes")
-    for values, size, label in zip(parameters.tables(), TABLE_SIZES, labels, strict=True):
+def validate_parameters(parameters: MctsNetParameters) -> None:
+    _require((parameters.line is None) == (parameters.gain is None),
+             "an mcts-v1 net has both line and gain weights")
+    tables = parameters.tables()
+    for values, size, label in zip(tables, TABLE_SIZES[parameters.design], _TABLE_LABELS,
+                                   strict=False):
         _require(len(values) == size, f"net {label} must contain {size} values")
         _require(all(isinstance(value, int) and not isinstance(value, bool) for value in values),
                  f"net {label} must be integers")
-    _require(all(-(1 << 15) <= value < (1 << 15) for table in (
-        parameters.square_class, parameters.own_gain, parameters.opponent_gain,
-        parameters.value_slope) for value in table), "net weights must fit int16")
+    _require(all(-(1 << 15) <= value < (1 << 15) for index, table in enumerate(tables)
+                 if index != 3 for value in table), "net weights must fit int16")
     _require(all(-MAXIMUM_VALUE_INTERCEPT <= value <= MAXIMUM_VALUE_INTERCEPT
                  for value in parameters.value_intercept),
              "net value intercepts must lie within +/-2^24")
 
 
-def encode_mcts_net(parameters: MctsV0Parameters, metadata: Mapping[str, str]) -> bytes:
-    """Return the canonical bytes of an mcts-v0 net file."""
+def encode_mcts_net(parameters: MctsNetParameters, metadata: Mapping[str, str]) -> bytes:
+    """Return the canonical bytes of an MCTS net file of the parameters' design."""
     validate_parameters(parameters)
+    sizes = TABLE_SIZES[parameters.design]
     metadata_bytes = encode_metadata(metadata)
-    design = MCTS_V0_DESIGN.encode()
+    design = parameters.design.encode()
     header = (MAGIC + struct.pack("<II", CONTAINER_VERSION,
-                                  FIXED_HEADER_BYTES + 4 * len(TABLE_SIZES) + 4) +
+                                  FIXED_HEADER_BYTES + 4 * len(sizes) + 4) +
               design + bytes(DESIGN_BYTES - len(design)) +
-              struct.pack("<II", FRACTIONAL_BITS, len(TABLE_SIZES)) +
-              struct.pack(f"<{len(TABLE_SIZES)}I", *TABLE_SIZES) +
+              struct.pack("<II", FRACTIONAL_BITS, len(sizes)) +
+              struct.pack(f"<{len(sizes)}I", *sizes) +
               struct.pack("<I", len(metadata_bytes)))
     tables = b"".join(struct.pack(f"<{len(table)}{code}", *table)
-                      for table, code in zip(parameters.tables(), _TABLE_CODES, strict=True))
+                      for table, code in zip(parameters.tables(), _TABLE_CODES, strict=False))
     body = header + tables + metadata_bytes
     return body + hashlib.sha256(body).digest()
 
@@ -157,16 +191,16 @@ def decode_mcts_net(data: bytes) -> MctsNetFile:
     (metadata_size,) = struct.unpack_from("<I", data, 56 + 4 * table_count)
     _require(fractional_bits == FRACTIONAL_BITS,
              f"net design {design} requires {FRACTIONAL_BITS} fractional bits")
-    _require(tuple(sizes) == TABLE_SIZES, f"net table sizes do not match design {design}")
+    _require(tuple(sizes) == TABLE_SIZES[design], f"net table sizes do not match design {design}")
     offset = header_bytes
     tables = []
-    for size, code in zip(sizes, _TABLE_CODES, strict=True):
+    for size, code in zip(sizes, _TABLE_CODES, strict=False):
         width = struct.calcsize(code)
         _require(offset + size * width <= len(body), "net file is truncated")
         tables.append(tuple(struct.unpack_from(f"<{size}{code}", body, offset)))
         offset += size * width
     _require(offset + metadata_size == len(body), "net file size does not match its header")
-    parameters = MctsV0Parameters(*tables)
+    parameters = MctsNetParameters(*tables)
     validate_parameters(parameters)
     return MctsNetFile(design=design, parameters=parameters,
                        metadata=decode_metadata(body[offset:]),
@@ -225,12 +259,14 @@ def score(cells: set[tuple[int, int]]) -> int:
 
 @dataclass(frozen=True)
 class PositionInputs:
-    """What mcts-v0 reads from a position, from the side to move's point of view."""
+    """What an MCTS net reads from a position, from the side to move's point of view."""
 
     ply: int
     own_gains: tuple[int | None, ...]
     opponent_gains: tuple[int | None, ...]
     margin: int
+    own_stones: int
+    opponent_stones: int
 
 
 def position_inputs(player_one: int, player_two: int) -> PositionInputs:
@@ -253,10 +289,88 @@ def position_inputs(player_one: int, player_two: int) -> PositionInputs:
         own.append(one_gain if first else two_gain)
         opponent.append(two_gain if first else one_gain)
     return PositionInputs(ply=ply, own_gains=tuple(own), opponent_gains=tuple(opponent),
-                          margin=player_one_margin if first else -player_one_margin)
+                          margin=player_one_margin if first else -player_one_margin,
+                          own_stones=player_one if first else player_two,
+                          opponent_stones=player_two if first else player_one)
 
 
-def integer_outputs(parameters: MctsV0Parameters,
+@cache
+def scoring_lines() -> tuple[tuple[int, ...], ...]:
+    """Return the squares of every line of two or more squares in the four directions."""
+    lines = []
+    for row_step, column_step in _DIRECTIONS:
+        for row in range(BOARD_SIZE):
+            for column in range(BOARD_SIZE):
+                previous = (row - row_step, column - column_step)
+                if 0 <= previous[0] < BOARD_SIZE and 0 <= previous[1] < BOARD_SIZE:
+                    continue
+                line = []
+                next_row, next_column = row, column
+                while 0 <= next_row < BOARD_SIZE and 0 <= next_column < BOARD_SIZE:
+                    line.append(next_row * BOARD_SIZE + next_column)
+                    next_row += row_step
+                    next_column += column_step
+                if len(line) >= 2:
+                    lines.append(tuple(line))
+    return tuple(lines)
+
+
+def line_orbits(own_stones: int, opponent_stones: int) -> tuple[int, ...]:
+    """Return each scoring line's pattern orbit: a base-3 digit per square along the line, 1 for
+    the side to move's stone and 2 for the opponent's, after the patterns of shorter lines."""
+    orbits = []
+    for line in scoring_lines():
+        code = 0
+        for place, square in enumerate(line):
+            digit = 1 if own_stones >> square & 1 else 2 if opponent_stones >> square & 1 else 0
+            code += digit * 3 ** place
+        offset = REVERSAL_ORBITS.pattern_offsets[len(line) - 2]
+        orbits.append(int(REVERSAL_ORBITS.raw_to_orbit[offset + code]))
+    return tuple(orbits)
+
+
+def input_gain_summaries(inputs: PositionInputs) -> tuple[int, ...]:
+    """Return the 19 gain summaries mcts-v1 reads, as integers."""
+    def row(gains: tuple[int | None, ...]) -> np.ndarray:
+        return np.array([[OCCUPIED_GAIN if gain is None else gain for gain in gains]],
+                        dtype=np.int16)
+
+    summaries = gain_summaries(row(inputs.own_gains), row(inputs.opponent_gains))[0]
+    return tuple(int(value) for value in summaries)
+
+
+def knot_bracket(knots: tuple[int, ...], ply: int) -> tuple[int, int, int, int]:
+    """Return the lower knot's index, the ply's distances to the upper and from the lower knot,
+    and the knots' distance."""
+    upper = 1
+    while ply > knots[upper]:
+        upper += 1
+    return upper - 1, knots[upper] - ply, ply - knots[upper - 1], knots[upper] - knots[upper - 1]
+
+
+def rounded_divide(numerator: int, denominator: int) -> int:
+    """Divide and round to the nearest integer, ties away from zero."""
+    magnitude = (abs(numerator) + denominator // 2) // denominator
+    return -magnitude if numerator < 0 else magnitude
+
+
+def pattern_value(parameters: MctsNetParameters, inputs: PositionInputs) -> int:
+    """Return what mcts-v1's line and gain weights add to the value logit."""
+    if parameters.line is None or parameters.gain is None:
+        return 0
+    lower, to_upper, from_lower, span = knot_bracket(LINE_KNOTS, inputs.ply)
+    line_sum = sum(to_upper * parameters.line[lower * LINE_ORBIT_COUNT + orbit] +
+                   from_lower * parameters.line[(lower + 1) * LINE_ORBIT_COUNT + orbit]
+                   for orbit in line_orbits(inputs.own_stones, inputs.opponent_stones))
+    value = rounded_divide(line_sum, span)
+    lower, to_upper, from_lower, span = knot_bracket(GAIN_KNOTS, inputs.ply)
+    gain_sum = sum(summary * (to_upper * parameters.gain[lower * GAIN_SUMMARY_COUNT + index] +
+                              from_lower * parameters.gain[(lower + 1) * GAIN_SUMMARY_COUNT + index])
+                   for index, summary in enumerate(input_gain_summaries(inputs)))
+    return value + rounded_divide(gain_sum, span)
+
+
+def integer_outputs(parameters: MctsNetParameters,
                     inputs: PositionInputs) -> tuple[int, dict[int, int]]:
     """Return the value logit and each legal square's policy logit, as the engine computes them."""
     phase = phase_of_ply(inputs.ply)
@@ -270,5 +384,6 @@ def integer_outputs(parameters: MctsV0Parameters,
                           parameters.own_gain[phase] * own +
                           parameters.opponent_gain[phase] * opponent)
     value = (parameters.value_intercept[inputs.ply] +
-             parameters.value_slope[inputs.ply] * inputs.margin)
+             parameters.value_slope[inputs.ply] * inputs.margin +
+             pattern_value(parameters, inputs))
     return value, policy

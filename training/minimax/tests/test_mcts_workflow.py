@@ -89,6 +89,16 @@ class MctsRecipeTest(MctsRecipeFixture):
             "--selection", "puct", "--value", "net", "--puct", "1.5", "--net", "parent.poe2net",
             "--tree-mb", "64"])
 
+    def test_ucb1_searches_with_the_parents_value(self) -> None:
+        config = self.chain(CHAIN.replace("puct = 1.5", 'selection = "ucb1"\nexploration = 0.25'))
+        first, second = config.generations
+        self.assertEqual(first.gate.new_engine_args,
+                         "--selection ucb1 --value net --exploration 0.25")
+        self.assertEqual(first.gate.base_engine_args, "")
+        self.assertEqual(engine_arguments(second, Path("parent.poe2net")), [
+            "--selection", "ucb1", "--value", "net", "--exploration", "0.25", "--net",
+            "parent.poe2net", "--tree-mb", "64"])
+
     def test_recipe_errors_are_refused(self) -> None:
         cases = {
             "an earlier generation": CHAIN.replace('parent = "g000"', 'parent = "g009"'),
@@ -97,6 +107,12 @@ class MctsRecipeTest(MctsRecipeFixture):
             "unknown keys": CHAIN.replace("chunk_games = 20", "chunk_games = 20\nnodes = 3"),
             "games must be even": CHAIN + "\n[defaults.engine_gate]\ngames = 21\n",
             "non-negative integer": CHAIN.replace("games = 30", "games = -1"),
+            "selection ucb1 does not use": CHAIN.replace("puct = 1.5",
+                                                         'puct = 1.5\nselection = "ucb1"'),
+            "selection puct does not use": CHAIN.replace("puct = 1.5",
+                                                         "puct = 1.5\nexploration = 1.0"),
+            "must be puct or ucb1": CHAIN.replace("puct = 1.5", 'selection = "uct"'),
+            "design must be one of": CHAIN + '\n[defaults.training]\ndesign = "mcts-v9"\n',
         }
         for message, body in cases.items():
             with self.subTest(message=message), self.assertRaisesRegex(
@@ -112,6 +128,19 @@ class MctsRecipeTest(MctsRecipeFixture):
         workers = stage_fingerprints(self.chain(CHAIN.replace(
             "chunk_games = 20", "chunk_games = 20\nworkers = 3")))
         self.assertEqual(workers, before)
+
+    def test_later_settings_at_their_defaults_keep_fingerprints(self) -> None:
+        before = stage_fingerprints(self.chain())
+        named = CHAIN.replace("puct = 1.5", 'puct = 1.5\nselection = "puct"\nexploration = 0.5')
+        named += '\n[defaults.training]\ndesign = "mcts-v0"\n'
+        self.assertEqual(stage_fingerprints(self.chain(named)), before)
+
+    def test_the_design_moves_only_the_training_stages(self) -> None:
+        before = stage_fingerprints(self.chain())
+        after = stage_fingerprints(self.chain(
+            CHAIN + '\n[defaults.training]\ndesign = "mcts-v1"\n'))
+        changed = {stage for stage in before if before[stage] != after[stage]}
+        self.assertEqual(changed, {"iteration:g000:training", "iteration:g001:training"})
 
     def test_the_puct_constant_moves_only_the_stages_that_search_with_a_net(self) -> None:
         before = stage_fingerprints(self.chain())

@@ -1,4 +1,4 @@
-"""Export a trained mcts-v0 net and check it against the engine before it plays."""
+"""Export a trained MCTS net and check it against the engine before it plays."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import numpy as np
 
 from .mcts_net import (
     CELL_COUNT,
-    MctsV0Parameters,
+    MctsNetParameters,
     encode_mcts_net,
     integer_outputs,
     position_inputs,
@@ -89,7 +89,7 @@ def _engine_outputs(text: str, positions: list[tuple[int, int]]) -> list[list[in
     return [[int(item) for item in line.split()] for line in lines]
 
 
-def _record_outputs(parameters: MctsV0Parameters, record: np.void) -> list[int]:
+def _record_outputs(parameters: MctsNetParameters, record: np.void) -> list[int]:
     """The integer outputs of a feature record, computed from its gains as the engine does."""
     value, policy = integer_outputs(parameters, record_inputs(record))
     return [value, *(policy[square] for square in sorted(policy))]
@@ -144,7 +144,8 @@ def check(features_directory: Path, net_path: Path, inference_binary: Path, *, s
     started = time.perf_counter()
     _infer(inference_binary, net_path, positions, benchmark_iterations)
     seconds = time.perf_counter() - started
-    test_metrics = metrics(torch, integer_parameters(torch, net.parameters), tensors(torch, test))
+    test_metrics = metrics(torch, integer_parameters(torch, net.parameters),
+                           tensors(torch, test, net.design))
     return {
         "net_sha256": net.sha256, "parity_positions": len(positions),
         "symmetry_positions": len(symmetry_positions) * SYMMETRY_COUNT,

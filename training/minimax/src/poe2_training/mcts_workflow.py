@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .mcts_net import MCTS_V0_DESIGN, PARAMETER_COUNT, read_mcts_net
+from .mcts_net import MCTS_DESIGNS, MCTS_V0_DESIGN, read_mcts_net
 from .net_file import FILE_SUFFIX, NetFileError
 from .shared import (
     atomic_write_bytes,
@@ -106,10 +106,13 @@ class SelfplaySettings:
 
 @dataclass(frozen=True)
 class SearchSettings:
-    """How a net searches, in self-play and in gates."""
+    """How a net searches, in self-play and in gates: PUCT with the net's priors and values, or
+    UCB1 with the net's values."""
 
     puct: float = 1.0
     first_play_reduction: float = 0.0
+    selection: str = "puct"
+    exploration: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -117,6 +120,29 @@ class TrainingSettings:
     l2: tuple[float, ...] = (1e-6, 1e-4, 1e-2)
     max_iterations: int = 500
     threads: int = 8
+    design: str = MCTS_V0_DESIGN
+
+
+# Settings added after the first run. Records and fingerprints hold one only when it differs from
+# its default, so that a recipe that names none keeps its fingerprints and commands.
+_LATER_SEARCH_SETTINGS = ("selection", "exploration")
+_LATER_TRAINING_SETTINGS = ("design",)
+
+
+def _recorded(settings: Any, later: tuple[str, ...]) -> dict[str, Any]:
+    defaults = type(settings)()
+    return {key: value for key, value in asdict(settings).items()
+            if key not in later or value != getattr(defaults, key)}
+
+
+def search_record(search: SearchSettings) -> dict[str, Any]:
+    """Return a search's settings as fingerprints and records hold them."""
+    return _recorded(search, _LATER_SEARCH_SETTINGS)
+
+
+def training_record(training: TrainingSettings) -> dict[str, Any]:
+    """Return a training's settings as fingerprints and records hold them."""
+    return _recorded(training, _LATER_TRAINING_SETTINGS)
 
 
 @dataclass(frozen=True)
@@ -274,6 +300,8 @@ def _repository_path(repository: Path, value: Path, label: str) -> Path:
 
 
 def _engine_arguments(search: SearchSettings) -> str:
+    if search.selection == "ucb1":
+        return f"--selection ucb1 --value net --exploration {search.exploration!r}"
     arguments = f"--selection puct --value net --puct {search.puct!r}"
     if search.first_play_reduction:
         arguments += f" --first-play-reduction {search.first_play_reduction!r}"
@@ -375,12 +403,21 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  selfplay.chunk_games > 0 and selfplay.tree_mb > 0 and
                  selfplay.temperature_plies <= 49, f"{label}.selfplay is out of range")
         search = _settings(SearchSettings, _merged(defaults, table, "search"), f"{label}.search")
-        _require(search.puct > 0.0 and search.first_play_reduction <= 1.0,
-                 f"{label}.search is out of range")
+        _require(search.puct > 0.0 and search.first_play_reduction <= 1.0 and
+                 search.exploration >= 0.0, f"{label}.search is out of range")
+        _require(search.selection in ("puct", "ucb1"),
+                 f"{label}.search.selection must be puct or ucb1")
+        unused = (("puct", "first_play_reduction") if search.selection == "ucb1" else
+                  ("exploration",))
+        _require(all(getattr(search, key) == getattr(SearchSettings(), key) for key in unused),
+                 f"{label}.search sets {' and '.join(unused)}, which selection "
+                 f"{search.selection} does not use")
         training = _settings(TrainingSettings, _merged(defaults, table, "training"),
                              f"{label}.training")
         _require(training.max_iterations > 0 and training.threads > 0,
                  f"{label}.training is out of range")
+        _require(training.design in MCTS_DESIGNS,
+                 f"{label}.training.design must be one of {', '.join(MCTS_DESIGNS)}")
         candidate = _settings(CandidateSettings, _merged(defaults, table, "candidate_validation"),
                               f"{label}.candidate_validation")
         candidate = replace(candidate, opening_book=_repository_path(
@@ -422,7 +459,7 @@ def stage_definitions(config: MctsConfig) -> dict[str, Any]:
             "teacher": generation.parent,
             **{key: value for key, value in asdict(generation.selfplay).items()
                if key != "workers"},
-            "search": None if generation.taught_by_playouts else asdict(generation.search),
+            "search": None if generation.taught_by_playouts else search_record(generation.search),
         }
         for begin, end in generation.chunk_ranges():
             result[chunk_stage(generation, begin, end)] = {"selfplay": selfplay,
@@ -430,10 +467,11 @@ def stage_definitions(config: MctsConfig) -> dict[str, Any]:
         result[f"selfplay:{generation.name}:corpus"] = {"selfplay": selfplay}
         result[f"selfplay:{generation.name}:features"] = {"corpus": generation.name}
         result[f"iteration:{generation.name}:training"] = {
-            "dataset": generation.name, **asdict(generation.training)}
+            "dataset": generation.name, **training_record(generation.training)}
         result[f"iteration:{generation.name}:candidate"] = {
             **asdict(generation.candidate), "net_name": net_name(config, generation),
-            "teacher": _teacher_name(config, generation), "search": asdict(generation.search)}
+            "teacher": _teacher_name(config, generation),
+            "search": search_record(generation.search)}
         result[f"iteration:{generation.name}:engine-gate"] = {
             **match_settings(generation.gate), "parent": generation.parent}
     return result
@@ -532,6 +570,11 @@ def authenticate_corpus(config: MctsConfig, generation: Generation,
     if teacher_sha256 is None:
         _require(settings.get("selection") == "ucb1" and settings.get("value") == "playout",
                  "self-play corpus was not played by random playouts")
+    elif generation.search.selection == "ucb1":
+        _require(settings.get("selection") == "ucb1" and settings.get("value") == "net" and
+                 settings.get("mcts_net") == teacher_sha256 and
+                 float(settings.get("exploration", "nan")) == generation.search.exploration,
+                 "self-play corpus was not played by the parent's net")
     else:
         _require(settings.get("selection") == "puct" and
                  settings.get("mcts_net") == teacher_sha256 and
@@ -563,7 +606,8 @@ def authenticate_training(generation: Generation, features: dict[str, Any]) -> d
              "MCTS training read other features")
     settings = report["settings"]
     _require(settings["l2_grid"] == list(generation.training.l2) and
-             settings["max_iterations"] == generation.training.max_iterations,
+             settings["max_iterations"] == generation.training.max_iterations and
+             report["design"] == generation.training.design,
              "MCTS training settings differ from the recipe")
     return {"report_sha256": digest, "selected_l2": report["selected_l2"],
             "validation": report["quantized"]["validation"]}
@@ -777,12 +821,14 @@ class MctsRunner(WorkflowRunner):
         settings = generation.training
 
         def create(attempt: int) -> None:
+            design = ([] if settings.design == MCTS_V0_DESIGN else
+                      ["--design", settings.design])
             self._command(stage, "train", [
                 self._python(), "-m", "poe2_training.mcts_training", "--features",
                 str(generation.features_directory), "--output-dir",
                 str(generation.training_directory), "--l2",
                 ",".join(repr(value) for value in settings.l2), "--max-iterations",
-                str(settings.max_iterations), "--threads", str(settings.threads)],
+                str(settings.max_iterations), "--threads", str(settings.threads), *design],
                 attempt=attempt)
 
         return self._run_simple(stage, generation.training_directory, "MCTS training", features,
@@ -827,7 +873,7 @@ class MctsRunner(WorkflowRunner):
                 *_engine_arguments(generation.search).split()], attempt=attempt))
             complete_json_report(root, CANDIDATE_SCHEMA, {
                 "schema": CANDIDATE_SCHEMA, "schema_version": 1, "created_at_utc": now_utc(),
-                "git_commit": self.commit, "design": MCTS_V0_DESIGN,
+                "git_commit": self.commit, "design": generation.training.design,
                 "training_report_sha256": training["report_sha256"],
                 "features": features, "net": exported, "check": check, "search": search,
             }, error_type=MctsWorkflowError)
@@ -966,13 +1012,17 @@ def print_plan(config: MctsConfig) -> None:
     print(f"  preset: {config.build_preset}")
     for generation in config.generations:
         settings = generation.selfplay
+        search = generation.search
         teacher = (f"{PLAYOUTS} (UCB1, random playouts)" if generation.taught_by_playouts else
-                   f"{config.name}/{generation.parent} by PUCT, c={generation.search.puct!r}")
+                   f"{config.name}/{generation.parent} by UCB1 with its value, "
+                   f"c={search.exploration!r}" if search.selection == "ucb1" else
+                   f"{config.name}/{generation.parent} by PUCT, c={search.puct!r}")
         print(f"generation {generation.name}: parent={generation.parent}")
         print(f"  self-play: {settings.games} games of {settings.simulations} simulations, "
               f"temperature for {settings.temperature_plies} plies, "
               f"{len(generation.chunk_ranges())} chunks, teacher {teacher}")
-        print(f"  training: mcts-v0, l2 {', '.join(repr(value) for value in generation.training.l2)}")
+        print(f"  training: {generation.training.design}, "
+              f"l2 {', '.join(repr(value) for value in generation.training.l2)}")
         print(f"  candidate: {config.recorded_path(generation.net_path)} named "
               f"{net_name(config, generation)}")
         gate = generation.gate
@@ -1037,16 +1087,17 @@ def _archive_record(config: MctsConfig, generation: Generation, candidate: dict[
     record = {
         "schema": ARCHIVE_SCHEMA, "schema_version": 1, "model_id": candidate["model_id"],
         "net": {"name": net.name, "id": net.net_id, "sha256": net.sha256, "design": net.design,
-                "parameters": PARAMETER_COUNT, "file": f"{candidate['model_id']}{FILE_SUFFIX}"},
+                "parameters": net.parameters.parameter_count, "file": f"{candidate['model_id']}{FILE_SUFFIX}"},
         "lineage": {"parent": net.metadata.get("parent"), "teacher": net.metadata["teacher"]},
         "recipe": {"path": config.recorded_path(config.path), "run": config.name,
                    "iteration": generation.name},
         "git_commit": candidate["git_commit"], "validated_at_utc": candidate["created_at_utc"],
         "selfplay": {**asdict(generation.selfplay), "seed": generation.seed,
                      "corpus_id": corpus_id(config, generation),
-                     "search": None if generation.taught_by_playouts else asdict(generation.search),
+                     "search": (None if generation.taught_by_playouts else
+                                search_record(generation.search)),
                      "positions": report["features"]["records"]},
-        "search": asdict(generation.search),
+        "search": search_record(generation.search),
         "training": {"selected_l2": training["selected_l2"], "fits": [
             {key: item[key] for key in ("l2", "iterations", "validation")}
             for item in training["fits"]]},
@@ -1094,7 +1145,8 @@ def promote_gate(config: MctsConfig, name: str, *, apply: bool = False) -> dict[
         f"{test['policy_cross_entropy']:.4f}", f"{test['top_move_agreement']:.4f}",
         f"{test['value_log_loss']:.4f}", gate["run_id"], candidate["net_sha256"],
         _teacher_name(config, generation), str(generation.selfplay.games),
-        str(generation.selfplay.simulations), repr(generation.search.puct),
+        str(generation.selfplay.simulations),
+        repr(generation.search.puct) if generation.search.selection == "puct" else "",
         saved.values["opening_book"],
     ]
     for path, data in ((net_path, net_bytes), (record_path, record)):

@@ -64,7 +64,8 @@ struct SearchOptions {
   // The net of the net value; null selects the built-in net.
   std::shared_ptr<const minimax::Net> net;
   Selection selection = Selection::kUcb1;
-  // The net of PUCT, which it requires, with the net value and the win objective.
+  // An MCTS net, which PUCT requires for its priors and values. With UCB1 it gives the net
+  // value in place of minimax's net. Either way it needs the net value and the win objective.
   std::shared_ptr<const MctsNet> mcts_net;
   // The constant c of UCB1, mean + c * sqrt(ln(parent visits) / visits), with every mean in
   // [0, 1]. UCT (Kocsis and Szepesvari, 2006) takes sqrt(2) from Auer, Cesa-Bianchi, and

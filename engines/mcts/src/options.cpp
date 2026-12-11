@@ -102,23 +102,23 @@ template <typename Number>
   const auto was_given = [&given](std::string_view option) {
     return std::ranges::find(given, option) != given.end();
   };
-  if (options.selection == Selection::kPuct) {
-    if (options.mcts_net == nullptr) {
-      return "--selection puct needs a net of design " + std::string{kMctsV0Design} + " (--net)";
-    }
+  if (options.mcts_net != nullptr) {
+    const std::string net = "a net of design " + std::string{options.mcts_net->design()};
     if (options.value != Value::kNet) {
-      return "--selection puct needs --value net";
+      return net + " needs --value net";
     }
     if (options.objective != Objective::kWin) {
-      return "--selection puct needs --objective win";
+      return net + " needs --objective win";
+    }
+  }
+  if (options.selection == Selection::kPuct) {
+    if (options.mcts_net == nullptr) {
+      return "--selection puct needs a net of an MCTS design (--net)";
     }
     if (was_given("--exploration")) {
       return "--exploration is a setting of --selection ucb1";
     }
     return {};
-  }
-  if (options.mcts_net != nullptr) {
-    return "a net of design " + std::string{options.mcts_net->design()} + " needs --selection puct";
   }
   for (const std::string_view option : {"--puct", "--first-play-reduction"}) {
     if (was_given(option)) {
