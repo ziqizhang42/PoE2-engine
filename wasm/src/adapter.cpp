@@ -387,7 +387,8 @@ Analyzer::Analyzer(std::size_t hash_bytes, std::shared_ptr<const minimax::Net> n
 Analyzer::Analyzer(AnalyzerOptions options)
     : search_kind_{options.search}, net_(std::move(options.net)) {
   if (options.full_board && options.search == SearchKind::kMcts) {
-    mcts_.emplace(mcts::SearchOptions{.tree_bytes = options.hash_bytes});
+    mcts_.emplace(
+        mcts::SearchOptions{.tree_bytes = options.hash_bytes, .threads = options.threads});
   } else if (options.full_board) {
     search_.emplace(minimax::SearchOptions{
         .hash_bytes = options.hash_bytes,
@@ -524,7 +525,12 @@ std::size_t Analyzer::hash_storage_bytes() const noexcept {
 
 SearchKind Analyzer::search_kind() const noexcept { return search_kind_; }
 
-int Analyzer::threads() const noexcept { return search_.has_value() ? search_->threads() : 1; }
+int Analyzer::threads() const noexcept {
+  if (search_.has_value()) {
+    return search_->threads();
+  }
+  return mcts_.has_value() ? mcts_->options().threads : 1;
+}
 
 const minimax::Net& Analyzer::net() const noexcept {
   return net_ != nullptr ? *net_ : *minimax::default_net();

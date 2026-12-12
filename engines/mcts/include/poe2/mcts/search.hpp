@@ -1,6 +1,7 @@
 #ifndef POE2_MCTS_SEARCH_HPP
 #define POE2_MCTS_SEARCH_HPP
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +22,7 @@ namespace poe2::mcts {
 
 inline constexpr std::size_t kMebibyte = std::size_t{1} << 20U;
 inline constexpr std::size_t kDefaultTreeBytes = 256 * kMebibyte;
+inline constexpr int kMaximumThreads = 256;
 
 enum class Objective : std::uint8_t {
   kWin,
@@ -90,6 +92,10 @@ struct SearchOptions {
   // Whether a search continues the tree of the search before it, when its position is that one's
   // or follows it by moves the tree holds, at the same handicap (docs/mcts.md, Tree reuse).
   bool tree_reuse = true;
+  // The threads that search each position together, 1 through kMaximumThreads, sharing one tree
+  // without locks (docs/mcts.md, Threads). With more than one, a search can return a different
+  // result from one run to the next. UCB1 only.
+  int threads = 1;
 
   friend bool operator==(const SearchOptions&, const SearchOptions&) = default;
 };
@@ -107,14 +113,60 @@ struct TreeNode {
   std::uint64_t visits = 0;
   std::uint32_t first_child = kNoNode;
   std::uint32_t next_sibling = kNoNode;
-  // The draws share a word with the move, in what was padding: a larger node would hold fewer
-  // nodes in the same memory, which would change the result of any search that fills its tree.
-  std::uint64_t move_index : 8 = 0;
-  // The simulations that ended in a known draw: a final margin of 0 after the handicap.
-  std::uint64_t draws : 56 = 0;
+  // The move into the node in the low 8 bits, and above them the simulations that ended in a
+  // known draw: a final margin of 0 after the handicap. They share a word, in what was padding: a
+  // larger node would hold fewer nodes in the same memory, which would change the result of any
+  // search that fills its tree. One word, rather than two bit-fields, lets threads add a draw
+  // atomically, by adding kOneDraw to it.
+  std::uint64_t move_and_draws = 0;
+
+  static constexpr std::uint64_t kOneDraw = std::uint64_t{1} << 8;
+
+  [[nodiscard]] int move_index() const noexcept { return static_cast<int>(move_and_draws & 0xFFU); }
+  [[nodiscard]] std::uint64_t draws() const noexcept { return move_and_draws >> 8U; }
 };
 
 static_assert(sizeof(TreeNode) == 48);
+
+// The nodes of a tree, in memory taken once for the most it may hold. A node's memory is first
+// written when the node is added, as with a vector's reserved memory, but threads can add nodes
+// at once with claim().
+class TreeNodes final {
+ public:
+  explicit TreeNodes(std::size_t capacity);
+  TreeNodes(const TreeNodes&) = delete;
+  TreeNodes& operator=(const TreeNodes&) = delete;
+  ~TreeNodes();
+
+  [[nodiscard]] std::size_t size() const noexcept { return size_; }
+  // The size while threads may be adding nodes.
+  [[nodiscard]] std::size_t size_now() noexcept {
+    return std::atomic_ref<std::size_t>{size_}.load(std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
+  [[nodiscard]] TreeNode& operator[](std::size_t index) noexcept { return nodes_[index]; }
+  [[nodiscard]] const TreeNode& operator[](std::size_t index) const noexcept {
+    return nodes_[index];
+  }
+  [[nodiscard]] TreeNode& front() noexcept { return nodes_[0]; }
+  [[nodiscard]] const TreeNode& front() const noexcept { return nodes_[0]; }
+
+  void clear() noexcept { size_ = 0; }
+  // The caller keeps the size below the capacity.
+  void push_back(const TreeNode& node) noexcept;
+  // Keeps the first `size` nodes.
+  void shrink(std::size_t size) noexcept { size_ = size; }
+  // Takes the next node's place for one of several threads, which then writes the node there, or
+  // returns kNoNode when the tree is full. Safe to call from several threads at once.
+  [[nodiscard]] std::uint32_t claim() noexcept;
+  // Writes the node at a place claim() took.
+  void write(std::uint32_t index, const TreeNode& node) noexcept;
+
+ private:
+  TreeNode* nodes_;
+  std::size_t capacity_;
+  std::size_t size_ = 0;
+};
 
 // A node of a PUCT tree. Its children were created together, when it was first reached, and lie
 // next to each other from first_child. Its result is from the point of view of the player who
@@ -216,7 +268,7 @@ class Search final {
   std::shared_ptr<const minimax::Net> net_;
   std::size_t node_capacity_;
   // The tree of the selection in use; the other stays empty.
-  std::vector<TreeNode> nodes_;
+  TreeNodes nodes_;
   std::vector<PuctNode> puct_nodes_;
   // The position and handicap of the tree's root, once a search has built a tree.
   std::optional<Position> tree_root_;

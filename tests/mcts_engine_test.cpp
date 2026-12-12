@@ -85,6 +85,7 @@ TEST_CASE("mcts reports its version and settings", "[mcts][engine]") {
               "seed 9",
               "tree-bytes " + tree_bytes,
               "tree-reuse off",
+              "threads 1",
           });
 
   const poe2::minimax::Net& built_in = *poe2::minimax::default_net();
@@ -104,6 +105,7 @@ TEST_CASE("mcts reports its version and settings", "[mcts][engine]") {
               "seed 1",
               "tree-bytes " + tree_bytes,
               "tree-reuse on",
+              "threads 1",
           });
 }
 
@@ -122,6 +124,7 @@ TEST_CASE("mcts with puct reports its net and constants", "[mcts][engine][puct]"
               "seed 1",
               "tree-bytes " + std::to_string(100 * sizeof(poe2::mcts::PuctNode)),
               "tree-reuse on",
+              "threads 1",
           });
 
   const poe2::mcts::SearchResult result{

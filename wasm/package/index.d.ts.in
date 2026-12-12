@@ -258,7 +258,8 @@ export interface CreateEngineOptions {
   /**
    * The threads that search each 7x7 position: an integer from 1, 1 by default. More than
    * `threadSupport().maxThreads` gives `maxThreads`. Each thread after the first is a Worker, which
-   * needs a cross-origin isolated page. MCTS searches on one thread whatever this is.
+   * needs a cross-origin isolated page. MCTS's threads share one tree; with more than one, a search
+   * with `maxNodes` can return a different result from one run to the next.
    */
   readonly threads?: number;
   /**

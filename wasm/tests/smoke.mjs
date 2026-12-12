@@ -189,7 +189,7 @@ assert.deepEqual((await createEngine({ wasmUrl: wasmPath })).analyze(nodeLimited
 const { supportedSearches } = await import(pathToFileURL(loaderPath).href);
 assert.deepEqual(supportedSearches, ["minimax", "mcts"]);
 assert.equal(engine.info.search, "minimax");
-const mcts = await createEngine({ wasmUrl: wasmPath, search: "mcts", threads: 4 });
+const mcts = await createEngine({ wasmUrl: wasmPath, search: "mcts" });
 assert.deepEqual([mcts.info.search, mcts.info.threads, mcts.info.hashMb], ["mcts", 1, 64]);
 const mctsRequest = { moves: ["d4", "a1", "c4"], searchTimeMs: 600000, maxNodes: 20000, multiPv: 3 };
 const mctsUpdates = [];
@@ -238,6 +238,12 @@ for (const search of ["MCTS", "", null, 1]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, search }), TypeError);
 }
 mcts.dispose();
+// On threads they share the tree, and a search with maxNodes stops at exactly that many visits.
+const mctsThreads = await createEngine({ wasmUrl: wasmPath, search: "mcts", threads: 4 });
+assert.equal(mctsThreads.info.threads, 4);
+const threaded = mctsThreads.analyze(mctsRequest);
+assert.deepEqual([threaded.ok, threaded.nodes, threaded.lines.length], [true, 20000, 3]);
+mctsThreads.dispose();
 const mctsWithout7x7 = await createEngine({ wasmUrl: wasmPath, search: "mcts", boardSizes: [3] });
 assert.deepEqual([mctsWithout7x7.info.search, mctsWithout7x7.info.hashMb, mctsWithout7x7.info.threads], ["mcts", 0, 1]);
 mctsWithout7x7.dispose();

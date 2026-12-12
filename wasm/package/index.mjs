@@ -370,9 +370,7 @@ export default async function createEngine(options = {}) {
   const search = requestedSearch(options.search);
   requireVectorInstructions();
   const support = threadSupport();
-  // MCTS searches on one thread.
-  const threads =
-    boardSizes.includes(7) && search === "minimax" ? Math.min(askedThreads, support.maxThreads) : 1;
+  const threads = boardSizes.includes(7) ? Math.min(askedThreads, support.maxThreads) : 1;
   const memory = engineMemory(boardSizes, hashMb, threads, search);
   const [module, table] = await Promise.all([
     loadModule(options, memory, threads - 1),

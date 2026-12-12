@@ -156,7 +156,8 @@ An engine keeps its table and history scores from one search to the next until `
 
 ```bash
 build/release/engines/mcts/poe2_mcts [--objective win|margin] [--value playout|net] \
-  [--net <file>] [--exploration <c>] [--seed <n>] [--tree-mb <size>] [--tree-reuse on|off]
+  [--net <file>] [--exploration <c>] [--seed <n>] [--tree-mb <size>] [--tree-reuse on|off] \
+  [--threads <n>]
 build/release/engines/mcts/poe2_mcts --version [options]
 ```
 

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -66,6 +67,15 @@ class Budget final {
     }
     return deadline_.has_value() && simulations % kSimulationsPerClockCheck == 0 &&
            Clock::now() >= *deadline_;
+  }
+
+  // The most visits the root may have, or the most there can be without a simulation limit.
+  [[nodiscard]] std::uint64_t visit_limit() const noexcept {
+    return simulations_.value_or(std::numeric_limits<std::uint64_t>::max());
+  }
+
+  [[nodiscard]] bool past_deadline() const noexcept {
+    return deadline_.has_value() && Clock::now() >= *deadline_;
   }
 
  private:

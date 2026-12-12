@@ -118,6 +118,9 @@ template <typename Number>
     if (was_given("--exploration")) {
       return "--exploration is a setting of --selection ucb1";
     }
+    if (options.threads > 1) {
+      return "--selection puct searches on one thread";
+    }
     return {};
   }
   for (const std::string_view option : {"--puct", "--first-play-reduction"}) {
@@ -126,6 +129,16 @@ template <typename Number>
     }
   }
   return {};
+}
+
+[[nodiscard]] std::optional<int> parse_threads(std::string_view text, std::string& error) {
+  const std::optional<int> threads = parse_number<int>(text);
+  if (!threads.has_value() || *threads < 1 || *threads > kMaximumThreads) {
+    error = "--threads must be from 1 through " + std::to_string(kMaximumThreads) + ": ";
+    error += text;
+    return std::nullopt;
+  }
+  return threads;
 }
 
 [[nodiscard]] std::optional<bool> parse_tree_reuse(std::string_view text, std::string& error) {
@@ -164,9 +177,9 @@ template <typename Number>
 
 std::optional<SearchOptions> parse_search_options(std::span<const std::string_view> arguments,
                                                   std::string& error) {
-  constexpr std::array<std::string_view, 10> kOptions{
+  constexpr std::array<std::string_view, 11> kOptions{
       {"--objective", "--value", "--net", "--selection", "--exploration", "--puct",
-       "--first-play-reduction", "--seed", "--tree-mb", "--tree-reuse"}};
+       "--first-play-reduction", "--seed", "--tree-mb", "--tree-reuse", "--threads"}};
   SearchOptions options;
   std::vector<std::string_view> given;
   error.clear();
@@ -239,6 +252,12 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
         return std::nullopt;
       }
       options.seed = *seed;
+    } else if (argument == "--threads") {
+      const std::optional<int> threads = parse_threads(value, error);
+      if (!threads.has_value()) {
+        return std::nullopt;
+      }
+      options.threads = *threads;
     } else if (argument == "--tree-reuse") {
       const std::optional<bool> tree_reuse = parse_tree_reuse(value, error);
       if (!tree_reuse.has_value()) {

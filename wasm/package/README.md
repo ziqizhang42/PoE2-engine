@@ -129,6 +129,6 @@ console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256
 - `lines` are ordered by visits; each line adds `visits`, `winRate`, Player 1's share of the simulations' results after the handicap (a draw counts half), and `drawRate`, the share that drew (only an even `handicapHalfPoints` allows draws). Player 1 wins `winRate - drawRate / 2` and loses `1 - winRate - drawRate / 2`. `evaluationHalfPoints` is Player 1's mean final margin of those simulations, which play random moves, so it is a rough guide, not a judgment of best play.
 - Each line's `principalVariation` follows the most visited reply from each position after its move. `completedDepth` is the simulations' average depth in the tree, rounded down, and `selectiveDepth` their deepest (Lc0's depth and seldepth). `exact` is always false and `maxDepth` is ignored.
 - `onProgress` is called whenever another move becomes the most visited, at least every 500 ms, and last with the result; each report is the full result of the search so far. Reporting changes no result.
-- It runs on one thread whatever `threads` says. `hashMb` (64 by default) is its tree's memory.
+- It searches on the engine's `threads`, which share one tree; with more than one, a `maxNodes` result can change from one run to the next. `hashMb` (64 by default) is its tree's memory.
 
 Build and installation instructions are in `docs/wasm.md` in the source repository.

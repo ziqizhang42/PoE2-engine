@@ -60,16 +60,17 @@ TEST_CASE("mcts options have stable defaults", "[mcts][cli]") {
   REQUIRE(value.puct == 1.0);
   REQUIRE(value.first_play_reduction == 0.0);
   REQUIRE(value.tree_reuse);
+  REQUIRE(value.threads == 1);
   REQUIRE(error.empty());
 }
 
 TEST_CASE("mcts options read explicit values", "[mcts][cli]") {
   std::string error;
   const std::string net = reference_net(poe2::minimax::kPatternGainDesign);
-  const std::optional<poe2::mcts::SearchOptions> options =
-      parse({"--objective", "margin", "--value", "net", "--net", net, "--exploration", "0.25",
-             "--seed", "18446744073709551615", "--tree-mb", "16", "--tree-reuse", "off"},
-            error);
+  const std::optional<poe2::mcts::SearchOptions> options = parse(
+      {"--objective", "margin", "--value", "net", "--net", net, "--exploration", "0.25", "--seed",
+       "18446744073709551615", "--tree-mb", "16", "--tree-reuse", "off", "--threads", "256"},
+      error);
 
   if (!options.has_value()) {
     FAIL("explicit mcts options should parse");
@@ -84,6 +85,7 @@ TEST_CASE("mcts options read explicit values", "[mcts][cli]") {
   REQUIRE(value.seed == 18446744073709551615ULL);
   REQUIRE(value.tree_bytes == 16 * poe2::mcts::kMebibyte);
   REQUIRE_FALSE(value.tree_reuse);
+  REQUIRE(value.threads == 256);
   REQUIRE(error.empty());
 }
 
@@ -101,7 +103,8 @@ TEST_CASE("mcts options accept no exploration and the largest tree", "[mcts][cli
 }
 
 TEST_CASE("mcts options reject unknown arguments and missing values", "[mcts][cli]") {
-  require_rejected({"--threads", "2"}, "unknown argument: --threads");
+  require_rejected({"--hash-mb", "2"}, "unknown argument: --hash-mb");
+  require_rejected({"--threads"}, "missing value for --threads");
   require_rejected({"--tree-reuse"}, "missing value for --tree-reuse");
   require_rejected({"--objective"}, "missing value for --objective");
   require_rejected({"--value"}, "missing value for --value");
@@ -129,6 +132,9 @@ TEST_CASE("mcts options reject malformed values", "[mcts][cli]") {
   require_rejected({"--tree-mb", "16MB"}, "--tree-mb must be from 1 through 65536: 16MB");
   require_rejected({"--selection", "uct"}, "--selection must be ucb1 or puct: uct");
   require_rejected({"--tree-reuse", "yes"}, "--tree-reuse must be on or off: yes");
+  require_rejected({"--threads", "0"}, "--threads must be from 1 through 256: 0");
+  require_rejected({"--threads", "257"}, "--threads must be from 1 through 256: 257");
+  require_rejected({"--threads", "2x"}, "--threads must be from 1 through 256: 2x");
   const std::string net = reference_mcts_net();
   require_rejected({"--selection", "puct", "--value", "net", "--net", net, "--puct", "-1"},
                    "--puct must be a number from 0: -1");
@@ -202,6 +208,8 @@ TEST_CASE("mcts options refuse settings that do not go together", "[mcts][cli][p
   require_rejected(
       {"--selection", "puct", "--value", "net", "--net", mcts_net, "--exploration", "0.5"},
       "--exploration is a setting of --selection ucb1");
+  require_rejected({"--selection", "puct", "--value", "net", "--net", mcts_net, "--threads", "2"},
+                   "--selection puct searches on one thread");
   require_rejected({"--net", mcts_net}, "a net of design mcts-v0 needs --value net");
   require_rejected({"--value", "net", "--net", mcts_net, "--objective", "margin"},
                    "a net of design mcts-v0 needs --objective win");

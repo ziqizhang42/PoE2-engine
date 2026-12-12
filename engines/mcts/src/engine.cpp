@@ -87,6 +87,7 @@ std::vector<std::string> engine_identity(const Search& search) {
   lines.push_back("seed " + std::to_string(options.seed));
   lines.push_back("tree-bytes " + std::to_string(search.tree_storage_bytes()));
   lines.push_back(std::string{"tree-reuse "} + (options.tree_reuse ? "on" : "off"));
+  lines.push_back("threads " + std::to_string(options.threads));
   return lines;
 }
 

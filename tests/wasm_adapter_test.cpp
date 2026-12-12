@@ -497,10 +497,8 @@ TEST_CASE("WASM adapter analyzes with a given net or the built-in one", "[wasm][
 }
 
 TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][adapter][mcts]") {
-  poe2::wasm::Analyzer analyzer{poe2::wasm::AnalyzerOptions{
-      .threads = 4,
-      .search = poe2::wasm::SearchKind::kMcts,
-  }};
+  poe2::wasm::Analyzer analyzer{
+      poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}};
   REQUIRE(analyzer.search_kind() == poe2::wasm::SearchKind::kMcts);
   REQUIRE(analyzer.threads() == 1);
   REQUIRE(analyzer.board_sizes() == std::vector<int>{poe2::kBoardSize});
@@ -707,4 +705,29 @@ TEST_CASE("WASM adapter continues MCTS's tree from one analysis to the next unti
   REQUIRE(alone != next);
   analyzer.new_game();
   REQUIRE(require_success(analyzer.analyze(request)) == alone);
+}
+
+TEST_CASE("WASM adapter searches MCTS on the threads it was created with",
+          "[wasm][adapter][mcts]") {
+  poe2::wasm::Analyzer analyzer{poe2::wasm::AnalyzerOptions{
+      .threads = 4,
+      .search = poe2::wasm::SearchKind::kMcts,
+  }};
+  REQUIRE(analyzer.threads() == 4);
+  const poe2::wasm::AnalysisRequest request{
+      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 20000, .multi_pv = 3};
+  std::vector<poe2::wasm::AnalysisSuccess> reports;
+  const poe2::wasm::AnalysisSuccess result = require_success(analyzer.analyze(
+      request,
+      [&reports](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
+  require_aliases(result);
+  REQUIRE(result.nodes == 20000);
+  REQUIRE(result.lines.size() == 3);
+  REQUIRE(result.completed_depth >= 1);
+  REQUIRE(reports.back() == result);
+  for (const poe2::wasm::AnalysisLine& line : result.lines) {
+    REQUIRE(line.principal_variation.front() == line.move);
+    REQUIRE(line.win_rate >= 0.0);
+    REQUIRE(line.win_rate <= 1.0);
+  }
 }

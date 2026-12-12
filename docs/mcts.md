@@ -14,7 +14,8 @@ UCB1, when an engine is created with `search: "mcts"` ([wasm.md](wasm.md#mcts)).
 cmake --build --preset release --target poe2_mcts
 build/release/engines/mcts/poe2_mcts [--objective win|margin] [--value playout|net] \
   [--net <file>] [--selection ucb1|puct] [--exploration <c>] [--puct <c>] \
-  [--first-play-reduction <r>] [--seed <n>] [--tree-mb <size>] [--tree-reuse on|off]
+  [--first-play-reduction <r>] [--seed <n>] [--tree-mb <size>] [--tree-reuse on|off] \
+  [--threads <n>]
 build/release/engines/mcts/poe2_mcts --version [options]
 build/release/engines/mcts/poe2_mcts_infer --net <file> [--iterations <passes>] < positions.txt
 ```
@@ -116,10 +117,12 @@ one simulation, which judges the root itself, it plays the move with the highest
 | `--seed <n>` | 1 | the seed of the random numbers, 0 through 2^64 − 1 |
 | `--tree-mb <size>` | 256 | the most memory the tree may take, 1 through 65536 MiB |
 | `--tree-reuse on\|off` | `on` | whether a search continues the tree of the search before it ([Tree reuse](#tree-reuse)) |
+| `--threads <n>` | 1 | the threads that search each position together, 1 through 256, with UCB1 ([Threads](#threads)) |
 
 Each selection takes only its own constants: `--exploration` with PUCT, or `--puct` or
 `--first-play-reduction` with UCB1, is refused, and so is a net of an MCTS design without
-`--value net` and `--objective win`. The last `--net` given counts.
+`--value net` and `--objective win`. PUCT searches on one thread, so `--threads` above 1 with it is
+refused too. The last `--net` given counts.
 
 ## Limits
 
@@ -189,6 +192,25 @@ so a game's searches do not depend on the games before it. A reused tree already
 it is reported after the search's first simulation, the first with depths to report. The data tool `poe2_mcts_data`
 searches every position from a new tree, so its corpora are the same as before trees were reused.
 
+## Threads
+
+`--threads <n>` has n threads search each position together, the calling thread and n − 1
+helpers, sharing one tree without locks, as Leela Zero, KataGo, and Lc0 share theirs and as Fuego
+showed can be done without locks (Enzenberger and Müller, 2009). A simulation counts its visit at
+each node on its way down, before its result: until its result comes back, the visit counts as a
+loss, so the other threads see the move as worse and spread over other moves ("virtual loss";
+Chaslot, Winands, and van den Herik, 2008). The results are added with atomic operations on the
+way back up. A thread takes one of a node's untried moves with a compare-and-swap, and the new node
+takes the next place in the tree with another; it is written before it is linked to its parent,
+with release, and a thread that follows the link with acquire sees it whole. When a thread finds
+the tree full, the calling thread pauses the helpers between two of their simulations, prunes the
+tree ([Memory](#memory)), and lets them go on.
+
+`go nodes` counts the root's visits on every thread together and stops at exactly that many, but
+on more than one thread which simulations make them, and so the result, can change from one run to
+the next; one thread, the default, searches as before. The calling thread reports, and looks for a
+new most visited move every eight of its own simulations. PUCT searches on one thread.
+
 ## Output
 
 While it searches, the engine reports what it would answer if it stopped: after a simulation that
@@ -235,7 +257,7 @@ none.
 
 The handshake and `--version` report `version`, `objective`, `value`, `net` (with the net value:
 its name, ID, and SHA-256, as minimax reports it), `selection`, then UCB1's `exploration` or
-PUCT's `puct` and `first-play-reduction`, then `seed`, `tree-bytes`, and `tree-reuse`.
+PUCT's `puct` and `first-play-reduction`, then `seed`, `tree-bytes`, `tree-reuse`, and `threads`.
 
 ## Nets
 

@@ -81,9 +81,10 @@ exact-stress:
 # The tests where threads share a table, built with ThreadSanitizer, which fails a run that races.
 tsan-check:
 	cmake --preset tsan
-	cmake --build --preset tsan --target poe2_core_tests poe2_minimax_tests poe2_exact_stress
+	cmake --build --preset tsan --target poe2_core_tests poe2_minimax_tests poe2_mcts_tests poe2_exact_stress
 	build/tsan/tests/poe2_core_tests "[shared]"
 	build/tsan/tests/poe2_minimax_tests "[threads]"
+	build/tsan/tests/poe2_mcts_tests "[threads]"
 	build/tsan/tests/poe2_exact_stress $(TSAN_STRESS_GAMES) $(EXACT_STRESS_FIRST_EMPTIES) 4
 
 ready:
