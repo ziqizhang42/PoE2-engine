@@ -28,7 +28,9 @@ search as many positions as 0.12.0's there, the threads commit's about 1% fewer,
 sessions. Minimax's search functions are byte for byte 0.12.0's. Moving all static data 512 bytes
 down or 1 KiB up (`-sGLOBAL_BASE`), moving the stack back to 0.12.0's offset in its page, and
 limiting Binaryen's inlining of functions with one caller to 1,000 or 10,000 instructions, which
-splits the function that holds both searches, each left it at 0.985 to 0.995. The same changes
+splits the function that holds both searches, each left it at 0.985 to 0.995, and so did a package
+of HEAD with the threaded search compiled out (4.99 to 5.01 million after 10 stones in three
+sessions, HEAD 4.99 to 5.04, 0.12.0 5.04 to 5.09): it is not the threads' code being there. The same changes
 left MCTS in Node 2% below 0.12.0, so neither loss follows where the loop's code or data lies in
 the module; since the simulation loop and every function it calls are the same instruction for
 instruction, they follow how each engine compiles the module as a whole.
