@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.13.1 - 2026-12-12 · net run2/g000
+
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are minimax's searches. MCTS's random playouts run 1.4 to 1.7 times as many simulations a second, natively and in every browser, with the same results, which also recovers 0.13.0's MCTS loss in Node. At 100 ms a move on the balanced holdout book, natively on one thread, the faster MCTS scored 55.1% against 0.13.0's in its gate (430 games, 95% interval 50.0% to 60.6%) and 29.0% against minimax with the built-in net (200 games, 20.7% to 36.6%).
 
 ### Browser package
 
