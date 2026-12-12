@@ -220,6 +220,13 @@ TEST_CASE("WASM adapter validates search limits", "[wasm][adapter][errors]") {
       require_error(analyzer.analyze(poe2::wasm::AnalysisRequest{}),
                     poe2::wasm::AnalysisErrorCode::kInvalidSearchTime);
   REQUIRE(time_error.field == poe2::wasm::AnalysisErrorField::kSearchTimeMs);
+  // A node limit makes the time limit optional, but a time given must still be valid.
+  REQUIRE(require_error(analyzer.analyze(poe2::wasm::AnalysisRequest{
+                            .search_time_ms = 0,
+                            .max_nodes = 100,
+                        }),
+                        poe2::wasm::AnalysisErrorCode::kInvalidSearchTime)
+              .field == poe2::wasm::AnalysisErrorField::kSearchTimeMs);
 
   for (const int depth : {0, poe2::kCellCount + 1}) {
     const poe2::wasm::AnalysisError depth_error =
@@ -254,6 +261,14 @@ TEST_CASE("WASM adapter stops a 7x7 search at maxNodes, on one thread whatever i
                       poe2::wasm::AnalysisErrorCode::kInvalidMaxNodes);
     REQUIRE(error.field == poe2::wasm::AnalysisErrorField::kMaxNodes);
   }
+
+  // Without a time limit it stops at the node limit alone.
+  const poe2::wasm::AnalysisRequest timed{
+      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 20000, .multi_pv = 2};
+  poe2::wasm::AnalysisRequest untimed = timed;
+  untimed.search_time_ms.reset();
+  REQUIRE(require_success(poe2::wasm::Analyzer{}.analyze(untimed)) ==
+          require_success(poe2::wasm::Analyzer{}.analyze(timed)));
 
   // A node limit the search never reaches changes nothing at a fixed depth.
   const poe2::wasm::AnalysisRequest fixed_depth{
@@ -563,12 +578,26 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
     }
   }
 
-  // A search with a simulation limit returns the same from a new tree on any engine, and ignores a
-  // depth limit.
-  poe2::wasm::AnalysisRequest with_depth = request;
-  with_depth.max_depth = 1;
+  // A search with a simulation limit returns the same from a new tree on any engine, with or
+  // without a time limit.
   analyzer.new_game();
-  REQUIRE(require_success(analyzer.analyze(with_depth)) == result);
+  REQUIRE(require_success(analyzer.analyze(request)) == result);
+  poe2::wasm::AnalysisRequest untimed = request;
+  untimed.search_time_ms.reset();
+  analyzer.new_game();
+  REQUIRE(require_success(analyzer.analyze(untimed)) == result);
+
+  // A depth limit stops it at the simulation that brings the average depth there.
+  poe2::wasm::AnalysisRequest with_depth = request;
+  with_depth.max_depth = 2;
+  analyzer.new_game();
+  const poe2::wasm::AnalysisSuccess shallow = require_success(analyzer.analyze(with_depth));
+  REQUIRE(shallow.completed_depth == 2);
+  REQUIRE(shallow.nodes < 20000);
+  poe2::wasm::AnalysisRequest as_many = request;
+  as_many.max_nodes = shallow.nodes;
+  analyzer.new_game();
+  REQUIRE(require_success(analyzer.analyze(as_many)) == shallow);
   analyzer.new_game();
   REQUIRE(require_success(analyzer.analyze(request)) == result);
   REQUIRE(require_success(poe2::wasm::Analyzer{

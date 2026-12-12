@@ -181,6 +181,14 @@ assert.equal(nodeLimitedResult.ok, true);
 assert(nodeLimitedResult.nodes > 0 && nodeLimitedResult.nodes <= 20000);
 assert(nodeLimitedResult.completedDepth >= 1);
 assert.deepEqual((await createEngine({ wasmUrl: wasmPath })).analyze(nodeLimited), nodeLimitedResult);
+// maxNodes needs no time limit; a request with neither is refused as before.
+const untimed = { moves: nodeLimited.moves, maxNodes: 20000, multiPv: 2 };
+assert.deepEqual((await createEngine({ wasmUrl: wasmPath })).analyze(untimed), nodeLimitedResult);
+const unlimited = engine.analyze({ moves: [] });
+assert.deepEqual(
+  [unlimited.ok, unlimited.error.code, unlimited.error.field, unlimited.error.message],
+  [false, "invalid_search_time", "searchTimeMs", "searchTimeMs must be a positive integer"],
+);
 // With search "mcts" an engine analyzes the 7x7 board by MCTS with random playouts, on one thread,
 // and a search with a simulation limit gives what the native engine gives: `poe2_mcts` with
 // `go nodes 20000` after d4 a1 c4 plays e4 with Player 2's win rate 0.3027 and mean margin -28.30,
@@ -225,6 +233,14 @@ assert.deepEqual([next.bestMove, next.principalVariation, next.nodes], ["e5", ["
 assert.deepEqual(nextUpdates.map((update) => update.nodes), [4203, 4367, 10061, 11880, 18506, 20000]);
 mcts.reset();
 assert.deepEqual(mcts.analyze(mctsRequest), mctsResult);
+mcts.reset();
+assert.deepEqual(mcts.analyze({ moves: mctsRequest.moves, maxNodes: 20000, multiPv: 3 }), mctsResult);
+// maxDepth stops MCTS at the simulation that brings its average depth there.
+mcts.reset();
+const shallow = mcts.analyze({ ...mctsRequest, maxDepth: 2 });
+assert(shallow.completedDepth === 2 && shallow.nodes < 20000);
+mcts.reset();
+assert.deepEqual(mcts.analyze({ ...mctsRequest, maxNodes: shallow.nodes }), shallow);
 const hopeless = mcts.analyze({ ...mctsRequest, handicapHalfPoints: 1000 });
 assert(hopeless.lines.every((line) => line.winRate === 0 && line.evaluationHalfPoints < 0));
 const drawable = mcts.analyze({ ...mctsRequest, handicapHalfPoints: 10 });
@@ -237,6 +253,11 @@ assert.equal(
 for (const search of ["MCTS", "", null, 1]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, search }), TypeError);
 }
+// MCTS reads no net, so one given with it is refused rather than ignored.
+await assert.rejects(
+  createEngine({ wasmUrl: wasmPath, search: "mcts", net: new Uint8Array(await readFile(defaultNetPath)) }),
+  TypeError,
+);
 mcts.dispose();
 // On threads they share the tree, and a search with maxNodes stops at exactly that many visits.
 const mctsThreads = await createEngine({ wasmUrl: wasmPath, search: "mcts", threads: 4 });

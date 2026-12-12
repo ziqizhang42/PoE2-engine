@@ -392,17 +392,22 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
     moves.push_back(move_value.as<std::string>());
   }
 
+  // Without a node limit the time is required, and a missing time is refused as before.
   const val search_time_value = request_value["searchTimeMs"];
-  if (!is_safe_integer(search_time_value)) {
-    return error_value(AnalysisErrorCode::kInvalidSearchTime,
-                       "searchTimeMs must be a positive integer",
-                       AnalysisErrorField::kSearchTimeMs);
-  }
-  const double search_time = search_time_value.as<double>();
-  if (search_time <= 0 || search_time > INT_MAX) {
-    return error_value(AnalysisErrorCode::kInvalidSearchTime,
-                       "searchTimeMs must be between 1 and 2147483647",
-                       AnalysisErrorField::kSearchTimeMs);
+  std::optional<int> search_time;
+  if (!search_time_value.isUndefined() || !given(request_value, "maxNodes").has_value()) {
+    if (!is_safe_integer(search_time_value)) {
+      return error_value(AnalysisErrorCode::kInvalidSearchTime,
+                         "searchTimeMs must be a positive integer",
+                         AnalysisErrorField::kSearchTimeMs);
+    }
+    const double milliseconds = search_time_value.as<double>();
+    if (milliseconds <= 0 || milliseconds > INT_MAX) {
+      return error_value(AnalysisErrorCode::kInvalidSearchTime,
+                         "searchTimeMs must be between 1 and 2147483647",
+                         AnalysisErrorField::kSearchTimeMs);
+    }
+    search_time = static_cast<int>(milliseconds);
   }
 
   std::optional<int> max_depth;
@@ -451,7 +456,7 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
   const AnalysisResponse response = analyzer_->analyze(
       AnalysisRequest{
           .moves = std::move(moves),
-          .search_time_ms = static_cast<int>(search_time),
+          .search_time_ms = search_time,
           .max_depth = max_depth,
           .max_nodes = max_nodes,
           .multi_pv = multi_pv,

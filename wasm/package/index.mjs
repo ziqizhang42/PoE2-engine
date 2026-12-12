@@ -368,6 +368,9 @@ export default async function createEngine(options = {}) {
   const hashMb = requestedHashMb(options.hashMb);
   const askedThreads = requestedThreads(options.threads);
   const search = requestedSearch(options.search);
+  if (search === "mcts" && net !== undefined) {
+    throw new TypeError('net cannot be given with search "mcts", which judges by random playouts');
+  }
   requireVectorInstructions();
   const support = threadSupport();
   const threads = boardSizes.includes(7) ? Math.min(askedThreads, support.maxThreads) : 1;

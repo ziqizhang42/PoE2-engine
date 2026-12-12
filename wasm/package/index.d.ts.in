@@ -26,15 +26,23 @@ export interface AnalysisRequest {
    * 5x5 board.
    */
   readonly moves: readonly Move[];
-  /** Required on every board. The 3x3 and 5x5 boards have no time limit and ignore it. */
-  readonly searchTimeMs: number;
-  /** 1–49. The 3x3 and 5x5 boards ignore it. */
+  /**
+   * The most milliseconds the 7x7 search may take, a positive integer. Required unless `maxNodes`
+   * is given; without it a search stops at `maxNodes` or `maxDepth` alone. The 3x3 and 5x5 boards
+   * have no time limit and ignore it.
+   */
+  readonly searchTimeMs?: number;
+  /**
+   * 1–49. Minimax stops after this depth; MCTS once its simulations' average depth, its
+   * `completedDepth`, reaches it. The 3x3 and 5x5 boards ignore it.
+   */
   readonly maxDepth?: number;
   /**
    * The most positions the 7x7 search may search, an integer from 1 through
-   * `Number.MAX_SAFE_INTEGER`. A search with it runs on one thread, so a new engine returns the
-   * same result for it every time; `searchTimeMs` and `maxDepth` still apply, and the first limit
-   * reached stops the search. The 3x3 and 5x5 boards ignore it.
+   * `Number.MAX_SAFE_INTEGER`: positions for minimax, the root's visits for MCTS. A minimax search
+   * with it runs on one thread, so a new engine returns the same result for it every time, as does
+   * MCTS on one thread. The first of `searchTimeMs`, `maxDepth`, and `maxNodes` reached stops the
+   * search. The 3x3 and 5x5 boards ignore it.
    */
   readonly maxNodes?: number;
   /** 1–5 on the 7x7 board, 1–9 on the 3x3 board, and 1–25 on the 5x5 board; the default is 1. */
@@ -239,7 +247,10 @@ export interface CreateEngineOptions {
    * An engine with one thread does not load it.
    */
   readonly scriptUrl?: string | URL;
-  /** The bytes of a net file to analyze with instead of the built-in net. */
+  /**
+   * The bytes of a net file to analyze with instead of the built-in net. MCTS reads no net, so it
+   * cannot be given with `search: "mcts"`.
+   */
   readonly net?: ArrayBuffer | ArrayBufferView;
   /**
    * The boards to analyze; the default is `[7]`. With 5 the engine downloads and unpacks the
@@ -330,7 +341,8 @@ export class TableLoadError extends Error {
  * Rejects with `EngineLoadError` in a browser that cannot run the engine, give it the memory for
  * its tables, or start its threads, with `NetLoadError` for an unusable net file, with
  * `TableLoadError` when the 5x5 table cannot be loaded, and with `TypeError` when `net` is not
- * binary data, `boardSizes` is not a non-empty array of supported sizes, `hashMb` is not an
- * integer from 1 through 2048, or `threads` is not an integer from 1.
+ * binary data or is given with `search: "mcts"`, `boardSizes` is not a non-empty array of
+ * supported sizes, `hashMb` is not an integer from 1 through 2048, `threads` is not an integer
+ * from 1, or `search` is not a supported search.
  */
 export default function createEngine(options?: CreateEngineOptions): Promise<Engine>;

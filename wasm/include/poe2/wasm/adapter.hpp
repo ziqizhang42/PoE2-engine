@@ -71,7 +71,8 @@ enum class SearchKind : std::uint8_t {
 
 struct AnalysisRequest {
   std::vector<std::string> moves;
-  int search_time_ms = 0;
+  // Required unless max_nodes is given.
+  std::optional<int> search_time_ms;
   std::optional<int> max_depth;
   // The 7x7 search stops after this many positions. It then runs on one thread, so a new engine
   // returns the same result for it every time.

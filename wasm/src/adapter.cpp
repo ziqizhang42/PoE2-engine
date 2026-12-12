@@ -81,7 +81,8 @@ constexpr std::size_t kSmallestBoardSearchBytes = 0;
                       "moves cannot contain more than " + std::to_string(cell_count) + " entries",
                       AnalysisErrorField::kMoves);
   }
-  if (request.search_time_ms <= 0) {
+  if (request.search_time_ms.has_value() ? *request.search_time_ms <= 0
+                                         : !request.max_nodes.has_value()) {
     return make_error(AnalysisErrorCode::kInvalidSearchTime,
                       "searchTimeMs must be a positive integer", AnalysisErrorField::kSearchTimeMs);
   }
@@ -106,6 +107,13 @@ constexpr std::size_t kSmallestBoardSearchBytes = 0;
         AnalysisErrorField::kMultiPv);
   }
   return std::nullopt;
+}
+
+[[nodiscard]] std::optional<std::chrono::milliseconds> move_time(const AnalysisRequest& request) {
+  if (!request.search_time_ms.has_value()) {
+    return std::nullopt;
+  }
+  return std::chrono::milliseconds{*request.search_time_ms};
 }
 
 [[nodiscard]] std::vector<std::string> format_moves(const std::vector<Move>& moves) {
@@ -256,7 +264,7 @@ template <int N>
   const int handicap = handicap_half_points(request, kBoardSize);
   const engine::EngineLimits limits{
       .depth = request.max_depth,
-      .move_time = std::chrono::milliseconds{request.search_time_ms},
+      .move_time = move_time(request),
       .nodes = request.max_nodes,
   };
   minimax::AnalysisProgressSink search_progress;
@@ -351,7 +359,8 @@ template <int N>
   }
   const Position& position = std::get<Position>(parsed);
   const engine::EngineLimits limits{
-      .move_time = std::chrono::milliseconds{request.search_time_ms},
+      .depth = request.max_depth,
+      .move_time = move_time(request),
       .nodes = request.max_nodes,
   };
   std::optional<std::uint64_t> reported_simulations;

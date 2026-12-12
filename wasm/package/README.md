@@ -25,9 +25,9 @@ const result = engine.analyze(
 );
 ```
 
-`moves` is a legal history in `a1`–`g7` notation, `searchTimeMs` is a positive integer, `multiPv` accepts 1–5 and defaults to 1, and `maxDepth` accepts 1–49 for bounded tests.
+`moves` is a legal history in `a1`–`g7` notation, `searchTimeMs` is a positive integer, required unless the request has `maxNodes`, `multiPv` accepts 1–5 and defaults to 1, and `maxDepth` accepts 1–49 for bounded tests.
 
-`maxNodes`, an integer from 1 through `Number.MAX_SAFE_INTEGER`, stops the 7x7 search after that many positions. Such a search runs on one thread, so a new engine returns the same result for it every time and on any device: the limit for an opponent of fixed strength. The first of `searchTimeMs`, `maxDepth`, and `maxNodes` reached stops the search.
+`maxNodes`, an integer from 1 through `Number.MAX_SAFE_INTEGER`, stops the 7x7 search after that many positions. Such a search runs on one thread, so a new engine returns the same result for it every time and on any device: the limit for an opponent of fixed strength. Its time grows with `maxNodes`, about 0.2 s a million positions on one thread of a desktop browser, so it needs no `searchTimeMs`; given both, the first of `searchTimeMs`, `maxDepth`, and `maxNodes` reached stops the search.
 
 Successful responses contain ranked `lines`, `completedDepth`, cumulative `nodes`, and `exact`; failures contain a structured `error`. `lines` remains in engine preference order, so do not re-sort it numerically.
 
@@ -123,11 +123,11 @@ console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256
 
 ## MCTS
 
-`createEngine({ search: "mcts" })` searches the 7x7 board by Monte Carlo tree search instead of minimax: UCB1 (exploration 0.5) judging positions by random playouts and playing for the win, the native `poe2_mcts` in its default settings. It uses no net. `search` is `"minimax"` (the default) or `"mcts"`, listed in `supportedSearches`; anything else is a `TypeError`. `engine.info.search` reports it. Requests are the same as for minimax, and:
+`createEngine({ search: "mcts" })` searches the 7x7 board by Monte Carlo tree search instead of minimax: UCB1 (exploration 0.5) judging positions by random playouts and playing for the win, the native `poe2_mcts` in its default settings. It uses no net, and `net` given with it is a `TypeError`. `search` is `"minimax"` (the default) or `"mcts"`, listed in `supportedSearches`; anything else is a `TypeError`. `engine.info.search` reports it. Requests are the same as for minimax, and:
 
 - `nodes` and `maxNodes` count the root's visits. An analysis continues the previous analysis's tree when its position is that one's or follows it, and the visits it reuses count; `reset()` starts a new tree. With `maxNodes` the same analyses from a new engine or after `reset()` return the same results on every device.
 - `lines` are ordered by visits; each line adds `visits`, `winRate`, Player 1's share of the simulations' results after the handicap (a draw counts half), and `drawRate`, the share that drew (only an even `handicapHalfPoints` allows draws). Player 1 wins `winRate - drawRate / 2` and loses `1 - winRate - drawRate / 2`. `evaluationHalfPoints` is Player 1's mean final margin of those simulations, which play random moves, so it is a rough guide, not a judgment of best play.
-- Each line's `principalVariation` follows the most visited reply from each position after its move. `completedDepth` is the simulations' average depth in the tree, rounded down, and `selectiveDepth` their deepest (Lc0's depth and seldepth). `exact` is always false and `maxDepth` is ignored.
+- Each line's `principalVariation` follows the most visited reply from each position after its move. `completedDepth` is the simulations' average depth in the tree, rounded down, and `selectiveDepth` their deepest (Lc0's depth and seldepth). `exact` is always false. `maxDepth` stops the search once `completedDepth` reaches it, as Lc0's `go depth` does.
 - `onProgress` is called whenever another move becomes the most visited, at least every 500 ms, and last with the result; each report is the full result of the search so far. Reporting changes no result.
 - It searches on the engine's `threads`, which share one tree; with more than one, a `maxNodes` result can change from one run to the next. `hashMb` (64 by default) is its tree's memory.
 
