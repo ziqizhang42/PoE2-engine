@@ -4,6 +4,21 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-12: where does MCTS stand against minimax at 1 s a move?
+
+Closer than at 100 ms, and reuse adds to it. One thread each, 200 games each at 1 s a move on the
+shuffled `holdout-v2` book, 6 at a time, nothing in the ledger:
+
+| Match | Score of MCTS | 95% interval |
+|---|---:|---:|
+| MCTS of `000288` (pruning and reuse) against minimax with the built-in net | 38.5% | 30.6–45.3% |
+| MCTS of 0.12.0 (`000276`) against minimax with the built-in net | 33.5% | 25.6–39.9% |
+| MCTS of `000288` against MCTS of 0.12.0 | 53.5% | 45.7–61.6% |
+
+At 100 ms a move MCTS scored 26.6% (0.12.0, 1,000 games) to 29.0% (`000286`, 200 games) against
+the same minimax. A 256 MiB tree does not fill in 1 s natively, so pruning plays no part here; in
+the browser package, whose 64 MiB tree fills after about 2.5 s, it does in any longer analysis.
+
 ## 2026-12-12: does the browser package keep its speed with pruning, reuse, and threads?
 
 In Chromium, WebKit, and Node, yes; in Firefox one thread of minimax searches about 1% fewer
