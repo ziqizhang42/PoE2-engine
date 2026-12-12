@@ -4,6 +4,39 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-12: does the browser package keep its speed with pruning, reuse, and threads?
+
+In Chromium, WebKit, and Node, yes; in Firefox one thread of minimax searches about 1% fewer
+positions a second than in 0.12.0, which none of the build changes tried here recovers. Packages
+built from HEAD (`923cc4a`) and from 0.12.0, timed as in the entry "what do MCTS's progress reports,
+depths, and draws cost?" below, in positions a second:
+
+| | Chromium 151 | WebKit 26.5 | Firefox 153 (Mozilla build) |
+|---|---|---|---|
+| minimax, one thread, after `d4 c3` | 0.996 to 1.004 | 0.996 to 1.009 | about 0.99 |
+| minimax, one thread, after 10 stones | 0.997 to 0.999 | 0.995 to 0.998 | 0.984 to 0.99 |
+| MCTS, one thread (`d4 c3`, 10 stones) | 0.57M, 0.61M (0.12.0: 0.56M, 0.60M) | 0.53M, 0.56M (0.53M, 0.55M) | 0.54M, 0.59M (0.54M, 0.58M) |
+| MCTS, four threads | 1.47M, 1.60M | 1.07M, 1.10M | 1.42M, 1.46M |
+
+Chromium and WebKit ran 15 rounds in both orders, and Firefox several sessions of one engine file
+each, alternating with 0.12.0's. In Node, minimax averaged over both orders is about 1% faster than
+0.12.0's, and MCTS 1.5 to 3% slower in either order. The 1 to 2% MCTS loss that Chromium and
+WebKit showed at `60f0d6a` is gone at HEAD, with the same code in the simulation loop.
+
+The Firefox loss came with the threads commit: the package of `60f0d6a` and of the reuse commit
+search as many positions as 0.12.0's there, the threads commit's about 1% fewer, in four sets of
+sessions. Minimax's search functions are byte for byte 0.12.0's. Moving all static data 512 bytes
+down or 1 KiB up (`-sGLOBAL_BASE`), moving the stack back to 0.12.0's offset in its page, and
+limiting Binaryen's inlining of functions with one caller to 1,000 or 10,000 instructions, which
+splits the function that holds both searches, each left it at 0.985 to 0.995. The same changes
+left MCTS in Node 2% below 0.12.0, so neither loss follows where the loop's code or data lies in
+the module; since the simulation loop and every function it calls are the same instruction for
+instruction, they follow how each engine compiles the module as a whole.
+
+Conclusion: the engines' speeds hold except for 1% of one-thread minimax in Firefox, which is
+unexplained beyond this; the threads and the larger engine file (1,173 KB, 24 KB more than 0.12.0)
+are its only correlates.
+
 ## 2026-12-12: how much do threads sharing one tree give MCTS?
 
 About as much as they give minimax: four threads scored 55.2% against one at 100 ms a move.
