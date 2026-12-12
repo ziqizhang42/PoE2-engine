@@ -4,6 +4,96 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-12: what does a full tree cost MCTS?
+
+Everything after the point where it fills: a search with a full tree stops getting better, and the
+longer it runs on, the further it falls behind one with room. A UCB1 tree holds a fixed number of
+48-byte nodes and adds one a simulation; once full, a simulation ends where it would have added a
+node and plays out from there, so later simulations only refine the leaves that exist. The
+package's 64 MiB tree (1,398,101 nodes) is full after about 2.5 s of analysis in a browser (0.52M
+to 0.60M simulations a second) and 2.1 s natively.
+
+As a scale model, MCTS in the package's settings with a 1 MiB tree (21,845 nodes, full after about
+33 ms natively) played the same with 64 MiB (never full at these times), both at the same time a
+move, on the release build of `000279-60f0d6ababd7`, the shuffled `holdout-v2` book, 6 at a time,
+nothing in the ledger:
+
+| Time a move | Full after | Games | Score of the 1 MiB tree | 95% interval | Normalized Elo |
+|---|---:|---:|---:|---:|---:|
+| 100 ms | a third of it | 1,000 | 25.2% | 21.0–29.2% | −220 |
+| 300 ms | a ninth | 400 | 11.2% | 6.6–16.3% | −443 |
+| 1,000 ms | a thirtieth | 200 | 4.5% | 1.1–10.7% | −781 |
+
+At 100 ms the loss is as large as MCTS's whole gap to minimax (26.6%, 2026-12-11). In the same
+proportions, a browser's 64 MiB tree is full after a third of a 7.5 s analysis and a thirtieth of a
+75 s one.
+
+Conclusion: a long analysis needs a tree that makes room when it is full. The plainest way is to
+prune in place: when the tree is full, remove the subtrees under nodes with fewer visits than a
+threshold, keeping those nodes' own counts and letting them be expanded again, and double the
+threshold each time. A search that never fills its tree is unchanged, so results with a simulation
+limit below the tree's size stay the same. Expanding a node only on a later visit would change
+every search; recycling the least recently used nodes (Powley, Cowling, and Whitehouse, 2017) is
+the larger alternative.
+
+## 2026-12-12: how much of an MCTS analysis could the next one reuse?
+
+About half when an analysis board steps forward through a game, and about a quarter between a
+bot's moves. Games followed minimax with the built-in net (200,000 positions a move) from
+`holdout-v2` openings, and at each position MCTS in the package's settings searched a fixed number
+of simulations (`build/mcts-analysis/reuse/`). The table gives the share of them under the move
+minimax then played (what a board stepping one move forward could keep), under MCTS's own most
+visited move, and an estimate for a bot that plays that move and meets minimax's reply (the move's
+share times the reply's share in a new search after it); means, medians in brackets:
+
+| Simulations | Positions (games) | Move played | MCTS's best move | Bot, two plies on |
+|---|---:|---:|---:|---:|
+| 100,000 | 4,704 (120) | 45% (34%) | 59% (57%) | 24% (18%) |
+| 1,000,000 | 1,308 (30) | 53% (50%) | 68% (78%) | 32% (21%) |
+
+Minimax played MCTS's most visited move in 61.6% and 66.5% of the positions. The share is lowest
+in the opening (plies 2 to 15: 35% at 100,000) and highest in the middle game (plies 16 to 31:
+53%). Counting a move's symmetric twins as the same move changed nothing.
+
+Conclusion: reuse would start an analysis that steps forward with about half the previous one's
+simulations, which is worth having on an analysis board. It makes a search's result depend on what
+was searched before, as minimax's table does, and it starts the next search with a fuller tree, so
+it comes after a tree that makes room when full (above).
+
+## 2026-12-12: what do MCTS's progress reports, depths, and draws cost?
+
+Natively nothing. In the browser package, 0.5 to 2% of MCTS's simulations a second, from how the
+browsers compile the code around the search loop and not from more work in it. Commit 60f0d6a adds
+the reports, the depths, a draw count in each node, and every line's variation. Natively it returns
+0.12.0's results (804 searches: 201 positions with playouts, net values, and the margin objective
+at 20,000 simulations, and PUCT with `mcts2/g000` at 5,000), and runs as fast: 0.997 to 1.000 in 1 s
+searches over 20 rounds, 32 more instructions a simulation (0.22%), and 0.16% more cycles, within
+the old build's spread of 0.55%.
+
+In the package, with the new package timed first, MCTS ran 0.991 to 0.995 of 0.12.0's simulations a
+second in Node (fixed simulations, 25 rounds), 0.984 to 0.986 in Chromium 151, and 0.978 to 0.982
+in WebKit 26.5 (1 s searches, 15 rounds). It is not the new work: builds of the commit that undo
+the draw count and the node's bitfield, or the depth and best-move tracking, or move the report out
+of the loop, or all of the work in the loop together, each run as fast as the commit (in Node after
+`d4 c3`, 555.5K a second with everything undone, 555.6K for the commit, and 565.7K for 0.12.0). With
+everything undone, the loop's WebAssembly is 0.12.0's instruction for instruction except five
+comparisons with their operands swapped, and the twelve functions it calls are identical. Binaryen,
+which Emscripten runs after the link, inlines every function that has one caller, so both searches,
+the adapter, and the result building form one function (3.7 MB of text), and the browsers compile
+the same loop more slowly inside the new one. `[[gnu::noinline]]` on the loop did not survive
+Binaryen and was 1% slower still.
+
+Minimax's search functions are byte for byte 0.12.0's. One thread searched 1.003 and 1.010 times
+0.12.0's positions a second in Chromium (25 rounds) and 1.00 to 1.01 in Node, and after `d4 c3`
+5.05M to 5.10M against 5.00M to 5.14M in a Mozilla Firefox 153 (three sessions each); in WebKit
+0.994 and 0.993 with 0.12.0 timed first, but 1.002 and 1.000 with it second. So WebKit's harness favours the
+first configuration by about half a percent; compare there in both orders. The engine file is
+11 KB larger (1,160 KB).
+
+Conclusion: the reports are free; the package's MCTS loses 1 to 2% in browsers to the layout of
+one giant function. Keeping the search out of it would need Binaryen's options, a change to the
+build that would need minimax's speed measured again in every browser; not tried.
+
 ## 2026-12-11: how does the browser package's MCTS compare with minimax?
 
 As before, much weaker, and in a browser it searches exactly as natively. The package's MCTS

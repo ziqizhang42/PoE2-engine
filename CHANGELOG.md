@@ -5,6 +5,7 @@
 ### Browser package
 
 - MCTS analysis reports as minimax's does. `onProgress` is called whenever another move becomes the most visited, at least every 500 ms while the search runs, and last with the result; each report is what the search would have returned had it stopped then, and reporting changes no result, so a search with `maxNodes` still returns the same result on every device. Through 0.12.0 it was called once, at the end. Every line's `principalVariation` now follows its move's most visited replies; only the first line's did. `completedDepth` is the average depth of the simulations in the tree, rounded down, where it was the length of the first line's variation, and the new `selectiveDepth` is the deepest (Lc0's depth and seldepth). Each line adds `drawRate`, the share of its simulations that drew, which a whole-point handicap allows, so that Player 1 wins `winRate - drawRate / 2` and loses `1 - winRate - drawRate / 2`; `winRate` keeps its meaning. Minimax's results are unchanged and have none of the new fields ([docs/wasm.md](docs/wasm.md#mcts)).
+- One thread of minimax searches as many positions a second as in 0.12.0, in Chromium 151, Firefox 153, WebKit 26.5, and Node. MCTS runs 1 to 2% fewer simulations a second in Chromium and WebKit and up to 1% fewer in Node, with the same code in its loop: the browsers compile the one large function that holds the search differently ([research log](docs/research-log.md)). The engine file is 11 KB larger (1,160 KB).
 
 ### MCTS engine
 
