@@ -715,14 +715,20 @@ TEST_CASE("mcts reports at least every progress interval", "[mcts][search]") {
       position, EngineLimits{.move_time = std::chrono::milliseconds{1300}},
       poe2::kPlayerTwoHandicapHalfPoints,
       [&times](const SearchResult&) { times.push_back(std::chrono::steady_clock::now()); });
+  const auto end = std::chrono::steady_clock::now();
   REQUIRE(result.simulations > 0);
-  REQUIRE_FALSE(times.empty());
-  // Two reports by time, at about 500 and 1000 ms, whatever the changes of the best move.
-  const auto after = [&](std::chrono::milliseconds elapsed) {
-    return std::ranges::count_if(times, [&](auto time) { return time - start >= elapsed; });
-  };
-  REQUIRE(after(std::chrono::milliseconds{450}) >= 2);
-  REQUIRE(after(std::chrono::milliseconds{950}) >= 1);
+  REQUIRE(times.size() >= 2);
+  // No more than the interval passes without a report, from the start to the end of the search,
+  // give or take the 64 simulations between looks at the clock and a busy machine. The interval
+  // runs from the last report of either kind, so when the reports by time come depends on when the
+  // best move last changed.
+  constexpr auto kSlack = std::chrono::milliseconds{250};
+  auto previous = start;
+  for (const auto time : times) {
+    REQUIRE(time - previous < poe2::mcts::kProgressInterval + kSlack);
+    previous = time;
+  }
+  REQUIRE(end - previous < poe2::mcts::kProgressInterval + kSlack);
 }
 
 TEST_CASE("mcts counts the draws a handicap allows", "[mcts][search][handicap]") {
