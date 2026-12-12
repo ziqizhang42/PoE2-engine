@@ -41,8 +41,14 @@ two others kept Chromium and WebKit 1 to 3% above 0.12.0 but left Node at 0.97 t
 Firefox up to 3% (`build/perf-investigation/variants/`). Each engine's compiler moved 1 to 3% with
 such changes, more than any of them gained.
 
+At 100 ms a move on the shuffled `holdout-v2` book, one thread each, the faster MCTS (`000301`)
+scored 55.1% against 0.13.0's in its gate (237 to 193, 95% interval 50.0% to 60.6%, an estimated
++52 normalized Elo, `accept_alt` after 430 games) and 29.0% against minimax with the built-in net
+(200 games, 20.7% to 36.6%; 0.13.0's MCTS scored 25.5% in 200).
+
 Conclusion: the playout's work, not the layout of its code, was worth changing; the bitboard
-playout recovers the Node loss many times over and leaves minimax as it was.
+playout recovers the Node loss many times over, plays stronger in the same time, and leaves
+minimax as it was.
 
 ## 2026-12-12: where does MCTS stand against minimax at 1 s a move?
 
