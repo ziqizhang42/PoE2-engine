@@ -404,4 +404,31 @@ TEST_CASE("an mcts net's value reads the side to move's margin after the handica
   REQUIRE(position.play(poe2::Square{3, 3}));
   // Player 1 has one piece in no line, a point.
   REQUIRE(poe2::mcts::side_to_move_margin(position) == poe2::kPlayerTwoHandicapHalfPoints - 2);
+  REQUIRE(poe2::mcts::side_to_move_margin(position, 10) == 10 - 2);
+}
+
+TEST_CASE("an mcts net reads another handicap only in the value's margin", "[mcts][net]") {
+  constexpr int kLargest = poe2::mcts::kLargestNetHandicapHalfPoints;
+  for (const std::string_view design : {poe2::mcts::kMctsV0Design, poe2::mcts::kMctsV1Design}) {
+    const std::shared_ptr<const MctsNet> net = reference_net(design);
+    for (const Position& position : random_positions(20, 200)) {
+      const NetOutput standard = evaluate(*net, position);
+      NetOutput same;
+      net->evaluate(std::span{&position, 1}, std::span{&same, 1},
+                    poe2::kPlayerTwoHandicapHalfPoints);
+      REQUIRE(same == standard);
+
+      // Player 2's handicap is Player 1's loss: the value moves by the ply's slope for each
+      // half-point of the side to move's margin, and the policy stays.
+      const int slope = net->parameters().value_slope[static_cast<std::size_t>(position.ply())];
+      const int toward_mover = position.side_to_move() == poe2::Player::kOne ? -1 : 1;
+      for (const int handicap : {0, 12, kLargest, -kLargest}) {
+        NetOutput shifted;
+        net->evaluate(std::span{&position, 1}, std::span{&shifted, 1}, handicap);
+        REQUIRE(shifted.policy_logits == standard.policy_logits);
+        const int margin_change = toward_mover * (handicap - poe2::kPlayerTwoHandicapHalfPoints);
+        REQUIRE(shifted.value_logit == standard.value_logit + (slope * margin_change));
+      }
+    }
+  }
 }

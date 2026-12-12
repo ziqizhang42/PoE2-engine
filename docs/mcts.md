@@ -47,8 +47,11 @@ of winning and the sum of the final margins, in half-points after Player 2's han
 the player who made the move into the node. The handicap is 11 half-points, the game's, in the
 engine; `Search::search` takes another for the browser package, whose requests can name one. A
 handicap shifts every final margin, so with playouts it changes which games are won and so the
-search. MCTS nets were trained with 11, so a search with one refuses any other handicap.
-The objective chooses which of the two selection uses:
+search. An MCTS net reads the handicap too, in the side to move's margin, its value's input, so a
+search with one judges both finished games and the net's positions against the handicap it is
+given, from -1,000 to 1,000 half-points. The nets learned from games with 11, so with another their
+value extrapolates from margins they never saw. Through 0.12.0 a search with an MCTS net refused
+any handicap but 11. The objective chooses which of the two selection uses:
 
 - `win`, the default: the mean is the node's mean chance of winning.
 - `margin`: the mean is the node's mean margin divided by the range of final margins the
@@ -129,9 +132,13 @@ refused too. The last `--net` given counts.
 `go nodes <n>` stops once the root has n visits, and `go movetime <ms>` after that many
 milliseconds; with both, the search stops at whichever comes first. A new tree's root has a visit
 for each simulation, so `go nodes` counts the search's simulations; a reused root's visits from
-earlier searches count too ([Tree reuse](#tree-reuse)), as Lc0 counts them. A search has no depth,
-so `go depth` is ignored. A `go` with neither limit reports `info error
-mcts_requires_nodes_or_movetime` and answers the first legal move.
+earlier searches count too ([Tree reuse](#tree-reuse)), as Lc0 counts them. `go depth <n>` stops
+the search once the average depth of its simulations, the `depth` it reports, reaches n, as Lc0's
+`go depth` does; so with one thread a search to a depth gives the same result every time. A depth
+the simulations never reach, such as one beyond the end of the game, leaves the search to its other
+limits, and since that can be forever, `go depth` alone is not enough: a `go` with neither `nodes`
+nor `movetime` reports `info error mcts_requires_nodes_or_movetime` and answers the first legal
+move. Through 0.12.0 `go depth` was ignored.
 
 Each search draws its random numbers from the seed and the position's hash. So a position
 searched to the same number of visits from a new tree gives the same result every time, and so
@@ -252,8 +259,10 @@ the search pruned it ([Memory](#memory)), and `reused` the root's visits from ea
 ([Tree reuse](#tree-reuse)); `simulations` are the search's own. `lowestmargin` and `highestmargin` are the extremes of the simulations' final margins, for
 Player 1. With a net of an MCTS design the diagnostics line is
 `info objective win value net selection <ucb1|puct> winrate <rate> simulations <n> treenodes <n>
-treecapacity <n> prunings <n> reused <n>`, and the other lines have no score. PUCT counts no draws, so its `wdl` has
-none.
+treecapacity <n> prunings <n> reused <n>`, and the other lines have no score. With an MCTS net, UCB1
+or PUCT, a draw is a finished game with a final margin of 0, which the net value never gives; a PUCT
+node keeps its count in 48 bits of what was padding, so a node still takes 32 bytes. Through 0.12.0
+PUCT counted no draws.
 
 The handshake and `--version` report `version`, `objective`, `value`, `net` (with the net value:
 its name, ID, and SHA-256, as minimax reports it), `selection`, then UCB1's `exploration` or

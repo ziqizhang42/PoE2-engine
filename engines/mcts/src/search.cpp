@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -103,6 +104,7 @@ class TreeSearch final {
         net_{net},
         root_{root},
         random_{options.seed ^ root.hash()},
+        handicap_half_points_{handicap_half_points},
         handicap_shift_{kPlayerTwoHandicapHalfPoints - handicap_half_points} {
     const std::optional<std::uint32_t> reused =
         previous_root.has_value() ? node_of(*previous_root) : std::nullopt;
@@ -120,8 +122,11 @@ class TreeSearch final {
 
   [[nodiscard]] std::uint64_t reused_visits() const noexcept { return reused_visits_; }
 
+  [[nodiscard]] std::uint64_t depth_sum() const noexcept { return depth_sum_; }
+
   // Runs simulations on `threads` threads, the calling thread and helpers, until the budget is
-  // spent, and returns the result. The threads share the tree without locks (docs/mcts.md,
+  // spent or its depth is reached, which the calling thread looks at every few of its own
+  // simulations, and returns the result. The threads share the tree without locks (docs/mcts.md,
   // Threads): a simulation counts its visit at each node on its way down, before its result,
   // which makes the threads' simulations in flight look like losses and spreads them over the
   // tree. They claim a node's untried moves and add children with compare-and-swap, and the
@@ -159,7 +164,8 @@ class TreeSearch final {
       if (full_.load(std::memory_order_relaxed) && can_make_room_) {
         make_room_on_threads();
       }
-      if (simulations % detail::kSimulationsPerClockCheck == 0 && budget.past_deadline()) {
+      if (simulations % detail::kSimulationsPerClockCheck == 0 &&
+          (budget.past_deadline() || deep_enough_on_threads(budget, workers))) {
         break;
       }
       if (!simulate_on_threads(own, limit)) {
@@ -477,6 +483,15 @@ class TreeSearch final {
     return true;
   }
 
+  [[nodiscard]] bool deep_enough_on_threads(const detail::Budget& budget,
+                                            const std::vector<std::unique_ptr<Worker>>& workers) {
+    if (!budget.limits_depth()) {
+      return false;
+    }
+    count_threads_work(workers);
+    return budget.deep_enough(depth_sum_, simulations_);
+  }
+
   // Gathers what the threads have done so far into the counts the result reads.
   void count_threads_work(const std::vector<std::unique_ptr<Worker>>& workers) {
     simulations_ = load(nodes_[0].visits) - reused_visits_;
@@ -687,11 +702,12 @@ class TreeSearch final {
   // gives no margin, which the win objective does not read.
   [[nodiscard]] Outcome judge_by_mcts_net(const Position& position) const {
     if (position.legal_moves() == 0) {
-      const Score margin = final_margin(position);
+      const Score margin = final_margin(position, handicap_half_points_);
       return Outcome{.win = win_value(margin), .margin = 0, .draw = margin == 0};
     }
     NetOutput output;
-    options_.mcts_net->evaluate(std::span{&position, 1}, std::span{&output, 1});
+    options_.mcts_net->evaluate(std::span{&position, 1}, std::span{&output, 1},
+                                handicap_half_points_);
     const double win = value_win_chance(output.value_logit);
     return Outcome{.win = position.side_to_move() == Player::kOne ? win : 1.0 - win, .margin = 0};
   }
@@ -781,6 +797,7 @@ class TreeSearch final {
   const minimax::PatternGainTables& net_;
   const Position& root_;
   Random random_;
+  int handicap_half_points_;
   // What player one's final margin gains from a handicap other than the standard one.
   Score handicap_shift_;
   std::uint64_t simulations_ = 0;
@@ -911,8 +928,11 @@ std::size_t Search::tree_storage_bytes() const noexcept {
 
 SearchResult Search::search(const Position& position, const engine::EngineLimits& limits,
                             int handicap_half_points, const ProgressSink& progress) {
-  if (options_.mcts_net != nullptr && handicap_half_points != kPlayerTwoHandicapHalfPoints) {
-    throw std::invalid_argument{"an MCTS net searches with the standard handicap only"};
+  if (options_.mcts_net != nullptr &&
+      std::abs(handicap_half_points) > kLargestNetHandicapHalfPoints) {
+    throw std::invalid_argument{"an MCTS net searches with a handicap of at most " +
+                                std::to_string(kLargestNetHandicapHalfPoints) +
+                                " half-points either way"};
   }
   const Bitboard legal_moves = position.legal_moves();
   if (legal_moves == 0) {
@@ -931,8 +951,8 @@ SearchResult Search::search(const Position& position, const engine::EngineLimits
   tree_root_ = position;
   tree_handicap_half_points_ = handicap_half_points;
   if (options_.selection == Selection::kPuct) {
-    return detail::search_puct(puct_nodes_, node_capacity_, options_, position, previous_root,
-                               budget, progress);
+    return detail::search_puct(puct_nodes_, node_capacity_, options_, position,
+                               handicap_half_points, previous_root, budget, progress);
   }
   TreeSearch tree{nodes_,   node_capacity_,       options_,     net_->pattern_gain(),
                   position, handicap_half_points, previous_root};

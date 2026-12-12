@@ -1,6 +1,7 @@
 #ifndef POE2_MCTS_SEARCH_INTERNAL_HPP
 #define POE2_MCTS_SEARCH_INTERNAL_HPP
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -59,6 +60,9 @@ class Budget final {
     if (limits.move_time.has_value()) {
       deadline_ = engine::deadline_after(Clock::now(), *limits.move_time);
     }
+    if (limits.depth.has_value()) {
+      depth_ = static_cast<std::uint64_t>(std::max(*limits.depth, 0));
+    }
   }
 
   [[nodiscard]] bool exhausted(std::uint64_t simulations) const noexcept {
@@ -78,21 +82,34 @@ class Budget final {
     return deadline_.has_value() && Clock::now() >= *deadline_;
   }
 
+  [[nodiscard]] bool limits_depth() const noexcept { return depth_.has_value(); }
+
+  // Whether the search's own simulations have reached the depth limit on average: whether the
+  // depth a report gives, their average depth rounded down, is at least the limit, as Lc0's
+  // `go depth` stops.
+  [[nodiscard]] bool deep_enough(std::uint64_t depth_sum,
+                                 std::uint64_t simulations) const noexcept {
+    return depth_.has_value() && simulations > 0 && depth_sum / simulations >= *depth_;
+  }
+
  private:
   std::optional<std::uint64_t> simulations_;
   std::optional<Clock::time_point> deadline_;
+  std::optional<std::uint64_t> depth_;
 };
 
-// Runs the tree's simulations until the budget, which counts the root's visits, is spent,
-// reporting to the sink as ProgressSink describes, and returns the tree's result. A reused tree
-// already has a best move, so it is reported after the first simulation, the first with depths to
-// report. A simulation returns whether it made another move the most visited.
+// Runs the tree's simulations until the budget, which counts the root's visits, is spent or its
+// depth is reached, reporting to the sink as ProgressSink describes, and returns the tree's
+// result. A reused tree already has a best move, so it is reported after the first simulation,
+// the first with depths to report. A simulation returns whether it made another move the most
+// visited.
 template <typename Tree>
 [[nodiscard]] SearchResult run_search(Tree& tree, const Budget& budget,
                                       const ProgressSink& progress) {
   Clock::time_point last_report = Clock::now();
   bool report_reused = tree.reused_visits() > 0;
-  while (!budget.exhausted(tree.reused_visits() + tree.simulations())) {
+  while (!budget.exhausted(tree.reused_visits() + tree.simulations()) &&
+         !budget.deep_enough(tree.depth_sum(), tree.simulations())) {
     const bool best_move_changed = tree.run_simulation();
     if (!progress) {
       continue;
@@ -110,9 +127,10 @@ template <typename Tree>
 
 // Player one's final margin in half-points: twice the difference in points, less Player 2's
 // handicap.
-[[nodiscard]] inline Score final_margin(const Position& position) noexcept {
+[[nodiscard]] inline Score final_margin(
+    const Position& position, int handicap_half_points = kPlayerTwoHandicapHalfPoints) noexcept {
   const ScoreByPlayer scores = position.scores();
-  return 2 * (scores.player_one - scores.player_two) - kPlayerTwoHandicapHalfPoints;
+  return 2 * (scores.player_one - scores.player_two) - handicap_half_points;
 }
 
 [[nodiscard]] inline double win_value(std::int64_t margin) noexcept {
@@ -212,10 +230,12 @@ class KeptNodes final {
   std::size_t size_ = 0;
 };
 
-// Searches with PUCT until the budget is spent. The options must name an MCTS net. With a
-// previous root, it continues that search's tree if the tree holds the root.
+// Searches with PUCT until the budget is spent, judging games against the handicap. The options
+// must name an MCTS net. With a previous root, it continues that search's tree if the tree holds
+// the root.
 [[nodiscard]] SearchResult search_puct(std::vector<PuctNode>& nodes, std::size_t capacity,
                                        const SearchOptions& options, const Position& root,
+                                       int handicap_half_points,
                                        const std::optional<Position>& previous_root,
                                        const Budget& budget, const ProgressSink& progress);
 

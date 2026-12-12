@@ -161,8 +161,9 @@ build/release/engines/mcts/poe2_mcts [--objective win|margin] [--value playout|n
 build/release/engines/mcts/poe2_mcts --version [options]
 ```
 
-It reads `go nodes <n>` as the root's visits and `go movetime <ms>` as time, and ignores
-`go depth`. A search continues the tree of the search before it when its position follows that
+It reads `go nodes <n>` as the root's visits, `go movetime <ms>` as time, and `go depth <n>` as
+the average depth of its simulations, which stops a search that has one of the other two
+([mcts.md](mcts.md#limits)). A search continues the tree of the search before it when its position follows that
 one's root by moves the tree holds, so the visits it reuses count toward `go nodes`, until
 `newgame` or with `--tree-reuse off` ([mcts.md](mcts.md#tree-reuse)).
 While it searches it sends `info` lines of what it would answer then, whenever another move

@@ -289,6 +289,7 @@ TEST_CASE("mcts engine plays through the stdio protocol", "[mcts][engine]") {
       "position startpos moves d4 c3\n"
       "go nodes 300\n"
       "go depth 2\n"
+      "go depth 2 nodes 1000000\n"
       "quit\n"};
   std::ostringstream output;
 
@@ -303,6 +304,9 @@ TEST_CASE("mcts engine plays through the stdio protocol", "[mcts][engine]") {
   REQUIRE(text.contains(" nodes 300 pv "));
   REQUIRE(text.contains("\ninfo error mcts_requires_nodes_or_movetime\n"));
   REQUIRE(text.contains("\nbestmove a1\n"));
+  // A depth stops a search with a limit once its simulations reach it on average.
+  REQUIRE(text.contains("\ninfo depth 2 seldepth "));
+  REQUIRE_FALSE(text.contains(" nodes 1000000 "));
 }
 
 TEST_CASE("mcts engine continues its tree within a game and starts anew after newgame",

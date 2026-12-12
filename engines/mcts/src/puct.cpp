@@ -21,16 +21,26 @@ namespace {
   return Move{.square = square_from_index(node.move_index)};
 }
 
+// What a simulation found at the position it reached.
+struct Judgement {
+  // Player one's chance of winning.
+  double player_one_win = 0.0;
+  // A finished game with a final margin of 0 after the handicap.
+  bool draw = false;
+};
+
 class PuctSearch final {
  public:
   // Continues the tree of the previous root if it holds the root, and otherwise starts a new one.
   PuctSearch(std::vector<PuctNode>& nodes, std::size_t capacity, const SearchOptions& options,
-             const Position& root, const std::optional<Position>& previous_root)
+             const Position& root, int handicap_half_points,
+             const std::optional<Position>& previous_root)
       : nodes_{nodes},
         capacity_{capacity},
         options_{options},
         net_{*options.mcts_net},
-        root_{root} {
+        root_{root},
+        handicap_half_points_{handicap_half_points} {
     const std::optional<std::uint32_t> reused =
         previous_root.has_value() ? node_of(*previous_root) : std::nullopt;
     if (!reused.has_value()) {
@@ -46,6 +56,8 @@ class PuctSearch final {
   [[nodiscard]] std::uint64_t simulations() const noexcept { return simulations_; }
 
   [[nodiscard]] std::uint64_t reused_visits() const noexcept { return reused_visits_; }
+
+  [[nodiscard]] std::uint64_t depth_sum() const noexcept { return depth_sum_; }
 
   // Returns whether the simulation made another move the most visited at the root.
   bool run_simulation() {
@@ -91,6 +103,7 @@ class PuctSearch final {
           .move = move_of(node),
           .visits = node.visits,
           .win_rate = node.win_sum / static_cast<double>(node.visits),
+          .draw_rate = static_cast<double>(node.draws) / static_cast<double>(node.visits),
           .principal_variation = principal_variation(child),
       });
     }
@@ -258,17 +271,18 @@ class PuctSearch final {
     return node.child_count == 0 ? node.first_child : node.first_child + node.child_count;
   }
 
-  // Player one's chance of winning from the position a simulation reached. The first time a
+  // A finished game by its result, any other position by the net's value. The first time a
   // position is reached, its children are added with the net's priors, if the tree has room for
   // all of them; a position whose children did not fit is judged again by the net each time.
-  [[nodiscard]] double judge_and_expand(std::uint32_t node, const Position& position) {
+  [[nodiscard]] Judgement judge_and_expand(std::uint32_t node, const Position& position) {
     const Bitboard legal_moves = position.legal_moves();
     if (legal_moves == 0) {
-      return win_value(final_margin(position));
+      const Score margin = final_margin(position, handicap_half_points_);
+      return Judgement{.player_one_win = win_value(margin), .draw = margin == 0};
     }
 
     NetOutput output;
-    net_.evaluate(std::span{&position, 1}, std::span{&output, 1});
+    net_.evaluate(std::span{&position, 1}, std::span{&output, 1}, handicap_half_points_);
     const auto children = static_cast<std::size_t>(std::popcount(legal_moves));
     if (children <= capacity_ - nodes_.size()) {
       const std::array<float, kCellCount> priors = policy_priors(output, legal_moves);
@@ -282,7 +296,8 @@ class PuctSearch final {
     }
 
     const double chance = value_win_chance(output.value_logit);
-    return position.side_to_move() == Player::kOne ? chance : 1.0 - chance;
+    return Judgement{.player_one_win =
+                         position.side_to_move() == Player::kOne ? chance : 1.0 - chance};
   }
 
   // A node with children has been visited at least once: by the simulation that added them.
@@ -307,12 +322,16 @@ class PuctSearch final {
     return best;
   }
 
-  void back_up(std::span<const std::uint32_t> path, double player_one_win) noexcept {
+  void back_up(std::span<const std::uint32_t> path, const Judgement& judgement) noexcept {
     Player mover = opponent(root_.side_to_move());
     for (const std::uint32_t index : path) {
       PuctNode& node = nodes_[index];
       ++node.visits;
-      node.win_sum += mover == Player::kOne ? player_one_win : 1.0 - player_one_win;
+      node.win_sum +=
+          mover == Player::kOne ? judgement.player_one_win : 1.0 - judgement.player_one_win;
+      if (judgement.draw) {
+        ++node.draws;
+      }
       mover = opponent(mover);
     }
   }
@@ -345,6 +364,7 @@ class PuctSearch final {
   const SearchOptions& options_;
   const MctsNet& net_;
   const Position& root_;
+  int handicap_half_points_;
   std::uint64_t simulations_ = 0;
   std::uint64_t reused_visits_ = 0;
   std::uint64_t depth_sum_ = 0;
@@ -358,9 +378,9 @@ class PuctSearch final {
 
 SearchResult search_puct(std::vector<PuctNode>& nodes, std::size_t capacity,
                          const SearchOptions& options, const Position& root,
-                         const std::optional<Position>& previous_root, const Budget& budget,
-                         const ProgressSink& progress) {
-  PuctSearch tree{nodes, capacity, options, root, previous_root};
+                         int handicap_half_points, const std::optional<Position>& previous_root,
+                         const Budget& budget, const ProgressSink& progress) {
+  PuctSearch tree{nodes, capacity, options, root, handicap_half_points, previous_root};
   return run_search(tree, budget, progress);
 }
 

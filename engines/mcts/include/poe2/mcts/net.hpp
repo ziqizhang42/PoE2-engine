@@ -21,6 +21,10 @@
 namespace poe2::mcts {
 
 inline constexpr std::string_view kMctsV0Design = "mcts-v0";
+
+// The largest handicap either way, in half-points, that a net evaluates positions with: up to it
+// every logit stays within 32 bits. The browser package's requests go up to the same.
+inline constexpr int kLargestNetHandicapHalfPoints = 1000;
 // mcts-v0 plus a value that reads the patterns of stones on the scoring lines and summaries of
 // the gains.
 inline constexpr std::string_view kMctsV1Design = "mcts-v1";
@@ -111,10 +115,14 @@ class MctsNet final {
   [[nodiscard]] const minimax::NetMetadata& metadata() const noexcept { return metadata_; }
   [[nodiscard]] const MctsNetParameters& parameters() const noexcept { return parameters_; }
 
-  // Evaluates positions[i] into outputs[i]. Every position must have a legal move. A search
+  // Evaluates positions[i] into outputs[i], with Player 2's handicap, which the value reads in
+  // the side to move's margin. Every position must have a legal move, and the handicap must lie
+  // within kLargestNetHandicapHalfPoints either way. Nets learn from games with the standard
+  // handicap, so with another the value extrapolates from margins they did not learn. A search
   // passes one position at a time; a net that runs faster on many at once can take more without
   // the search's interface changing.
-  void evaluate(std::span<const Position> positions, std::span<NetOutput> outputs) const;
+  void evaluate(std::span<const Position> positions, std::span<NetOutput> outputs,
+                int handicap_half_points = kPlayerTwoHandicapHalfPoints) const;
 
  private:
   std::string sha256_;
@@ -128,7 +136,8 @@ class MctsNet final {
 [[nodiscard]] const std::array<std::uint16_t, kLinePatternCount>& line_pattern_orbits() noexcept;
 
 // The side to move's margin in half-points after Player 2's handicap: the value's input.
-[[nodiscard]] Score side_to_move_margin(const Position& position) noexcept;
+[[nodiscard]] Score side_to_move_margin(
+    const Position& position, int handicap_half_points = kPlayerTwoHandicapHalfPoints) noexcept;
 
 // The prior of each legal move, the softmax of the policy logits over the legal moves; 0 for
 // every other square.

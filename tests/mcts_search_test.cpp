@@ -749,11 +749,18 @@ TEST_CASE("mcts judges a game against the handicap it is given", "[mcts][search]
     }
   }
 
-  Search with_mcts_net{ucb1_with_mcts_net()};
-  REQUIRE_THROWS_AS(with_mcts_net.search(position, limits, 12), std::invalid_argument);
-  Search with_puct{puct()};
-  REQUIRE_THROWS_AS(with_puct.search(position, limits, 12), std::invalid_argument);
-  REQUIRE_NOTHROW(with_puct.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints));
+  // An MCTS net reads the handicap in the side to move's margin, up to the largest it takes.
+  constexpr int kLargest = poe2::mcts::kLargestNetHandicapHalfPoints;
+  for (const SearchOptions& options : {ucb1_with_mcts_net(), puct()}) {
+    Search with_mcts_net{options};
+    REQUIRE(with_mcts_net.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints) ==
+            with_mcts_net.search(position, limits));
+    for (const int handicap : {12, kLargest, -kLargest}) {
+      REQUIRE(with_mcts_net.search(position, limits, handicap).simulations == 3000);
+    }
+    REQUIRE_THROWS_AS(with_mcts_net.search(position, limits, kLargest + 1), std::invalid_argument);
+    REQUIRE_THROWS_AS(with_mcts_net.search(position, limits, -kLargest - 1), std::invalid_argument);
+  }
 }
 
 TEST_CASE("mcts reports what it would return, without changing the search", "[mcts][search]") {
@@ -824,8 +831,10 @@ TEST_CASE("mcts counts the draws a handicap allows", "[mcts][search][handicap]")
   const bool player_one = last_move.side_to_move() == poe2::Player::kOne;
   const int drawn = poe2::kPlayerTwoHandicapHalfPoints +
                     (player_one ? exact.front().margin : -exact.front().margin);
-  for (const Value value : kValues) {
-    Search search{small_tree(Objective::kWin, value)};
+  for (const SearchOptions& options :
+       {small_tree(Objective::kWin, Value::kPlayout), small_tree(Objective::kWin, Value::kNet),
+        ucb1_with_mcts_net(), puct()}) {
+    Search search{options};
     const SearchResult result = search.search(last_move, EngineLimits{.nodes = 10}, drawn);
     REQUIRE(result.root_moves.front().draw_rate == 1.0);
     REQUIRE(result.root_moves.front().win_rate == 0.5);
@@ -861,6 +870,42 @@ TEST_CASE("mcts counts the draws a handicap allows", "[mcts][search][handicap]")
   for (const poe2::mcts::RootMove& move : with_puct.search(position, limits).root_moves) {
     REQUIRE(move.draw_rate == 0.0);
   }
+
+  // PUCT counts the finished games of a late position that end level: against a handicap that
+  // makes perfect play a draw, some of them do.
+  const Position late = random_position(5, poe2::kCellCount - 5);
+  const std::vector<ExactMove> late_moves = exact_moves(late);
+  const Score best = std::ranges::max(late_moves, {}, &ExactMove::margin).margin;
+  const int level = poe2::kPlayerTwoHandicapHalfPoints +
+                    (late.side_to_move() == poe2::Player::kOne ? best : -best);
+  std::uint64_t late_draws = 0;
+  for (const poe2::mcts::RootMove& move :
+       with_puct.search(late, EngineLimits{.nodes = 5000}, level).root_moves) {
+    const double drawn_games = move.draw_rate * static_cast<double>(move.visits);
+    REQUIRE(std::abs(drawn_games - std::round(drawn_games)) < 1e-6);
+    late_draws += static_cast<std::uint64_t>(std::llround(drawn_games));
+  }
+  REQUIRE(late_draws > 0);
+}
+
+TEST_CASE("mcts stops once its simulations reach a depth on average", "[mcts][search]") {
+  const Position position = position_after({"d4", "c3"});
+  constexpr std::uint64_t kMany = 1'000'000;
+  for (const SearchOptions& options : {small_tree(Objective::kWin, Value::kPlayout), puct()}) {
+    Search search{options};
+    const SearchResult deep = search.search(position, EngineLimits{.depth = 2, .nodes = kMany});
+    REQUIRE(deep.simulations < kMany);
+    REQUIRE(deep.average_depth >= 2.0);
+    // It stops at the first simulation that brings the average there.
+    REQUIRE(search.search(position, EngineLimits{.nodes = deep.simulations}) == deep);
+    REQUIRE(search.search(position, EngineLimits{.nodes = deep.simulations - 1}).average_depth <
+            2.0);
+  }
+
+  // A depth the simulations cannot reach leaves the search to its other limits.
+  const Position late = random_position(5, poe2::kCellCount - 4);
+  Search search{small_tree(Objective::kWin, Value::kPlayout)};
+  REQUIRE(search.search(late, EngineLimits{.depth = 4, .nodes = 500}).simulations == 500);
 }
 
 TEST_CASE("mcts measures how deep its simulations go", "[mcts][search]") {
@@ -1149,6 +1194,17 @@ TEST_CASE("mcts on threads counts the draws a handicap allows", "[mcts][search][
   }
   REQUIRE(draws > 0.0);
   require_consistent_on_threads(position, result, 20000, search.node_capacity());
+}
+
+TEST_CASE("mcts on threads stops once its simulations reach a depth on average",
+          "[mcts][search][threads]") {
+  const Position position = position_after({"d4", "c3"});
+  constexpr std::uint64_t kMany = 1'000'000;
+  Search search{on_threads(4, small_tree(Objective::kWin, Value::kPlayout))};
+  const SearchResult result = search.search(position, EngineLimits{.depth = 2, .nodes = kMany});
+  REQUIRE(result.simulations < kMany);
+  REQUIRE(result.average_depth >= 2.0);
+  require_lines_and_depths(position, result);
 }
 
 TEST_CASE("mcts refuses a number of threads it cannot search with", "[mcts][search][threads]") {

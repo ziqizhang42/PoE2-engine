@@ -172,13 +172,20 @@ class TreeNodes final {
 // next to each other from first_child. Its result is from the point of view of the player who
 // made the move into it, as a TreeNode's is.
 struct PuctNode {
+  // The sum of the simulations' chances of a win, a draw counting half.
   double win_sum = 0.0;
   std::uint64_t visits = 0;
   float prior = 0.0F;
   std::uint32_t first_child = kNoNode;
   std::uint8_t child_count = 0;
   std::uint8_t move_index = 0;
+  // The simulations that ended in a known draw: a finished game whose final margin after the
+  // handicap is 0. 48 bits, in what was padding: a larger node would hold fewer nodes in the same
+  // memory, which would change the result of any search that fills its tree.
+  std::uint64_t draws : 48 = 0;
 };
+
+static_assert(sizeof(PuctNode) == 32);
 
 // A move at the root, from the point of view of the side to move there.
 struct RootMove {
@@ -187,8 +194,7 @@ struct RootMove {
   // The mean chance of a win, a draw counting half.
   double win_rate = 0.0;
   // The share of the simulations that ended in a known draw: a game played out to a final margin
-  // of 0 after the handicap, or a position the net value scores exactly at 0. PUCT keeps none, and
-  // gives 0.
+  // of 0 after the handicap, or a position the net value scores exactly at 0.
   double draw_rate = 0.0;
   // The mean final margin, in half-points after the handicap. PUCT keeps none, and gives 0.
   double mean_margin = 0.0;
@@ -250,12 +256,14 @@ class Search final {
   [[nodiscard]] std::size_t node_capacity() const noexcept;
   [[nodiscard]] std::size_t tree_storage_bytes() const noexcept;
 
-  // Stops at the simulation limit or the time limit, whichever comes first, and ignores a depth
-  // limit. The simulation limit counts the root's visits, a reused tree's included, so a search
-  // whose reused root has as many runs no simulation. Without either limit it searches nothing and
-  // names the first legal move. A game is won
-  // or lost by its final margin after Player 2's handicap, in half-points; an MCTS net learned
-  // the standard one, so a search with an MCTS net throws std::invalid_argument for any other.
+  // Stops at the simulation limit, the time limit, or the depth limit, whichever comes first. The
+  // simulation limit counts the root's visits, a reused tree's included, so a search whose reused
+  // root has as many runs no simulation. The depth limit stops a search once its simulations'
+  // average_depth reaches it; a depth they never reach leaves the search to the other limits.
+  // Without a simulation or time limit it searches nothing and names the first legal move. A game
+  // is won or lost by its final margin after Player 2's handicap, in half-points, which an MCTS
+  // net's value reads too; a search with an MCTS net throws std::invalid_argument for a handicap
+  // beyond kLargestNetHandicapHalfPoints either way.
   [[nodiscard]] SearchResult search(const Position& position, const engine::EngineLimits& limits,
                                     int handicap_half_points = kPlayerTwoHandicapHalfPoints,
                                     const ProgressSink& progress = {});

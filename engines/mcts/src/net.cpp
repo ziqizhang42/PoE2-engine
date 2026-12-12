@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <limits>
@@ -54,13 +55,13 @@ constexpr std::array<std::uint32_t, 7> kV1TableSizes{{
 // The bounds that keep every logit inside 32 bits whatever the 16-bit weights are. A player's
 // score is at most 1,325 points: the lines of one direction score at most what full lines would,
 // 448 for rows, 448 for columns, and 190 for each diagonal direction, and a piece in no line
-// adds 1. A square's gain is at most 255 points (docs/nets.md). An interpolated weight is at
-// most a knot's weight in magnitude, and mcts-v1's value adds one line weight for each scoring
-// line and 19 gain weights times their summaries: eight gains, eight counts of squares, two
-// flags, and a difference of two gains.
+// adds 1; a margin is at most twice that plus the largest handicap. A square's gain is at most 255
+// points (docs/nets.md). An interpolated weight is at most a knot's weight in magnitude, and
+// mcts-v1's value adds one line weight for each scoring line and 19 gain weights times their
+// summaries: eight gains, eight counts of squares, two flags, and a difference of two gains.
 constexpr std::int64_t kMaximumScore = 448 + 448 + 190 + 190 + kCellCount;
 constexpr std::int64_t kMaximumMarginHalfPoints =
-    (2 * kMaximumScore) + kPlayerTwoHandicapHalfPoints;
+    (2 * kMaximumScore) + kLargestNetHandicapHalfPoints;
 constexpr std::int64_t kMaximumGain = 255;
 constexpr std::int64_t kMaximumSummaryTotal =
     (8 * kMaximumGain) + (8 * std::int64_t{kCellCount}) + 2 + kMaximumGain;
@@ -410,7 +411,8 @@ template <std::size_t KnotCount>
 // mcts-v0's evaluation, and with ValuePatterns mcts-v1's, which also ranks the gains it computes
 // for the policy and adds the value patterns' weights.
 template <bool ValuePatterns>
-[[nodiscard]] NetOutput evaluate_one(const Position& position, const MctsNetParameters& parameters,
+[[nodiscard]] NetOutput evaluate_one(const Position& position, int handicap_half_points,
+                                     const MctsNetParameters& parameters,
                                      const ValuePatternParameters* value_patterns) noexcept {
   const Bitboard legal_moves = position.legal_moves();
   assert(legal_moves != 0);
@@ -442,17 +444,18 @@ template <bool ValuePatterns>
   if constexpr (ValuePatterns) {
     const Score own_gain_at_best_reply =
         own_gains[static_cast<std::size_t>(std::countr_zero(opponent_ranked.best_moves))];
-    const std::int64_t value =
-        parameters.value_intercept[value_ply] +
-        (std::int64_t{parameters.value_slope[value_ply]} * side_to_move_margin(position)) +
-        pattern_value(
-            position,
-            gain_summaries(own_ranked, opponent_ranked, legal_moves, own_gain_at_best_reply),
-            *value_patterns);
+    const std::int64_t value = parameters.value_intercept[value_ply] +
+                               (std::int64_t{parameters.value_slope[value_ply]} *
+                                side_to_move_margin(position, handicap_half_points)) +
+                               pattern_value(position,
+                                             gain_summaries(own_ranked, opponent_ranked,
+                                                            legal_moves, own_gain_at_best_reply),
+                                             *value_patterns);
     output.value_logit = static_cast<std::int32_t>(value);
   } else {
-    output.value_logit = parameters.value_intercept[value_ply] +
-                         (parameters.value_slope[value_ply] * side_to_move_margin(position));
+    output.value_logit =
+        parameters.value_intercept[value_ply] +
+        (parameters.value_slope[value_ply] * side_to_move_margin(position, handicap_half_points));
   }
   return output;
 }
@@ -479,24 +482,28 @@ std::string_view MctsNet::metadata_value(std::string_view key) const noexcept {
   return entry == metadata_.end() ? std::string_view{} : std::string_view{entry->second};
 }
 
-void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput> outputs) const {
+void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput> outputs,
+                       int handicap_half_points) const {
   assert(positions.size() == outputs.size());
+  assert(std::abs(handicap_half_points) <= kLargestNetHandicapHalfPoints);
   if (const std::optional<ValuePatternParameters>& patterns = parameters_.value_patterns;
       patterns.has_value()) {
     for (std::size_t index = 0; index < positions.size(); ++index) {
-      outputs[index] = evaluate_one<true>(positions[index], parameters_, &*patterns);
+      outputs[index] =
+          evaluate_one<true>(positions[index], handicap_half_points, parameters_, &*patterns);
     }
   } else {
     for (std::size_t index = 0; index < positions.size(); ++index) {
-      outputs[index] = evaluate_one<false>(positions[index], parameters_, nullptr);
+      outputs[index] =
+          evaluate_one<false>(positions[index], handicap_half_points, parameters_, nullptr);
     }
   }
 }
 
-Score side_to_move_margin(const Position& position) noexcept {
+Score side_to_move_margin(const Position& position, int handicap_half_points) noexcept {
   const ScoreByPlayer scores = position.scores();
   const Score player_one_margin =
-      (2 * (scores.player_one - scores.player_two)) - kPlayerTwoHandicapHalfPoints;
+      (2 * (scores.player_one - scores.player_two)) - handicap_half_points;
   return position.side_to_move() == Player::kOne ? player_one_margin : -player_one_margin;
 }
 
