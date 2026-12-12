@@ -58,8 +58,12 @@ struct Outcome {
   return std::countr_zero(squares);
 }
 
-// Plays uniformly random moves to the end of the game and returns player one's final margin.
-[[nodiscard]] Score play_out(Position position, Random& random) noexcept {
+// Plays uniformly random moves to the end of the game and returns player one's final margin. The
+// side to move places the stones of the even plies, so only who holds each square is tracked, and
+// the full board is scored once at the end. The generator is kept in a local while the moves are
+// drawn: the square indices are bytes, which may alias anything, so the compiler would otherwise
+// store and reload the generator at every move.
+[[nodiscard]] Score play_out(const Position& position, Random& random) noexcept {
   std::array<std::uint8_t, kCellCount> squares{};
   std::uint32_t count = 0;
   for (Bitboard empty = position.legal_moves(); empty != 0; empty &= empty - 1) {
@@ -67,12 +71,18 @@ struct Outcome {
     ++count;
   }
 
-  MoveUndo undo;
+  Random local_random = random;
+  Bitboard movers = position.board().bits(position.side_to_move());
   for (std::uint32_t played = 0; played < count; ++played) {
-    std::swap(squares[played], squares[played + random.below(count - played)]);
-    position.make_move_unchecked(squares[played], undo);
+    std::swap(squares[played], squares[played + local_random.below(count - played)]);
+    movers |= Bitboard{(played & 1U) ^ 1U} << squares[played];
   }
-  return final_margin(position);
+  random = local_random;
+
+  const Bitboard player_one =
+      position.side_to_move() == Player::kOne ? movers : kBoardMask & ~movers;
+  return 2 * (score_of_pieces(player_one) - score_of_pieces(kBoardMask & ~player_one)) -
+         kPlayerTwoHandicapHalfPoints;
 }
 
 // A field that threads may be writing. Relaxed: a reader needs each value whole, and no order

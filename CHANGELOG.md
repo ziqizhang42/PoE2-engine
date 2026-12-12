@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Browser package
+
+- One thread of MCTS runs 1.4 to 1.7 times the simulations a second of 0.12.0 in Chromium 151, Firefox 153, WebKit 26.5, and Node 24, where 0.13.0 ran 2 to 5% fewer than 0.12.0 in Node; four threads run 1.25 to 1.4 times 0.13.0's in Chromium and 1.05 to 1.16 times in WebKit. A search returns what it did. Minimax is unchanged ([research log](docs/research-log.md)).
+
+### MCTS engine
+
+- A random playout draws the same moves as before but records only which player takes each square, and scores the full board once at the end from the two bitboards, where it made every move on a full position: the release build runs 1.4 to 1.5 times the simulations a second, with the same results. The game library's `score_of_pieces` gives a player's score from their bitboard alone.
+
 ## 0.13.0 - 2026-12-12 · net run2/g000
 
 The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are minimax's searches. MCTS analyzes as minimax does, natively and in the browser package: it reports while it searches, gives every line its variation, depths, and draw rate, keeps improving once its tree is full, continues the tree of the analysis before it, and searches on threads. A request with `maxNodes` needs no `searchTimeMs`. Over 2,000 games at 100 ms a move on the balanced holdout book, natively on one thread, this release's MCTS scored 52.6% against 0.12.0's (95% interval 49.8% to 55.4%, an estimated +24 normalized Elo). In the browser package one thread of MCTS runs 2 to 5% fewer simulations a second than 0.12.0's in Node, and one thread of minimax about 1% fewer positions a second in Firefox (below).

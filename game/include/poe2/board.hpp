@@ -172,6 +172,9 @@ struct GameResult {
 
 [[nodiscard]] Score score(const Board& board, Player player) noexcept;
 [[nodiscard]] ScoreByPlayer score(const Board& board) noexcept;
+// The score of one player's pieces from their bitboard alone, as score(board, player) gives it for
+// a board where that player holds exactly these pieces.
+[[nodiscard]] Score score_of_pieces(Bitboard pieces) noexcept;
 [[nodiscard]] PositionHash position_key_hash(PositionKey key) noexcept;
 [[nodiscard]] PositionHash update_position_hash(PositionHash hash, Player player,
                                                 Square square) noexcept;

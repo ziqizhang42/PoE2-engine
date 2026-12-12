@@ -634,6 +634,39 @@ TEST_CASE("score board reports both players", "[score]") {
   REQUIRE(scores.player_two == 4);
 }
 
+TEST_CASE("score of pieces matches full scoring", "[score]") {
+  REQUIRE(poe2::score_of_pieces(0) == 0);
+  poe2::Board full;
+  poe2::Board checkerboard;
+  for (int index = 0; index < poe2::kCellCount; ++index) {
+    const poe2::Square square = poe2::square_from_index(index);
+    require_place(full, poe2::Player::kOne, square);
+    const int parity = (square.row + square.col) % 2;
+    require_place(checkerboard, parity == 0 ? poe2::Player::kOne : poe2::Player::kTwo, square);
+  }
+  REQUIRE(poe2::score_of_pieces(poe2::kBoardMask) == poe2::score(full, poe2::Player::kOne));
+  for (const poe2::Player player : {poe2::Player::kOne, poe2::Player::kTwo}) {
+    REQUIRE(poe2::score_of_pieces(checkerboard.bits(player)) == poe2::score(checkerboard, player));
+  }
+
+  // A fixed seed makes these boards reproducible: every density, full boards included.
+  std::mt19937_64 generator{UINT64_C(0x5be0cd19137e2179)};  // NOLINT
+  std::array<int, poe2::kCellCount> order{};
+  std::iota(order.begin(), order.end(), 0);
+  for (int board_number = 0; board_number < 4000; ++board_number) {
+    std::shuffle(order.begin(), order.end(), generator);
+    poe2::Board board;
+    const int pieces = board_number % (poe2::kCellCount + 1);
+    for (int placed = 0; placed < pieces; ++placed) {
+      const poe2::Player player = placed % 2 == 0 ? poe2::Player::kOne : poe2::Player::kTwo;
+      require_place(board, player, poe2::square_from_index(order[placed]));
+    }
+    for (const poe2::Player player : {poe2::Player::kOne, poe2::Player::kTwo}) {
+      REQUIRE(poe2::score_of_pieces(board.bits(player)) == poe2::score(board, player));
+    }
+  }
+}
+
 TEST_CASE("player two handicap is represented exactly in half-points", "[score]") {
   REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 4}) == poe2::Player::kOne);
   REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 5}) == poe2::Player::kTwo);

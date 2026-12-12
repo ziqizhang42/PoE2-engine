@@ -46,6 +46,39 @@ constexpr std::size_t kLineStateCount = 2187;  // 3^7 states: empty, unscored, o
 constexpr int kCachedLineDeltaShift = 56;
 using LineStates = std::array<std::array<std::uint16_t, kLineCount>, kLineDirections.size()>;
 
+constexpr Bitboard kFirstColumn = []() consteval {
+  Bitboard column = 0;
+  for (int row = 0; row < kBoardSize; ++row) {
+    column |= Bitboard{1} << (row * kBoardSize);
+  }
+  return column;
+}();
+constexpr Bitboard kNotFirstColumn = kBoardMask & ~kFirstColumn;
+constexpr Bitboard kNotLastColumn = kBoardMask & ~(kFirstColumn << (kBoardSize - 1));
+
+// A line direction as a shift of square indices (row * 7 + column): forward() moves every square
+// one step along the direction and backward() one step against it, dropping the squares that would
+// leave the board or wrap to another row.
+struct BitDirection {
+  int shift = 0;
+  Bitboard forward_mask = 0;
+  Bitboard backward_mask = 0;
+
+  [[nodiscard]] constexpr Bitboard forward(Bitboard squares) const noexcept {
+    return (squares << shift) & forward_mask;
+  }
+  [[nodiscard]] constexpr Bitboard backward(Bitboard squares) const noexcept {
+    return (squares >> shift) & backward_mask;
+  }
+};
+
+constexpr std::array<BitDirection, 4> kBitDirections{{
+    {.shift = 1, .forward_mask = kNotFirstColumn, .backward_mask = kNotLastColumn},
+    {.shift = kBoardSize, .forward_mask = kBoardMask, .backward_mask = kBoardMask},
+    {.shift = kBoardSize + 1, .forward_mask = kNotFirstColumn, .backward_mask = kNotLastColumn},
+    {.shift = kBoardSize - 1, .forward_mask = kNotLastColumn, .backward_mask = kNotFirstColumn},
+}};
+
 constexpr std::array<std::uint16_t, kBoardSize> kLineStateIncrements = []() consteval {
   std::array<std::uint16_t, kBoardSize> increments{};
   std::uint16_t value = 1;
@@ -573,6 +606,28 @@ ScoreByPlayer score(const Board& board) noexcept {
       .player_one = score(board, Player::kOne),
       .player_two = score(board, Player::kTwo),
   };
+}
+
+// A maximal line of length L ends at the one piece of `ends` it holds, and that piece ends a window
+// of k consecutive pieces for every k from 1 through L. So with R(k) the number of ends that end a
+// window of k, the lines of length at least 2 score the sum over L of 2^(L-1), which is
+// 2 R(2) plus the sum over k >= 3 of 2^(k-2) R(k).
+Score score_of_pieces(Bitboard pieces) noexcept {
+  Score total = 0;
+  Bitboard pieces_in_lines = 0;
+  for (const BitDirection& direction : kBitDirections) {
+    const Bitboard before_next = pieces & direction.backward(pieces);
+    const Bitboard ends = pieces & ~before_next;
+    Bitboard windows = pieces & direction.forward(pieces);
+    pieces_in_lines |= windows | before_next;
+    total += 2 * std::popcount(windows & ends);
+    windows = pieces & direction.forward(windows);
+    for (Score weight = 2; windows != 0; weight *= 2) {
+      total += weight * std::popcount(windows & ends);
+      windows = pieces & direction.forward(windows);
+    }
+  }
+  return total + std::popcount(pieces & ~pieces_in_lines);
 }
 
 PositionHash position_key_hash(PositionKey key) noexcept {

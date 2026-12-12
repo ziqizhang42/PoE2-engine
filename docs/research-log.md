@@ -4,6 +4,46 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-12: how much faster are MCTS's random playouts on bitboards alone?
+
+About one and a half times, natively and in every browser, with the same results. A playout drew
+its moves and made each on a full `Position`, about 45 calls a simulation that update every line
+through the move, the score, the hash, and an undo record, only for the final score to be read. It
+now draws the same random numbers in the same order, records only which player takes each square,
+and scores the full board once from the two bitboards (`score_of_pieces`, which a test compares
+with the full scoring on 4,000 boards of every density). The release build returned 0.13.0's
+results in all 1,005 searches of the identity check (random playouts, net values, the margin
+objective, PUCT, and UCB1 with an MCTS net) and ran 1.51 and 1.39 times its simulations a second
+after `d4 c3` and after 10 stones (1 s searches, medians of 10).
+
+One thread of MCTS in the browser package, in simulations a second against 0.12.0 (Chromium and
+WebKit 11 rounds in both orders, Firefox four sessions of each engine file, Node a reused engine
+over 1 million simulations, in both orders):
+
+| | Node 24 | Chromium 151 | WebKit 26.5 | Firefox 153 (Mozilla build) |
+|---|---:|---:|---:|---:|
+| 0.13.0, after `d4 c3` | 0.97 | 1.01 | 1.01 | 1.00 |
+| 0.13.0, after 10 stones | 0.98 | 1.01 | 1.01 to 1.02 | 1.00 |
+| bitboard playouts, after `d4 c3` | 1.68 | 1.64 | 1.56 | 1.68 |
+| bitboard playouts, after 10 stones | 1.51 | 1.53 | 1.43 | 1.56 |
+
+Four threads ran 1.25 to 1.42 times 0.13.0's four threads in Chromium but only 1.05 to 1.16 in
+WebKit, presumably because WebKit's atomic operations cost the most and shorter simulations meet
+them more often; not measured. One thread of minimax searched 0.990 to 1.011 times 0.12.0's
+positions a second in Chromium, 0.985 to 1.003 in WebKit, 0.99 to 1.02 in Node, and 0.993 in
+Firefox, where 0.13.0's searched 0.991 to 1.000.
+
+Before this, three smaller changes to the out-of-line playout were timed against 0.13.0's loss in
+Node: inlining it into both simulation loops, keeping its generator in a local, and that without
+copying the position. None was at least as fast as 0.12.0 in all four engines: inlining brought Node
+back to 0.99 and 1.00 but cost Chromium and WebKit 1 to 2%, and four threads in Chromium 6%; the
+two others kept Chromium and WebKit 1 to 3% above 0.12.0 but left Node at 0.97 to 0.99 and cost
+Firefox up to 3% (`build/perf-investigation/variants/`). Each engine's compiler moved 1 to 3% with
+such changes, more than any of them gained.
+
+Conclusion: the playout's work, not the layout of its code, was worth changing; the bitboard
+playout recovers the Node loss many times over and leaves minimax as it was.
+
 ## 2026-12-12: where does MCTS stand against minimax at 1 s a move?
 
 Closer than at 100 ms, and reuse adds to it. One thread each, 200 games each at 1 s a move on the
