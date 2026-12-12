@@ -297,7 +297,8 @@ template <int N>
 [[nodiscard]] AnalysisSuccess make_mcts_success(const mcts::SearchResult& result,
                                                 const Position& position, int multi_pv) {
   AnalysisSuccess success{
-      .completed_depth = static_cast<int>(result.principal_variation.size()),
+      .completed_depth = static_cast<int>(result.average_depth),
+      .selective_depth = result.selective_depth,
       .nodes = result.simulations,
   };
   std::vector<std::pair<PositionKey, Move>> legal;
@@ -328,14 +329,14 @@ template <int N>
         .move = format_move(root_move.move),
         .equivalent_moves = format_moves(equivalent),
         .evaluation_half_points = static_cast<Score>(std::lround(margin)),
-        .principal_variation = {format_move(root_move.move)},
+        .principal_variation = format_moves(root_move.principal_variation),
         .exact = false,
         .visits = root_move.visits,
         .win_rate = player_one ? root_move.win_rate : 1.0 - root_move.win_rate,
+        .draw_rate = root_move.draw_rate,
     });
   }
   if (!success.lines.empty()) {
-    success.lines.front().principal_variation = format_moves(result.principal_variation);
     set_best_line_aliases(success);
   }
   return success;
@@ -353,14 +354,26 @@ template <int N>
       .move_time = std::chrono::milliseconds{request.search_time_ms},
       .nodes = request.max_nodes,
   };
+  std::optional<std::uint64_t> reported_simulations;
+  mcts::ProgressSink search_progress;
+  if (progress) {
+    search_progress = [&](const mcts::SearchResult& update) {
+      const AnalysisSuccess report = make_mcts_success(update, position, request.multi_pv);
+      if (!report.lines.empty()) {
+        progress(report);
+        reported_simulations = update.simulations;
+      }
+    };
+  }
   const mcts::SearchResult result =
-      search.search(position, limits, handicap_half_points(request, kBoardSize));
+      search.search(position, limits, handicap_half_points(request, kBoardSize), search_progress);
   AnalysisSuccess success = make_mcts_success(result, position, request.multi_pv);
   if (success.lines.empty()) {
     return make_error(AnalysisErrorCode::kSearchIncomplete,
                       "the search ended before it visited a move");
   }
-  if (progress) {
+  // The last report is the result: a report at the last simulation already is.
+  if (progress && reported_simulations != result.simulations) {
     progress(success);
   }
   return success;

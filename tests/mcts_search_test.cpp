@@ -122,6 +122,24 @@ struct ExactMove {
   return result.best_move.has_value() ? poe2::square_index(result.best_move->square) : -1;
 }
 
+// Each root move's line begins with it and is legal; every node of a line was added by a
+// simulation that left the tree there, so no line is longer than the selective depth.
+void require_lines_and_depths(const Position& position, const SearchResult& result) {
+  const auto empty_squares = std::popcount(position.legal_moves());
+  REQUIRE(result.average_depth > 0.0);
+  REQUIRE(result.average_depth <= result.selective_depth);
+  REQUIRE(result.selective_depth <= empty_squares);
+  for (const poe2::mcts::RootMove& move : result.root_moves) {
+    REQUIRE_FALSE(move.principal_variation.empty());
+    REQUIRE(move.principal_variation.front() == move.move);
+    REQUIRE(std::cmp_less_equal(move.principal_variation.size(), result.selective_depth));
+    Position line = position;
+    for (const poe2::Move step : move.principal_variation) {
+      REQUIRE(line.play(step.square));
+    }
+  }
+}
+
 void require_consistent(const Position& position, const SearchResult& result,
                         std::uint64_t simulations) {
   REQUIRE(result.simulations == simulations);
@@ -154,10 +172,8 @@ void require_consistent(const Position& position, const SearchResult& result,
 
   REQUIRE_FALSE(result.principal_variation.empty());
   REQUIRE(result.best_move == result.principal_variation.front());
-  Position line = position;
-  for (const poe2::Move move : result.principal_variation) {
-    REQUIRE(line.play(move.square));
-  }
+  REQUIRE(result.principal_variation == result.root_moves.front().principal_variation);
+  require_lines_and_depths(position, result);
 }
 
 }  // namespace
@@ -441,10 +457,8 @@ TEST_CASE("mcts with puct returns legal, consistent results", "[mcts][search][pu
     REQUIRE(visits == kSimulations - 1);
 
     REQUIRE(result.best_move == result.principal_variation.front());
-    Position line = position;
-    for (const poe2::Move move : result.principal_variation) {
-      REQUIRE(line.play(move.square));
-    }
+    REQUIRE(result.principal_variation == result.root_moves.front().principal_variation);
+    require_lines_and_depths(position, result);
   }
 }
 
@@ -656,4 +670,133 @@ TEST_CASE("mcts judges a game against the handicap it is given", "[mcts][search]
   Search with_puct{puct()};
   REQUIRE_THROWS_AS(with_puct.search(position, limits, 12), std::invalid_argument);
   REQUIRE_NOTHROW(with_puct.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints));
+}
+
+TEST_CASE("mcts reports what it would return, without changing the search", "[mcts][search]") {
+  const Position position = position_after({"d4", "c3", "e5"});
+  const EngineLimits limits{.nodes = 2000};
+  for (const SearchOptions& options :
+       {small_tree(Objective::kWin, Value::kPlayout), small_tree(Objective::kWin, Value::kNet),
+        small_tree(Objective::kMargin, Value::kPlayout), ucb1_with_mcts_net(), puct()}) {
+    Search search{options};
+    const SearchResult unreported = search.search(position, limits);
+
+    std::vector<SearchResult> reports;
+    const SearchResult reported =
+        search.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints,
+                      [&reports](const SearchResult& report) { reports.push_back(report); });
+    REQUIRE(reported == unreported);
+
+    // A search this short ends long before its first report by time, so every report is a change
+    // of the most visited move, and the last report names the result's best move. The first comes
+    // from the first simulation that reaches a move, which with PUCT is the second.
+    REQUIRE_FALSE(reports.empty());
+    REQUIRE(reports.front().simulations <= 2);
+    REQUIRE(reports.front().root_moves.size() == 1);
+    REQUIRE(reports.back().best_move == reported.best_move);
+    for (std::size_t index = 0; index < reports.size(); ++index) {
+      const SearchResult& report = reports[index];
+      REQUIRE(report.best_move == report.root_moves.front().move);
+      REQUIRE(search.search(position, EngineLimits{.nodes = report.simulations}) == report);
+      if (index > 0) {
+        REQUIRE(report.simulations > reports[index - 1].simulations);
+        REQUIRE(report.best_move != reports[index - 1].best_move);
+      }
+    }
+  }
+}
+
+TEST_CASE("mcts reports at least every progress interval", "[mcts][search]") {
+  const Position position = position_after({"d4", "c3"});
+  Search search{small_tree(Objective::kWin, Value::kPlayout)};
+  std::vector<std::chrono::steady_clock::time_point> times;
+  const auto start = std::chrono::steady_clock::now();
+  const SearchResult result = search.search(
+      position, EngineLimits{.move_time = std::chrono::milliseconds{1300}},
+      poe2::kPlayerTwoHandicapHalfPoints,
+      [&times](const SearchResult&) { times.push_back(std::chrono::steady_clock::now()); });
+  REQUIRE(result.simulations > 0);
+  REQUIRE_FALSE(times.empty());
+  // Two reports by time, at about 500 and 1000 ms, whatever the changes of the best move.
+  const auto after = [&](std::chrono::milliseconds elapsed) {
+    return std::ranges::count_if(times, [&](auto time) { return time - start >= elapsed; });
+  };
+  REQUIRE(after(std::chrono::milliseconds{450}) >= 2);
+  REQUIRE(after(std::chrono::milliseconds{950}) >= 1);
+}
+
+TEST_CASE("mcts counts the draws a handicap allows", "[mcts][search][handicap]") {
+  // The last move of a game: a handicap that makes its final margin 0 makes every simulation a
+  // draw, by playout and by the net value, which is exact there.
+  const Position last_move = random_position(11, poe2::kCellCount - 1);
+  const std::vector<ExactMove> exact = exact_moves(last_move);
+  REQUIRE(exact.size() == 1);
+  const bool player_one = last_move.side_to_move() == poe2::Player::kOne;
+  const int drawn = poe2::kPlayerTwoHandicapHalfPoints +
+                    (player_one ? exact.front().margin : -exact.front().margin);
+  for (const Value value : kValues) {
+    Search search{small_tree(Objective::kWin, value)};
+    const SearchResult result = search.search(last_move, EngineLimits{.nodes = 10}, drawn);
+    REQUIRE(result.root_moves.front().draw_rate == 1.0);
+    REQUIRE(result.root_moves.front().win_rate == 0.5);
+    REQUIRE(result.root_moves.front().mean_margin == 0.0);
+    const SearchResult decided = search.search(last_move, EngineLimits{.nodes = 10}, drawn + 1);
+    REQUIRE(decided.root_moves.front().draw_rate == 0.0);
+  }
+
+  // Margins are odd numbers of half-points against an odd handicap, so no game draws; against an
+  // even one some random games do. A playout's result is a win, a draw, or a loss, so the win
+  // rate is the share of wins and half the share of draws.
+  const Position position = random_position(7, 30);
+  const EngineLimits limits{.nodes = 3000};
+  Search search{small_tree(Objective::kWin, Value::kPlayout)};
+  for (const poe2::mcts::RootMove& move :
+       search.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints).root_moves) {
+    REQUIRE(move.draw_rate == 0.0);
+  }
+  const SearchResult even = search.search(position, limits, 10);
+  std::uint64_t draws = 0;
+  for (const poe2::mcts::RootMove& move : even.root_moves) {
+    const double visits = static_cast<double>(move.visits);
+    const double drawn_games = move.draw_rate * visits;
+    REQUIRE(std::abs(drawn_games - std::round(drawn_games)) < 1e-6);
+    draws += static_cast<std::uint64_t>(std::llround(drawn_games));
+    const double won_games = (move.win_rate - (move.draw_rate / 2.0)) * visits;
+    REQUIRE(won_games > -1e-6);
+    REQUIRE(std::abs(won_games - std::round(won_games)) < 1e-6);
+  }
+  REQUIRE(draws > 0);
+
+  Search with_puct{puct()};
+  for (const poe2::mcts::RootMove& move : with_puct.search(position, limits).root_moves) {
+    REQUIRE(move.draw_rate == 0.0);
+  }
+}
+
+TEST_CASE("mcts measures how deep its simulations go", "[mcts][search]") {
+  const Position position = position_after({"d4", "c3"});
+  Search search{small_tree(Objective::kWin, Value::kPlayout)};
+  const SearchResult one = search.search(position, EngineLimits{.nodes = 1});
+  REQUIRE(one.average_depth == 1.0);
+  REQUIRE(one.selective_depth == 1);
+
+  // Every move of the root is added before any goes deeper.
+  const int moves = std::popcount(position.legal_moves());
+  const SearchResult sweep =
+      search.search(position, EngineLimits{.nodes = static_cast<std::uint64_t>(moves)});
+  REQUIRE(sweep.average_depth == 1.0);
+  REQUIRE(sweep.selective_depth == 1);
+  const SearchResult deeper =
+      search.search(position, EngineLimits{.nodes = static_cast<std::uint64_t>(moves) + 1});
+  REQUIRE(deeper.selective_depth == 2);
+  REQUIRE(deeper.average_depth == static_cast<double>(moves + 2) / (moves + 1));
+
+  // A full tree adds nothing: once the root and two moves fill it, simulations leave the tree at
+  // the root, which still has moves to add, at depth 0.
+  SearchOptions tiny = small_tree(Objective::kWin, Value::kPlayout);
+  tiny.tree_bytes = 3 * sizeof(poe2::mcts::TreeNode);
+  Search full{tiny};
+  const SearchResult stopped = full.search(position, EngineLimits{.nodes = 100});
+  REQUIRE(stopped.selective_depth == 1);
+  REQUIRE(stopped.average_depth == 2.0 / 100.0);
 }

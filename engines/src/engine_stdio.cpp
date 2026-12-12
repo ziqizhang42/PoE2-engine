@@ -108,19 +108,38 @@ std::string format_no_move() {
 }
 
 std::optional<std::string> format_info_result(const EngineResult& result) {
+  std::optional<std::string> fields = format_result_fields(result);
+  if (!fields.has_value()) {
+    return std::nullopt;
+  }
+  return "info " + *fields;
+}
+
+std::optional<std::string> format_result_fields(const EngineResult& result) {
   if (!result.score.has_value() && result.depth == 0 && result.nodes == 0 &&
       result.principal_variation.empty()) {
     return std::nullopt;
   }
 
-  std::string info{"info"};
+  std::string info;
   if (result.depth != 0) {
     info += " depth ";
     info += std::to_string(result.depth);
   }
+  if (result.selective_depth.has_value()) {
+    info += " seldepth ";
+    info += std::to_string(*result.selective_depth);
+  }
   if (result.score.has_value()) {
     info += " score ";
     info += std::to_string(*result.score);
+  }
+  if (result.win_draw_loss.has_value()) {
+    info += " wdl";
+    for (const int share : *result.win_draw_loss) {
+      info += ' ';
+      info += std::to_string(share);
+    }
   }
   if (result.nodes != 0) {
     info += " nodes ";
@@ -137,7 +156,7 @@ std::optional<std::string> format_info_result(const EngineResult& result) {
     info += pv;
   }
 
-  return info;
+  return info.substr(1);
 }
 
 std::optional<std::string> parse_bestmove_text(std::string_view line) {

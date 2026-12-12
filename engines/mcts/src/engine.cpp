@@ -1,12 +1,15 @@
 #include "poe2/mcts/engine.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "poe2/engine_stdio.hpp"
 #include "poe2/mcts/engine_version.hpp"
 
 namespace poe2::mcts {
@@ -26,7 +29,36 @@ namespace {
   return {text.data(), result.ptr};
 }
 
+[[nodiscard]] std::array<int, 3> win_draw_loss_permille(const RootMove& move) {
+  constexpr double kPermille = 1000.0;
+  const auto win =
+      static_cast<int>(std::lround(kPermille * (move.win_rate - (move.draw_rate / 2.0))));
+  const int draw = std::min(static_cast<int>(std::lround(kPermille * move.draw_rate)), 1000 - win);
+  return {win, draw, 1000 - win - draw};
+}
+
 }  // namespace
+
+engine::EngineResult engine_result(const SearchResult& result, const Search& search) {
+  engine::EngineResult engine_result{
+      .best_move = result.best_move,
+      .depth = static_cast<int>(result.average_depth),
+      .nodes = result.simulations,
+      .principal_variation = result.principal_variation,
+  };
+  if (result.simulations > 0) {
+    engine_result.selective_depth = result.selective_depth;
+  }
+  if (!result.root_moves.empty()) {
+    const RootMove& best = result.root_moves.front();
+    engine_result.win_draw_loss = win_draw_loss_permille(best);
+    // An MCTS net's value has no margin.
+    if (search.mcts_net() == nullptr) {
+      engine_result.score = static_cast<Score>(std::lround(best.mean_margin));
+    }
+  }
+  return engine_result;
+}
 
 std::string_view engine_version() noexcept { return kEngineVersion; }
 
@@ -99,20 +131,22 @@ engine::EngineResult MctsEngine::choose_move(const Position& position,
     info("error mcts_requires_nodes_or_movetime");
   }
 
-  const SearchResult result = search_.search(position, limits);
+  ProgressSink progress;
+  if (info) {
+    progress = [this, &info](const SearchResult& update) {
+      if (const std::optional<std::string> fields =
+              engine_stdio::format_result_fields(engine_result(update, search_));
+          fields.has_value()) {
+        info(*fields);
+      }
+    };
+  }
+  const SearchResult result =
+      search_.search(position, limits, kPlayerTwoHandicapHalfPoints, progress);
   if (info && result.simulations > 0) {
     info(search_diagnostics(result, search_));
   }
-
-  engine::EngineResult engine_result{
-      .best_move = result.best_move,
-      .nodes = result.simulations,
-      .principal_variation = result.principal_variation,
-  };
-  if (!result.root_moves.empty() && search_.mcts_net() == nullptr) {
-    engine_result.score = static_cast<Score>(std::lround(result.root_moves.front().mean_margin));
-  }
-  return engine_result;
+  return engine_result(result, search_);
 }
 
 }  // namespace poe2::mcts

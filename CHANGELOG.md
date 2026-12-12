@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Browser package
+
+- MCTS analysis reports as minimax's does. `onProgress` is called whenever another move becomes the most visited, at least every 500 ms while the search runs, and last with the result; each report is what the search would have returned had it stopped then, and reporting changes no result, so a search with `maxNodes` still returns the same result on every device. Through 0.12.0 it was called once, at the end. Every line's `principalVariation` now follows its move's most visited replies; only the first line's did. `completedDepth` is the average depth of the simulations in the tree, rounded down, where it was the length of the first line's variation, and the new `selectiveDepth` is the deepest (Lc0's depth and seldepth). Each line adds `drawRate`, the share of its simulations that drew, which a whole-point handicap allows, so that Player 1 wins `winRate - drawRate / 2` and loses `1 - winRate - drawRate / 2`; `winRate` keeps its meaning. Minimax's results are unchanged and have none of the new fields ([docs/wasm.md](docs/wasm.md#mcts)).
+
+### MCTS engine
+
+- While it searches, `poe2_mcts` sends an `info` line of what it would answer then, whenever another move becomes the most visited and at least every 500 ms. Its `info` lines add `seldepth` and `wdl` (the best move's wins, draws, and losses in thousandths, for the side to move), and give `depth` as the average depth of the simulations in the tree. A search returns what it returned before, and every move at the root now has its own principal variation and draw count; a node still takes 48 bytes ([docs/mcts.md](docs/mcts.md#output)).
+
 ## 0.12.0 - 2026-12-11 · net run2/g000
 
 The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are minimax's searches. The browser package can search the 7x7 board by Monte Carlo tree search instead of minimax (`createEngine({ search: "mcts" })`), and can limit a search by nodes (`maxNodes`), which gives an opponent the same strength on every device. The repository adds the MCTS engine, `poe2_mcts`, with a self-play data tool and a training workflow for nets of its own; the package's MCTS judges positions by random playouts and uses no net. At 100 ms a move it scored 26.6% against minimax with the built-in net (1,000 games, natively).

@@ -26,6 +26,7 @@ namespace {
 using detail::Budget;
 using detail::final_margin;
 using detail::Random;
+using detail::run_search;
 using detail::win_value;
 
 // What a simulation found, for player one.
@@ -33,11 +34,13 @@ struct Outcome {
   double win = 0.0;
   // In margin units.
   std::int64_t margin = 0;
+  // Whether the game is known to end in a draw.
+  bool draw = false;
 };
 
 [[nodiscard]] Outcome outcome_of_final_margin(Score margin) noexcept {
   const std::int64_t units = std::int64_t{margin} * kMarginUnitsPerHalfPoint;
-  return Outcome{.win = win_value(units), .margin = units};
+  return Outcome{.win = win_value(units), .margin = units, .draw = units == 0};
 }
 
 [[nodiscard]] int random_square(Bitboard squares, Random& random) noexcept {
@@ -86,7 +89,8 @@ class TreeSearch final {
 
   [[nodiscard]] std::uint64_t simulations() const noexcept { return simulations_; }
 
-  void run_simulation() {
+  // Returns whether the simulation made another move the most visited at the root.
+  bool run_simulation() {
     Position position = root_;
     std::array<std::uint32_t, kCellCount + 1> path{};
     std::size_t length = 0;
@@ -109,6 +113,9 @@ class TreeSearch final {
     highest_margin_ = std::max(highest_margin_, outcome.margin);
     back_up(std::span{path}.first(length), outcome);
     ++simulations_;
+    depth_sum_ += length - 1;
+    selective_depth_ = std::max(selective_depth_, length - 1);
+    return length > 1 && make_best_if_most_visited(path[1]);
   }
 
   [[nodiscard]] SearchResult result() const {
@@ -116,6 +123,8 @@ class TreeSearch final {
     if (simulations_ > 0) {
       result.lowest_margin = half_points(lowest_margin_);
       result.highest_margin = half_points(highest_margin_);
+      result.average_depth = static_cast<double>(depth_sum_) / static_cast<double>(simulations_);
+      result.selective_depth = static_cast<int>(selective_depth_);
     }
 
     for (std::uint32_t child = nodes_.front().first_child; child != kNoNode;
@@ -126,7 +135,9 @@ class TreeSearch final {
           .move = move_of(node),
           .visits = node.visits,
           .win_rate = node.win_sum / visits,
+          .draw_rate = static_cast<double>(node.draws) / visits,
           .mean_margin = half_points(node.margin_sum) / visits,
+          .principal_variation = principal_variation(child),
       });
     }
     std::ranges::sort(result.root_moves, [](const RootMove& left, const RootMove& right) {
@@ -136,13 +147,9 @@ class TreeSearch final {
       return square_index(left.move.square) < square_index(right.move.square);
     });
 
-    for (std::uint32_t node = most_visited_child(0); node != kNoNode;
-         node = most_visited_child(node)) {
-      result.principal_variation.push_back(move_of(nodes_[node]));
-    }
-
     if (!result.root_moves.empty()) {
       result.best_move = result.root_moves.front().move;
+      result.principal_variation = result.root_moves.front().principal_variation;
     } else {
       result.best_move = Move{.square = square_from_index(std::countr_zero(root_.legal_moves()))};
     }
@@ -150,6 +157,34 @@ class TreeSearch final {
   }
 
  private:
+  // Only the child a simulation went through gained a visit, so only it can have become the most
+  // visited, in the order of the result's moves.
+  [[nodiscard]] bool make_best_if_most_visited(std::uint32_t child) noexcept {
+    if (child == best_child_) {
+      return false;
+    }
+    if (best_child_ != kNoNode && !visited_more(child, best_child_)) {
+      return false;
+    }
+    best_child_ = child;
+    return true;
+  }
+
+  [[nodiscard]] bool visited_more(std::uint32_t left, std::uint32_t right) const noexcept {
+    const TreeNode& first = nodes_[left];
+    const TreeNode& second = nodes_[right];
+    return first.visits > second.visits ||
+           (first.visits == second.visits && first.move_index < second.move_index);
+  }
+
+  [[nodiscard]] std::vector<Move> principal_variation(std::uint32_t child) const {
+    std::vector<Move> line;
+    for (std::uint32_t node = child; node != kNoNode; node = most_visited_child(node)) {
+      line.push_back(move_of(nodes_[node]));
+    }
+    return line;
+  }
+
   [[nodiscard]] static double half_points(std::int64_t margin) noexcept {
     return static_cast<double>(margin) / kMarginUnitsPerHalfPoint;
   }
@@ -170,21 +205,23 @@ class TreeSearch final {
     const minimax::FixedEvaluation score =
         minimax::evaluate_pattern_gain_fixed(position, legal_moves, empty_squares, net_) +
         (shift * kMarginUnitsPerHalfPoint);
+    const bool exact = empty_squares <= kExactEmptySquares;
     const double win =
-        empty_squares <= kExactEmptySquares
-            ? win_value(score)
-            : win_chance(static_cast<double>(score) / kMarginUnitsPerHalfPoint, empty_squares);
+        exact ? win_value(score)
+              : win_chance(static_cast<double>(score) / kMarginUnitsPerHalfPoint, empty_squares);
+    const bool draw = exact && score == 0;
     if (position.side_to_move() == Player::kOne) {
-      return Outcome{.win = win, .margin = score};
+      return Outcome{.win = win, .margin = score, .draw = draw};
     }
-    return Outcome{.win = 1.0 - win, .margin = -std::int64_t{score}};
+    return Outcome{.win = 1.0 - win, .margin = -std::int64_t{score}, .draw = draw};
   }
 
   // As PUCT judges: a full board by its result, any other position by the net's value. The net
   // gives no margin, which the win objective does not read.
   [[nodiscard]] Outcome judge_by_mcts_net(const Position& position) const {
     if (position.legal_moves() == 0) {
-      return Outcome{.win = win_value(final_margin(position)), .margin = 0};
+      const Score margin = final_margin(position);
+      return Outcome{.win = win_value(margin), .margin = 0, .draw = margin == 0};
     }
     NetOutput output;
     options_.mcts_net->evaluate(std::span{&position, 1}, std::span{&output, 1});
@@ -248,6 +285,9 @@ class TreeSearch final {
       ++node.visits;
       node.win_sum += player_one ? outcome.win : 1.0 - outcome.win;
       node.margin_sum += player_one ? outcome.margin : -outcome.margin;
+      if (outcome.draw) {
+        ++node.draws;
+      }
       mover = opponent(mover);
     }
   }
@@ -274,6 +314,9 @@ class TreeSearch final {
   // What player one's final margin gains from a handicap other than the standard one.
   Score handicap_shift_;
   std::uint64_t simulations_ = 0;
+  std::uint64_t depth_sum_ = 0;
+  std::size_t selective_depth_ = 0;
+  std::uint32_t best_child_ = kNoNode;
   std::int64_t lowest_margin_ = std::numeric_limits<std::int64_t>::max();
   std::int64_t highest_margin_ = std::numeric_limits<std::int64_t>::min();
 };
@@ -356,7 +399,7 @@ std::size_t Search::tree_storage_bytes() const noexcept {
 }
 
 SearchResult Search::search(const Position& position, const engine::EngineLimits& limits,
-                            int handicap_half_points) {
+                            int handicap_half_points, const ProgressSink& progress) {
   if (options_.mcts_net != nullptr && handicap_half_points != kPlayerTwoHandicapHalfPoints) {
     throw std::invalid_argument{"an MCTS net searches with the standard handicap only"};
   }
@@ -371,14 +414,11 @@ SearchResult Search::search(const Position& position, const engine::EngineLimits
 
   const Budget budget{limits};
   if (options_.selection == Selection::kPuct) {
-    return detail::search_puct(puct_nodes_, node_capacity_, options_, position, budget);
+    return detail::search_puct(puct_nodes_, node_capacity_, options_, position, budget, progress);
   }
   TreeSearch tree{nodes_,   node_capacity_,      options_, net_->pattern_gain(),
                   position, handicap_half_points};
-  while (!budget.exhausted(tree.simulations())) {
-    tree.run_simulation();
-  }
-  return tree.result();
+  return run_search(tree, budget, progress);
 }
 
 }  // namespace poe2::mcts

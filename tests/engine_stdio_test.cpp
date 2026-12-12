@@ -1,5 +1,6 @@
 #include "poe2/engine_stdio.hpp"
 
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <optional>
@@ -118,4 +119,22 @@ TEST_CASE("engine stdio adapter passes limits and formats engine result info", "
           "info depth 2 nodes 40\n"
           "info depth 3 score 7 nodes 99 pv a1 b2\n"
           "bestmove a1\n");
+}
+
+TEST_CASE("engine stdio formats a selective depth and wins, draws, and losses", "[engine_stdio]") {
+  const poe2::engine_stdio::EngineResult result{
+      .best_move = poe2::Move{.square = {0, 0}},
+      .score = 7,
+      .depth = 3,
+      .selective_depth = 9,
+      .win_draw_loss = std::array<int, 3>{600, 100, 300},
+      .nodes = 99,
+      .principal_variation = {poe2::Move{.square = {0, 0}}, poe2::Move{.square = {1, 1}}},
+  };
+  REQUIRE(poe2::engine_stdio::format_info_result(result) ==
+          "info depth 3 seldepth 9 score 7 wdl 600 100 300 nodes 99 pv a1 b2");
+  REQUIRE(poe2::engine_stdio::format_result_fields(result) ==
+          "depth 3 seldepth 9 score 7 wdl 600 100 300 nodes 99 pv a1 b2");
+  REQUIRE_FALSE(
+      poe2::engine_stdio::format_result_fields(poe2::engine_stdio::EngineResult{}).has_value());
 }

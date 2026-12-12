@@ -153,28 +153,45 @@ simulations a second.
 
 ## Output
 
-After each search the engine reports two lines before `bestmove`. From the empty board with
-`go nodes 100000` and the default options:
+While it searches, the engine reports what it would answer if it stopped: after a simulation that
+makes another move the most visited (the first included), and after a simulation when 500 ms have
+passed since the start or the last report, checked every 64 simulations. The reports only read
+the tree, so they change no search. After the search it reports two lines before `bestmove`.
+From the empty board with `go nodes 100000` and the default options, 69 reports, of which the
+first three, then the last two lines:
 
 ```text
+info depth 1 seldepth 1 score -63 wdl 0 0 1000 nodes 1 pv g4
+info depth 1 seldepth 1 score 51 wdl 1000 0 0 nodes 3 pv a1
+info depth 1 seldepth 2 score 28 wdl 1000 0 0 nodes 50 pv f3 a3
+...
 info objective win value playout winrate 0.6189 meanmargin 17.95 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -303 highestmargin 329
-info score 18 nodes 100000 pv d4 e3 b5 e4 a1
+info depth 3 seldepth 5 score 18 wdl 619 0 381 nodes 100000 pv d4 e3 b5 e4 a1
 bestmove d4
 ```
 
-With `--value net`:
+With `--value net`, the last two:
 
 ```text
 info objective win value net winrate 0.7183 meanmargin 6.47 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -43.34375 highestmargin 43.8125
-info score 6 nodes 100000 pv d4 d3 e4 c4 c3 e5 d5 f3 b5 f4 d6 f5 f2 e3 d2 f6 g5
+info depth 9 seldepth 17 score 6 wdl 718 0 282 nodes 100000 pv d4 d3 e4 c4 c3 e5 d5 f3 b5 f4 d6 f5 f2 e3 d2 f6 g5
 bestmove d4
 ```
 
-`winrate` and `meanmargin` are the best move's, for the side to move. `nodes` is simulations.
+In the reports and the line after the diagnostics, `depth` is the average number of moves from
+the root to where the simulations left the tree (the node each one added, or the node where it
+found no room or no move), rounded down, and `seldepth` the most, as Lc0 reports them. `score` is
+the best move's mean final margin and `wdl` its wins, draws, and losses in thousandths, both for
+the side to move; a draw is a final margin of 0, which needs a whole-point handicap, or with the
+net value a position the net scores exactly at 0. `nodes` is simulations, and `pv` follows the
+most visited move from each position.
+
+In the diagnostics line `winrate` and `meanmargin` are the best move's, for the side to move.
 `lowestmargin` and `highestmargin` are the extremes of the simulations' final margins, for
-Player 1. With a net of an MCTS design the first line is
+Player 1. With a net of an MCTS design the diagnostics line is
 `info objective win value net selection <ucb1|puct> winrate <rate> simulations <n> treenodes <n>
-treecapacity <n>`, and the second has no score.
+treecapacity <n>`, and the other lines have no score. PUCT counts no draws, so its `wdl` has
+none.
 
 The handshake and `--version` report `version`, `objective`, `value`, `net` (with the net value:
 its name, ID, and SHA-256, as minimax reports it), `selection`, then UCB1's `exploration` or

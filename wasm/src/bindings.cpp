@@ -266,6 +266,9 @@ val BrowserAnalyzer::info() const {
   if (line.win_rate.has_value()) {
     value.set("winRate", *line.win_rate);
   }
+  if (line.draw_rate.has_value()) {
+    value.set("drawRate", *line.draw_rate);
+  }
   return value;
 }
 
@@ -282,6 +285,9 @@ val BrowserAnalyzer::info() const {
   response.set("principalVariation", move_array_value(success.principal_variation));
   response.set("lines", lines);
   response.set("completedDepth", success.completed_depth);
+  if (success.selective_depth.has_value()) {
+    response.set("selectiveDepth", *success.selective_depth);
+  }
   response.set("nodes", static_cast<double>(success.nodes));
   response.set("exact", success.exact);
   set_versions(response);

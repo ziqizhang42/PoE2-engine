@@ -19,6 +19,12 @@ namespace poe2::mcts {
 // and the tree.
 [[nodiscard]] std::string search_diagnostics(const SearchResult& result, const Search& search);
 
+// The protocol's view of a search's result, which the engine also sends while it searches: its
+// depth is the average depth rounded down, its score the best move's mean margin (none with an
+// MCTS net, whose value has no margin), and its wdl the best move's results, all for the side to
+// move.
+[[nodiscard]] engine::EngineResult engine_result(const SearchResult& result, const Search& search);
+
 class MctsEngine final : public engine::Engine {
  public:
   explicit MctsEngine(const SearchOptions& options);

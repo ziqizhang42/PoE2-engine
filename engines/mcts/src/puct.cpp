@@ -35,7 +35,8 @@ class PuctSearch final {
 
   [[nodiscard]] std::uint64_t simulations() const noexcept { return simulations_; }
 
-  void run_simulation() {
+  // Returns whether the simulation made another move the most visited at the root.
+  bool run_simulation() {
     Position position = root_;
     std::array<std::uint32_t, kCellCount + 1> path{};
     std::size_t length = 0;
@@ -51,10 +52,17 @@ class PuctSearch final {
 
     back_up(std::span{path}.first(length), judge_and_expand(node, position));
     ++simulations_;
+    depth_sum_ += length - 1;
+    selective_depth_ = std::max(selective_depth_, length - 1);
+    return length > 1 && make_best_if_most_visited(path[1]);
   }
 
   [[nodiscard]] SearchResult result() const {
     SearchResult result{.simulations = simulations_, .tree_nodes = nodes_.size()};
+    if (simulations_ > 0) {
+      result.average_depth = static_cast<double>(depth_sum_) / static_cast<double>(simulations_);
+      result.selective_depth = static_cast<int>(selective_depth_);
+    }
     const PuctNode& root = nodes_.front();
     for (std::uint32_t child = root.first_child; child < end_of_children(root); ++child) {
       const PuctNode& node = nodes_[child];
@@ -65,6 +73,7 @@ class PuctSearch final {
           .move = move_of(node),
           .visits = node.visits,
           .win_rate = node.win_sum / static_cast<double>(node.visits),
+          .principal_variation = principal_variation(child),
       });
     }
     std::ranges::sort(result.root_moves, [](const RootMove& left, const RootMove& right) {
@@ -74,13 +83,9 @@ class PuctSearch final {
       return square_index(left.move.square) < square_index(right.move.square);
     });
 
-    for (std::uint32_t node = most_visited_child(0); node != kNoNode;
-         node = most_visited_child(node)) {
-      result.principal_variation.push_back(move_of(nodes_[node]));
-    }
-
     if (!result.root_moves.empty()) {
       result.best_move = result.root_moves.front().move;
+      result.principal_variation = result.root_moves.front().principal_variation;
     } else if (root.child_count != 0) {
       result.best_move = move_of(nodes_[highest_prior_child(root)]);
     } else {
@@ -90,6 +95,29 @@ class PuctSearch final {
   }
 
  private:
+  // Only the child a simulation went through gained a visit, so only it can have become the most
+  // visited. Children lie in square order, so of equal visits the lower index is the lower square.
+  [[nodiscard]] bool make_best_if_most_visited(std::uint32_t child) noexcept {
+    if (child == best_child_) {
+      return false;
+    }
+    if (best_child_ != kNoNode &&
+        (nodes_[child].visits < nodes_[best_child_].visits ||
+         (nodes_[child].visits == nodes_[best_child_].visits && child > best_child_))) {
+      return false;
+    }
+    best_child_ = child;
+    return true;
+  }
+
+  [[nodiscard]] std::vector<Move> principal_variation(std::uint32_t child) const {
+    std::vector<Move> line;
+    for (std::uint32_t node = child; node != kNoNode; node = most_visited_child(node)) {
+      line.push_back(move_of(nodes_[node]));
+    }
+    return line;
+  }
+
   [[nodiscard]] static std::uint32_t end_of_children(const PuctNode& node) noexcept {
     return node.child_count == 0 ? node.first_child : node.first_child + node.child_count;
   }
@@ -182,17 +210,18 @@ class PuctSearch final {
   const MctsNet& net_;
   const Position& root_;
   std::uint64_t simulations_ = 0;
+  std::uint64_t depth_sum_ = 0;
+  std::size_t selective_depth_ = 0;
+  std::uint32_t best_child_ = kNoNode;
 };
 
 }  // namespace
 
 SearchResult search_puct(std::vector<PuctNode>& nodes, std::size_t capacity,
-                         const SearchOptions& options, const Position& root, const Budget& budget) {
+                         const SearchOptions& options, const Position& root, const Budget& budget,
+                         const ProgressSink& progress) {
   PuctSearch tree{nodes, capacity, options, root};
-  while (!budget.exhausted(tree.simulations())) {
-    tree.run_simulation();
-  }
-  return tree.result();
+  return run_search(tree, budget, progress);
 }
 
 }  // namespace poe2::mcts::detail

@@ -100,10 +100,11 @@ struct AnalysisLine {
   std::vector<std::string> principal_variation;
   // Whether the evaluation is the result of perfect play rather than an estimate.
   bool exact = false;
-  // MCTS's simulations through the move, and Player 1's mean result of them, a win 1 and a draw
-  // half; the other searches have none.
+  // MCTS's simulations through the move, Player 1's mean result of them, a win 1 and a draw
+  // half, and the share of them that drew; the other searches have none.
   std::optional<std::uint64_t> visits;
   std::optional<double> win_rate;
+  std::optional<double> draw_rate;
 
   friend bool operator==(const AnalysisLine&, const AnalysisLine&) = default;
 };
@@ -113,7 +114,10 @@ struct AnalysisSuccess {
   Score evaluation_half_points = 0;
   std::vector<std::string> principal_variation;
   std::vector<AnalysisLine> lines;
+  // With MCTS, the average depth of its simulations in the tree, rounded down.
   int completed_depth = 0;
+  // MCTS's deepest simulation in the tree; the other searches have none.
+  std::optional<int> selective_depth;
   std::uint64_t nodes = 0;
   bool exact = false;
 

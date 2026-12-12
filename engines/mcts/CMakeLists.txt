@@ -7,6 +7,7 @@ add_library(poe2_mcts_engine STATIC
 # The engine protocol and its options are the native programs'; the browser package searches only.
 if(POE2_BUILD_NATIVE_APPS)
   target_sources(poe2_mcts_engine PRIVATE src/engine.cpp src/options.cpp)
+  target_link_libraries(poe2_mcts_engine PRIVATE poe2::engine_stdio)
 endif()
 
 add_library(poe2::mcts_engine ALIAS poe2_mcts_engine)

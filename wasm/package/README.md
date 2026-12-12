@@ -126,8 +126,9 @@ console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256
 `createEngine({ search: "mcts" })` searches the 7x7 board by Monte Carlo tree search instead of minimax: UCB1 (exploration 0.5) judging positions by random playouts and playing for the win, the native `poe2_mcts` in its default settings. It uses no net. `search` is `"minimax"` (the default) or `"mcts"`, listed in `supportedSearches`; anything else is a `TypeError`. `engine.info.search` reports it. Requests are the same as for minimax, and:
 
 - `nodes` and `maxNodes` count simulations. With `maxNodes` a position's result is the same every time, on every device, and on a reused engine.
-- `lines` are ordered by visits; each line adds `visits` and `winRate`, Player 1's share of the simulations' results after the handicap (a draw counts half). `evaluationHalfPoints` is Player 1's mean final margin of those simulations, which play random moves, so it is a rough guide, not a judgment of best play.
-- Only the first line's `principalVariation` goes beyond its move, and `completedDepth` is its length. `exact` is always false, `maxDepth` is ignored, and `onProgress` is called once.
+- `lines` are ordered by visits; each line adds `visits`, `winRate`, Player 1's share of the simulations' results after the handicap (a draw counts half), and `drawRate`, the share that drew (only an even `handicapHalfPoints` allows draws). Player 1 wins `winRate - drawRate / 2` and loses `1 - winRate - drawRate / 2`. `evaluationHalfPoints` is Player 1's mean final margin of those simulations, which play random moves, so it is a rough guide, not a judgment of best play.
+- Each line's `principalVariation` follows the most visited reply from each position after its move. `completedDepth` is the simulations' average depth in the tree, rounded down, and `selectiveDepth` their deepest (Lc0's depth and seldepth). `exact` is always false and `maxDepth` is ignored.
+- `onProgress` is called whenever another move becomes the most visited, at least every 500 ms, and last with the result; each report is the full result of the search so far. Reporting changes no result.
 - It runs on one thread whatever `threads` says. `hashMb` (64 by default) is its tree's memory.
 
 Build and installation instructions are in `docs/wasm.md` in the source repository.

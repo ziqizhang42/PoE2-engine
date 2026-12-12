@@ -515,7 +515,6 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
   REQUIRE(result.nodes == 20000);
   REQUIRE(result.lines.size() == 3);
   REQUIRE_FALSE(result.exact);
-  REQUIRE(result.completed_depth == static_cast<int>(result.principal_variation.size()));
 
   poe2::Position position;
   for (const char* name : {"d4", "a1", "c4"}) {
@@ -528,6 +527,10 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
   REQUIRE(expected.best_move.has_value());
   REQUIRE(poe2::parse_move(result.best_move) == expected.best_move);
   REQUIRE(result.principal_variation.size() == expected.principal_variation.size());
+  REQUIRE(result.completed_depth == static_cast<int>(expected.average_depth));
+  REQUIRE(result.completed_depth >= 1);
+  REQUIRE(result.selective_depth == expected.selective_depth);
+  REQUIRE(result.selective_depth >= static_cast<int>(result.principal_variation.size()));
   const poe2::mcts::RootMove& best = expected.root_moves.front();
   // Player 2 is to move, and the evaluation is Player 1's.
   REQUIRE(result.evaluation_half_points ==
@@ -541,11 +544,24 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
     REQUIRE(line.win_rate.has_value());
     REQUIRE(line.win_rate >= 0.0);
     REQUIRE(line.win_rate <= 1.0);
+    // Margins are odd against the default handicap of 11 half-points, so no game draws.
+    REQUIRE(line.draw_rate == 0.0);
     REQUIRE(std::ranges::find(line.equivalent_moves, line.move) != line.equivalent_moves.end());
     REQUIRE_FALSE(line.exact);
+    // Each line follows its own move's most visited replies.
+    const auto root_move =
+        std::ranges::find_if(expected.root_moves, [&](const poe2::mcts::RootMove& candidate) {
+          return poe2::format_move(candidate.move) == line.move;
+        });
+    REQUIRE(root_move != expected.root_moves.end());
+    std::vector<std::string> expected_line;
+    for (const poe2::Move step : root_move->principal_variation) {
+      expected_line.push_back(poe2::format_move(step));
+    }
+    REQUIRE(line.principal_variation == expected_line);
+    REQUIRE(line.principal_variation.size() > 1);
     if (index > 0) {
       REQUIRE(line.visits <= result.lines[index - 1].visits);
-      REQUIRE(line.principal_variation == std::vector<std::string>{line.move});
     }
   }
 
@@ -566,6 +582,19 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
     REQUIRE(line.win_rate == 0.0);
     REQUIRE(line.evaluation_half_points < 0);
   }
+
+  // A whole-point handicap lets games draw. Player 1's wins are the win rate less half the draws.
+  poe2::wasm::AnalysisRequest drawable = request;
+  drawable.handicap_half_points = 10;
+  double draw_rates = 0.0;
+  for (const poe2::wasm::AnalysisLine& line : require_success(analyzer.analyze(drawable)).lines) {
+    const double draw_rate = line.draw_rate.value_or(-1.0);
+    REQUIRE(draw_rate >= 0.0);
+    REQUIRE(line.win_rate.value_or(-1.0) - (draw_rate / 2.0) >= 0.0);
+    REQUIRE(line.win_rate.value_or(2.0) + (draw_rate / 2.0) <= 1.0);
+    draw_rates += draw_rate;
+  }
+  REQUIRE(draw_rates > 0.0);
 
   // Each line holds every move that turns or mirrors into it, and no move is in two lines.
   const poe2::wasm::AnalysisSuccess opening = require_success(analyzer.analyze(
@@ -594,6 +623,8 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
       poe2::wasm::AnalysisRequest{.search_time_ms = 600000, .max_depth = 2}));
   REQUIRE_FALSE(minimax.lines.front().visits.has_value());
   REQUIRE_FALSE(minimax.lines.front().win_rate.has_value());
+  REQUIRE_FALSE(minimax.lines.front().draw_rate.has_value());
+  REQUIRE_FALSE(minimax.selective_depth.has_value());
   REQUIRE(poe2::wasm::Analyzer{}.search_kind() == poe2::wasm::SearchKind::kMinimax);
 
   // An analyzer without the 7x7 board reports the search it was created with.
@@ -602,4 +633,38 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
   REQUIRE(smallest.search_kind() == poe2::wasm::SearchKind::kMcts);
   REQUIRE(smallest.board_sizes() == std::vector<int>{poe2::wasm::kSmallestBoardSize});
   REQUIRE(smallest.hash_storage_bytes() == 0);
+}
+
+TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
+          "[wasm][adapter][mcts]") {
+  poe2::wasm::Analyzer analyzer{
+      poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}};
+  const poe2::wasm::AnalysisRequest request{
+      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 5000, .multi_pv = 3};
+  const poe2::wasm::AnalysisSuccess unreported = require_success(analyzer.analyze(request));
+
+  std::vector<poe2::wasm::AnalysisSuccess> reports;
+  const poe2::wasm::AnalysisSuccess result = require_success(analyzer.analyze(
+      request,
+      [&reports](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
+  REQUIRE(result == unreported);
+
+  // A report whenever the best move changes, each what the search would have returned had it
+  // stopped there, and last the result itself. This search ends long before a report by time.
+  REQUIRE(reports.size() > 2);
+  REQUIRE(reports.front().nodes == 1);
+  REQUIRE(reports.back() == result);
+  for (std::size_t index = 0; index < reports.size(); ++index) {
+    const poe2::wasm::AnalysisSuccess& report = reports[index];
+    require_aliases(report);
+    poe2::wasm::AnalysisRequest stopped = request;
+    stopped.max_nodes = report.nodes;
+    REQUIRE(require_success(analyzer.analyze(stopped)) == report);
+    if (index > 0) {
+      REQUIRE(report.nodes > reports[index - 1].nodes);
+      if (index + 1 < reports.size()) {
+        REQUIRE(report.best_move != reports[index - 1].best_move);
+      }
+    }
+  }
 }

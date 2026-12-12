@@ -1,6 +1,7 @@
 #ifndef POE2_ENGINE_HPP
 #define POE2_ENGINE_HPP
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -33,6 +34,12 @@ struct EngineResult {
   std::optional<Move> best_move;
   std::optional<Score> score;
   int depth = 0;
+  // The most moves from the root the search looked, from an engine whose search goes deeper in
+  // some lines than `depth` says (UCI's seldepth).
+  std::optional<int> selective_depth;
+  // The chances that the side to move wins, draws, and loses, in thousandths that sum to 1000,
+  // from an engine that estimates them (Lc0's wdl).
+  std::optional<std::array<int, 3>> win_draw_loss;
   // The score is the result of perfect play: `depth` reached the end of the game with every
   // move searched in full.
   bool exact = false;

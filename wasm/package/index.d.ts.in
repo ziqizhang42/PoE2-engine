@@ -59,7 +59,10 @@ export interface AnalysisLine {
    * Player 1 and 0 is a draw.
    */
   readonly evaluationHalfPoints: number;
-  /** A legal prefix beginning with `move`. */
+  /**
+   * A legal prefix beginning with `move`. With MCTS it goes on with the most visited reply in
+   * each position after it, as far as the search's tree goes.
+   */
   readonly principalVariation: readonly Move[];
   /**
    * Whether the evaluation is the result of perfect play. Always true on the 3x3 and 5x5 boards;
@@ -74,6 +77,12 @@ export interface AnalysisLine {
    * and a loss 0.
    */
   readonly winRate?: number;
+  /**
+   * MCTS only: the share of the simulations through `move` that ended in a draw, which needs a
+   * whole-point handicap (an even `handicapHalfPoints`). Player 1 wins `winRate - drawRate / 2`
+   * of them and loses `1 - winRate - drawRate / 2`.
+   */
+  readonly drawRate?: number;
 }
 
 export interface AnalysisSuccess {
@@ -84,10 +93,15 @@ export interface AnalysisSuccess {
   readonly principalVariation: readonly Move[];
   readonly lines: readonly AnalysisLine[];
   /**
-   * On the 3x3 and 5x5 boards, the number of empty squares; with MCTS, the length of the
-   * principal variation, its most visited line.
+   * On the 3x3 and 5x5 boards, the number of empty squares. With MCTS, the average number of moves
+   * from the position to where its simulations left the tree, rounded down (Lc0's depth).
    */
   readonly completedDepth: number;
+  /**
+   * MCTS only: the most moves from the position any simulation went in the tree (Lc0's
+   * seldepth).
+   */
+  readonly selectiveDepth?: number;
   /**
    * On the 3x3 and 5x5 boards, the positions searched to find the evaluations: 0 when the table
    * held them, which on 3x3 it always does. With MCTS, its simulations.
@@ -144,9 +158,12 @@ export interface AnalyzeOptions {
   /**
    * Called synchronously after each fully completed common search depth. A timed 7x7 search that
    * reaches the end of the game reports its last depth twice: the second report has searched
-   * every move in full and is the `exact` one. On the 3x3 and 5x5 boards it is called once, as
-   * soon as every evaluation is known; the result of `analyze` then differs only in carrying the
-   * first line's `principalVariation` on to the end of the game (on 3x3 it already reaches it).
+   * every move in full and is the `exact` one. With MCTS it is called whenever another move
+   * becomes the most visited, at least every 500 ms while the search runs, and last with the
+   * result of `analyze`; each report is what the search would have returned had it stopped then,
+   * and reporting changes no result. On the 3x3 and 5x5 boards it is called once, as soon as
+   * every evaluation is known; the result of `analyze` then differs only in carrying the first
+   * line's `principalVariation` on to the end of the game (on 3x3 it already reaches it).
    */
   readonly onProgress?: (update: AnalysisSuccess) => void;
 }

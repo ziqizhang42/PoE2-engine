@@ -1,7 +1,9 @@
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -39,6 +41,24 @@ using poe2::mcts::SearchOptions;
       .first_play_reduction = 0.25,
       .tree_bytes = 100 * sizeof(poe2::mcts::PuctNode),
   };
+}
+
+// What an engine sends while and after it searches: a line for each progress report, then the
+// diagnostics.
+[[nodiscard]] std::vector<std::string> expected_info(poe2::mcts::Search& search,
+                                                     const poe2::Position& position,
+                                                     const poe2::engine::EngineLimits& limits) {
+  std::vector<std::string> lines;
+  const poe2::mcts::SearchResult result = search.search(
+      position, limits, poe2::kPlayerTwoHandicapHalfPoints,
+      [&](const poe2::mcts::SearchResult& report) {
+        const std::optional<std::string> fields =
+            poe2::engine_stdio::format_result_fields(poe2::mcts::engine_result(report, search));
+        REQUIRE(fields.has_value());
+        lines.push_back(fields.value_or(""));
+      });
+  lines.push_back(poe2::mcts::search_diagnostics(result, search));
+  return lines;
 }
 
 }  // namespace
@@ -127,7 +147,9 @@ TEST_CASE("mcts engine with puct returns the search's move and line but no score
   REQUIRE_FALSE(result.score.has_value());
   REQUIRE(result.nodes == 300);
   REQUIRE(result.principal_variation == expected.principal_variation);
-  REQUIRE(lines == std::vector<std::string>{poe2::mcts::search_diagnostics(expected, search)});
+  REQUIRE(lines ==
+          expected_info(search, poe2::Position{}, poe2::engine::EngineLimits{.nodes = 300}));
+  REQUIRE(lines.size() > 1);
 }
 
 TEST_CASE("mcts engine with ucb1 and an mcts net reports no margin and no score",
@@ -150,11 +172,13 @@ TEST_CASE("mcts engine with ucb1 and an mcts net reports no margin and no score"
   REQUIRE(result.best_move == expected.best_move);
   REQUIRE_FALSE(result.score.has_value());
   REQUIRE(result.principal_variation == expected.principal_variation);
-  REQUIRE(lines == std::vector<std::string>{poe2::mcts::search_diagnostics(expected, search)});
-  REQUIRE(lines.front().starts_with("objective win value net selection ucb1 winrate "));
-  REQUIRE(lines.front().ends_with(" simulations 300 treenodes 301 treecapacity " +
-                                  std::to_string(search.node_capacity())));
-  REQUIRE(lines.front().find("margin") == std::string::npos);
+  REQUIRE(lines ==
+          expected_info(search, poe2::Position{}, poe2::engine::EngineLimits{.nodes = 300}));
+  REQUIRE(lines.back().starts_with("objective win value net selection ucb1 winrate "));
+  REQUIRE(lines.back().ends_with(" simulations 300 treenodes 301 treecapacity " +
+                                 std::to_string(search.node_capacity())));
+  REQUIRE(lines.back().find("margin") == std::string::npos);
+  REQUIRE(lines.front().find("score") == std::string::npos);
 }
 
 TEST_CASE("mcts diagnostics name the best move's results and the tree", "[mcts][engine]") {
@@ -189,10 +213,62 @@ TEST_CASE("mcts engine returns the search's move, margin, and line", "[mcts][eng
   REQUIRE(result.best_move == expected.best_move);
   REQUIRE(result.score == std::lround(expected.root_moves.front().mean_margin));
   REQUIRE(result.nodes == 300);
-  REQUIRE(result.depth == 0);
+  REQUIRE(result.depth == static_cast<int>(expected.average_depth));
+  REQUIRE(result.depth >= 1);
+  REQUIRE(result.selective_depth == expected.selective_depth);
+  REQUIRE(result.win_draw_loss.has_value());
   REQUIRE_FALSE(result.exact);
   REQUIRE(result.principal_variation == expected.principal_variation);
-  REQUIRE(lines == std::vector<std::string>{poe2::mcts::search_diagnostics(expected, search)});
+  REQUIRE(lines ==
+          expected_info(search, poe2::Position{}, poe2::engine::EngineLimits{.nodes = 300}));
+  REQUIRE(lines.front().starts_with("depth 1 seldepth 1 score "));
+  const std::optional<poe2::Move> first =
+      search.search(poe2::Position{}, poe2::engine::EngineLimits{.nodes = 1}).best_move;
+  REQUIRE(first.has_value());
+  REQUIRE(
+      lines.front().ends_with(" nodes 1 pv " + poe2::format_move(first.value_or(poe2::Move{}))));
+}
+
+TEST_CASE("mcts engine gives the best move's wins, draws, and losses in thousandths",
+          "[mcts][engine]") {
+  const poe2::mcts::Search search{small_tree()};
+  const auto win_draw_loss = [&search](double win_rate, double draw_rate) {
+    const poe2::mcts::SearchResult result{
+        .best_move = poe2::Move{},
+        .root_moves = {poe2::mcts::RootMove{
+            .visits = 3, .win_rate = win_rate, .draw_rate = draw_rate}},
+        .simulations = 3,
+    };
+    return poe2::mcts::engine_result(result, search).win_draw_loss;
+  };
+  using Shares = std::array<int, 3>;
+  REQUIRE(win_draw_loss(0.6, 0.1) == Shares{550, 100, 350});
+  REQUIRE(win_draw_loss(1.0, 0.0) == Shares{1000, 0, 0});
+  REQUIRE(win_draw_loss(0.5, 1.0) == Shares{0, 1000, 0});
+  REQUIRE(win_draw_loss(1.0 / 3.0, 0.0) == Shares{333, 0, 667});
+  REQUIRE(win_draw_loss(0.625, 0.25) == Shares{500, 250, 250});
+
+  // Rounded shares stay within one thousandth of the exact ones, none negative, summing to 1000.
+  constexpr int kSteps = 2000;
+  for (int wins = 0; wins <= kSteps; wins += 7) {
+    for (int draws = 0; wins + draws <= kSteps; draws += 13) {
+      const double win = static_cast<double>(wins) / kSteps;
+      const double draw = static_cast<double>(draws) / kSteps;
+      const std::optional<Shares> shares = win_draw_loss(win + (draw / 2.0), draw);
+      REQUIRE(shares.has_value());
+      const Shares value = shares.value_or(Shares{});
+      REQUIRE(value[0] + value[1] + value[2] == 1000);
+      for (const auto& [share, exact] : {std::pair{value[0], win}, std::pair{value[1], draw},
+                                         std::pair{value[2], 1.0 - win - draw}}) {
+        REQUIRE(share >= 0);
+        REQUIRE(std::abs(share - (1000.0 * exact)) <= 1.0 + 1e-9);
+      }
+    }
+  }
+
+  const poe2::mcts::SearchResult nothing{.best_move = poe2::Move{}};
+  REQUIRE_FALSE(poe2::mcts::engine_result(nothing, search).win_draw_loss.has_value());
+  REQUIRE_FALSE(poe2::mcts::engine_result(nothing, search).selective_depth.has_value());
 }
 
 TEST_CASE("mcts engine plays through the stdio protocol", "[mcts][engine]") {
@@ -212,6 +288,8 @@ TEST_CASE("mcts engine plays through the stdio protocol", "[mcts][engine]") {
   REQUIRE(text.contains("\nid objective win\nid value net\nid net "));
   REQUIRE(text.contains("\npoe2ok\nreadyok\n"));
   REQUIRE(text.contains("\ninfo objective win value net winrate "));
+  REQUIRE(text.contains("\ninfo depth 1 seldepth 1 score "));
+  REQUIRE(text.contains(" wdl "));
   REQUIRE(text.contains(" nodes 300 pv "));
   REQUIRE(text.contains("\ninfo error mcts_requires_nodes_or_movetime\n"));
   REQUIRE(text.contains("\nbestmove a1\n"));

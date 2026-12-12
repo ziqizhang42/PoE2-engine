@@ -1,8 +1,10 @@
 #ifndef POE2_MCTS_SEARCH_HPP
 #define POE2_MCTS_SEARCH_HPP
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -102,8 +104,14 @@ struct TreeNode {
   std::uint64_t visits = 0;
   std::uint32_t first_child = kNoNode;
   std::uint32_t next_sibling = kNoNode;
-  std::uint8_t move_index = 0;
+  // The draws share a word with the move, in what was padding: a larger node would hold fewer
+  // nodes in the same memory, which would change the result of any search that fills its tree.
+  std::uint64_t move_index : 8 = 0;
+  // The simulations that ended in a known draw: a final margin of 0 after the handicap.
+  std::uint64_t draws : 56 = 0;
 };
+
+static_assert(sizeof(TreeNode) == 48);
 
 // A node of a PUCT tree. Its children were created together, when it was first reached, and lie
 // next to each other from first_child. Its result is from the point of view of the player who
@@ -123,8 +131,15 @@ struct RootMove {
   std::uint64_t visits = 0;
   // The mean chance of a win, a draw counting half.
   double win_rate = 0.0;
+  // The share of the simulations that ended in a known draw: a game played out to a final margin
+  // of 0 after the handicap, or a position the net value scores exactly at 0. PUCT keeps none, and
+  // gives 0.
+  double draw_rate = 0.0;
   // The mean final margin, in half-points after the handicap. PUCT keeps none, and gives 0.
   double mean_margin = 0.0;
+  // The move, then the most visited move from each position after it, the lower square index
+  // first among equal visits, as far as the tree goes.
+  std::vector<Move> principal_variation;
 
   friend bool operator==(const RootMove&, const RootMove&) = default;
 };
@@ -134,9 +149,15 @@ struct SearchResult {
   // Most visits first, and the lower square index first among equal visits. The first is the
   // best move. PUCT lists only the moves it visited.
   std::vector<RootMove> root_moves;
+  // The best move's.
   std::vector<Move> principal_variation;
   std::uint64_t simulations = 0;
   std::size_t tree_nodes = 0;
+  // The mean and the largest number of moves from the root to where the search's simulations
+  // left the tree: the node each one added, or the node where it found no room or no move. They
+  // are Lc0's depth and seldepth.
+  double average_depth = 0.0;
+  int selective_depth = 0;
   // The lowest and highest final margins of the search's simulations, for player one, in
   // half-points. PUCT keeps none, and gives 0.
   double lowest_margin = 0.0;
@@ -144,6 +165,16 @@ struct SearchResult {
 
   friend bool operator==(const SearchResult&, const SearchResult&) = default;
 };
+
+// How often a search with a progress sink reports at least, as long as it runs.
+inline constexpr std::chrono::milliseconds kProgressInterval{500};
+
+// Receives what a search would return if it stopped then. A search reports after a simulation
+// that makes another move the most visited (the first simulation included), and after a
+// simulation when kProgressInterval has passed since the start or its last report, checked every
+// 64 simulations. A report only reads the tree, so a search returns the same result with or
+// without a sink; the last report may be from before the last simulations.
+using ProgressSink = std::function<void(const SearchResult&)>;
 
 class Search final {
  public:
@@ -164,7 +195,8 @@ class Search final {
   // or lost by its final margin after Player 2's handicap, in half-points; an MCTS net learned
   // the standard one, so a search with an MCTS net throws std::invalid_argument for any other.
   [[nodiscard]] SearchResult search(const Position& position, const engine::EngineLimits& limits,
-                                    int handicap_half_points = kPlayerTwoHandicapHalfPoints);
+                                    int handicap_half_points = kPlayerTwoHandicapHalfPoints,
+                                    const ProgressSink& progress = {});
 
  private:
   SearchOptions options_;

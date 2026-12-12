@@ -71,6 +71,27 @@ class Budget final {
   std::optional<Clock::time_point> deadline_;
 };
 
+// Runs the tree's simulations until the budget is spent, reporting to the sink as ProgressSink
+// describes, and returns the tree's result. A simulation returns whether it made another move the
+// most visited.
+template <typename Tree>
+[[nodiscard]] SearchResult run_search(Tree& tree, const Budget& budget,
+                                      const ProgressSink& progress) {
+  Clock::time_point last_report = Clock::now();
+  while (!budget.exhausted(tree.simulations())) {
+    const bool best_move_changed = tree.run_simulation();
+    if (!progress) {
+      continue;
+    }
+    if (best_move_changed || (tree.simulations() % kSimulationsPerClockCheck == 0 &&
+                              Clock::now() - last_report >= kProgressInterval)) {
+      progress(tree.result());
+      last_report = Clock::now();
+    }
+  }
+  return tree.result();
+}
+
 // Player one's final margin in half-points: twice the difference in points, less Player 2's
 // handicap.
 [[nodiscard]] inline Score final_margin(const Position& position) noexcept {
@@ -88,7 +109,7 @@ class Budget final {
 // Searches with PUCT until the budget is spent. The options must name an MCTS net.
 [[nodiscard]] SearchResult search_puct(std::vector<PuctNode>& nodes, std::size_t capacity,
                                        const SearchOptions& options, const Position& root,
-                                       const Budget& budget);
+                                       const Budget& budget, const ProgressSink& progress);
 
 }  // namespace poe2::mcts::detail
 

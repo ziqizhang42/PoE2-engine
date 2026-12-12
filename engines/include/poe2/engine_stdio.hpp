@@ -38,6 +38,8 @@ using InfoSink = poe2::engine::InfoSink;
 [[nodiscard]] std::string format_bestmove(Move move);
 [[nodiscard]] std::string format_no_move();
 [[nodiscard]] std::optional<std::string> format_info_result(const EngineResult& result);
+// format_info_result's line without its leading "info ", for an InfoSink.
+[[nodiscard]] std::optional<std::string> format_result_fields(const EngineResult& result);
 [[nodiscard]] std::optional<std::string> parse_bestmove_text(std::string_view line);
 [[nodiscard]] std::optional<EngineLimits> parse_go_limits(std::string_view command,
                                                           std::ostream& output);

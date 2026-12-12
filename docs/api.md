@@ -161,3 +161,7 @@ build/release/engines/mcts/poe2_mcts --version [options]
 ```
 
 It reads `go nodes <n>` as simulations and `go movetime <ms>` as time, and ignores `go depth`.
+While it searches it sends `info` lines of what it would answer then, whenever another move
+becomes the most visited and at least every 500 ms. Its `info` lines add two fields minimax's
+lacks: `seldepth <n>` after `depth`, and `wdl <win> <draw> <loss>` after `score`, the best move's
+results in thousandths for the side to move, as Lc0 sends them ([mcts.md](mcts.md#output)).
