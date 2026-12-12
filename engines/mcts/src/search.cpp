@@ -74,11 +74,13 @@ struct Outcome {
   return final_margin(position);
 }
 
-// A field of a node that threads may be writing. Relaxed: a reader needs each value whole, and no
-// order among them; a node's place in the tree is published separately, with release and acquire.
+// A field that threads may be writing. Relaxed: a reader needs each value whole, and no order
+// among them; a node's place in the tree is published separately, with release and acquire. The
+// field is never a const object, only read through a const method, and std::atomic_ref takes no
+// const type before C++26.
 template <typename Field>
-[[nodiscard]] Field load(Field& field) noexcept {
-  return std::atomic_ref<Field>{field}.load(std::memory_order_relaxed);
+[[nodiscard]] Field load(const Field& field) noexcept {
+  return std::atomic_ref<Field>{const_cast<Field&>(field)}.load(std::memory_order_relaxed);
 }
 
 // The golden ratio's fraction in 64 bits (SplitMix64's increment), to give each thread's random
