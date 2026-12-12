@@ -104,6 +104,7 @@ std::string search_diagnostics(const SearchResult& result, const Search& search)
     line += " simulations " + std::to_string(result.simulations);
     line += " treenodes " + std::to_string(result.tree_nodes);
     line += " treecapacity " + std::to_string(search.node_capacity());
+    line += " prunings " + std::to_string(result.prunings);
     return line;
   }
   if (!result.root_moves.empty()) {
@@ -114,6 +115,7 @@ std::string search_diagnostics(const SearchResult& result, const Search& search)
   line += " simulations " + std::to_string(result.simulations);
   line += " treenodes " + std::to_string(result.tree_nodes);
   line += " treecapacity " + std::to_string(search.node_capacity());
+  line += " prunings " + std::to_string(result.prunings);
   line += " lowestmargin " + format_shortest(result.lowest_margin);
   line += " highestmargin " + format_shortest(result.highest_margin);
   return line;

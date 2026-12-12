@@ -304,8 +304,50 @@ TEST_CASE("mcts keeps its tree within its capacity", "[mcts][search]") {
   const SearchResult result = search.search(Position{}, EngineLimits{.nodes = 1000});
   REQUIRE(result.simulations == 1000);
   REQUIRE(result.tree_nodes == 10);
+  REQUIRE(result.prunings == 0);
   REQUIRE(result.root_moves.size() == 9);
   REQUIRE(result.best_move == result.root_moves.front().move);
+}
+
+TEST_CASE("mcts prunes a full tree and keeps searching deeper", "[mcts][search]") {
+  const Position position = position_after({"d4", "c3"});
+  constexpr std::size_t kCapacity = 2000;
+  Search search{SearchOptions{.tree_bytes = kCapacity * sizeof(poe2::mcts::TreeNode)}};
+
+  const SearchResult full = search.search(position, EngineLimits{.nodes = kCapacity - 1});
+  REQUIRE(full.tree_nodes == kCapacity);
+  REQUIRE(full.prunings == 0);
+
+  const SearchResult result = search.search(position, EngineLimits{.nodes = 50000});
+  REQUIRE(result.prunings > 1);
+  REQUIRE(result.tree_nodes <= kCapacity);
+  REQUIRE(result.root_moves.size() ==
+          static_cast<std::size_t>(std::popcount(position.legal_moves())));
+  std::uint64_t visits = 0;
+  for (const poe2::mcts::RootMove& move : result.root_moves) {
+    visits += move.visits;
+  }
+  REQUIRE(visits == result.simulations);
+  REQUIRE(result.principal_variation == result.root_moves.front().principal_variation);
+  require_lines_and_depths(position, result);
+  REQUIRE(result.selective_depth > full.selective_depth);
+  REQUIRE(search.search(position, EngineLimits{.nodes = 50000}) == result);
+}
+
+TEST_CASE("mcts prunes only once its tree is full", "[mcts][search]") {
+  const Position position = position_after({"d4", "c3"});
+  constexpr std::uint64_t kSimulations = 3000;
+  Search roomy{SearchOptions{.tree_bytes = poe2::mcts::kMebibyte}};
+  Search exact{SearchOptions{.tree_bytes = (kSimulations + 1) * sizeof(poe2::mcts::TreeNode)}};
+
+  const SearchResult filled = exact.search(position, EngineLimits{.nodes = kSimulations});
+  REQUIRE(filled.tree_nodes == kSimulations + 1);
+  REQUIRE(filled.prunings == 0);
+  REQUIRE(filled == roomy.search(position, EngineLimits{.nodes = kSimulations}));
+
+  const SearchResult pruned = exact.search(position, EngineLimits{.nodes = kSimulations + 1});
+  REQUIRE(pruned.prunings == 1);
+  REQUIRE(pruned.tree_nodes <= (kSimulations + 2) / 2);
 }
 
 TEST_CASE("mcts with room for the root alone names the first legal move", "[mcts][search]") {
@@ -530,6 +572,40 @@ TEST_CASE("mcts with puct adds a position's moves only when they all fit", "[mct
   REQUIRE(alone.root_moves.empty());
   REQUIRE(alone.principal_variation.empty());
   REQUIRE(best_square(alone) == 2);
+}
+
+TEST_CASE("mcts with puct prunes a full tree and keeps searching deeper", "[mcts][search][puct]") {
+  const Position position = position_after({"d4", "c3"});
+  constexpr std::size_t kCapacity = 20000;
+  Search search{puct(kCapacity * sizeof(poe2::mcts::PuctNode))};
+
+  const SearchResult early = search.search(position, EngineLimits{.nodes = 100});
+  REQUIRE(early.prunings == 0);
+
+  const SearchResult result = search.search(position, EngineLimits{.nodes = 40000});
+  REQUIRE(result.prunings > 1);
+  REQUIRE(result.tree_nodes <= kCapacity);
+  std::uint64_t visits = 0;
+  for (const poe2::mcts::RootMove& move : result.root_moves) {
+    visits += move.visits;
+  }
+  // The first simulation judges the root itself.
+  REQUIRE(visits == result.simulations - 1);
+  REQUIRE(result.principal_variation == result.root_moves.front().principal_variation);
+  require_lines_and_depths(position, result);
+  REQUIRE(result.selective_depth > early.selective_depth);
+  REQUIRE(search.search(position, EngineLimits{.nodes = 40000}) == result);
+}
+
+TEST_CASE("mcts with puct prunes only when a position's moves might not fit",
+          "[mcts][search][puct]") {
+  const Position position = position_after({"d4", "c3"});
+  Search roomy{puct()};
+  const SearchResult expected = roomy.search(position, EngineLimits{.nodes = 40});
+  REQUIRE(expected.prunings == 0);
+
+  Search exact{puct((expected.tree_nodes + poe2::kCellCount) * sizeof(poe2::mcts::PuctNode))};
+  REQUIRE(exact.search(position, EngineLimits{.nodes = 40}) == expected);
 }
 
 TEST_CASE("mcts with puct plays the net's favourite move after one simulation",

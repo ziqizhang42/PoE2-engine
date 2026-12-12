@@ -126,7 +126,7 @@ TEST_CASE("mcts with puct reports its net and constants", "[mcts][engine][puct]"
   };
   REQUIRE(poe2::mcts::search_diagnostics(result, search) ==
           "objective win value net selection puct winrate 0.7500 simulations 40 treenodes 41 "
-          "treecapacity 100");
+          "treecapacity 100 prunings 0");
 }
 
 TEST_CASE("mcts engine with puct returns the search's move and line but no score",
@@ -176,7 +176,7 @@ TEST_CASE("mcts engine with ucb1 and an mcts net reports no margin and no score"
           expected_info(search, poe2::Position{}, poe2::engine::EngineLimits{.nodes = 300}));
   REQUIRE(lines.back().starts_with("objective win value net selection ucb1 winrate "));
   REQUIRE(lines.back().ends_with(" simulations 300 treenodes 301 treecapacity " +
-                                 std::to_string(search.node_capacity())));
+                                 std::to_string(search.node_capacity()) + " prunings 0"));
   REQUIRE(lines.back().find("margin") == std::string::npos);
   REQUIRE(lines.front().find("score") == std::string::npos);
 }
@@ -196,7 +196,7 @@ TEST_CASE("mcts diagnostics name the best move's results and the tree", "[mcts][
   };
   REQUIRE(poe2::mcts::search_diagnostics(result, search) ==
           "objective margin value net winrate 0.7500 meanmargin -3.25 simulations 40 "
-          "treenodes 41 treecapacity 100 lowestmargin -57 highestmargin 63.15625");
+          "treenodes 41 treecapacity 100 prunings 0 lowestmargin -57 highestmargin 63.15625");
 }
 
 TEST_CASE("mcts engine returns the search's move, margin, and line", "[mcts][engine]") {

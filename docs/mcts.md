@@ -141,15 +141,30 @@ and after `d4 c3` ([research log](research-log.md), 2026-12-09).
 ## Memory
 
 A node takes 48 bytes, so the default 256 MiB holds 5,592,405 nodes. A simulation adds one node
-until the tree is full. Then the tree stops growing, and each later simulation ends at the node
-where it would have added one. On the development machine one second adds about 700,000
-nodes, so the default tree fills after about 7 seconds.
+until the tree is full. On the development machine one second adds about 700,000 nodes, so the
+default tree fills after about 7 seconds.
+
+A full tree is pruned before the next simulation, so that it keeps growing where the search goes.
+The search removes the subtrees below the nodes with fewer visits than a threshold: the smallest
+power of two that removes at least half the tree, or, if none does, the one that removes everything
+below the root's children. A node whose subtree is removed keeps its own results, and its moves
+become untried again, so the search adds its children anew when it comes back to it. The root's
+children always stay. A node has at least as many visits as any node below it, so the kept nodes
+are the top of the tree, and they keep their order. While it prunes, the search takes 12 more
+bytes for every 64 nodes. A search that never fills its tree is not pruned, so it returns what it
+did before pruning existed. Until 0.13.0 a full tree stopped growing, and each later simulation
+ended at the node where it would have added one, which made long searches barely better than one
+that just filled the tree ([research log](research-log.md), 2026-12-12). The diagnostics line
+counts the prunings.
 
 A PUCT node takes 32 bytes, so 256 MiB holds 8,388,608 of them. A position reached for the first
-time adds all its moves at once, about 45 nodes early in the game. Once the moves of a position do
-not fit, it stays a leaf, and each simulation that reaches it asks the net again. With the
+time adds all its moves at once, about 45 nodes early in the game, if they fit. With the
 reference net of `mcts-v0` the default tree filled after about 0.15 seconds, at 1.3 to 1.5 million
-simulations a second.
+simulations a second. A PUCT tree is pruned as a UCB1 tree is, before a simulation that starts
+with room for fewer than 49 nodes: a node whose children are removed is a leaf again, and the next
+simulation that reaches it asks the net again and adds its moves anew. A position whose moves do
+not fit in a tree that cannot be pruned stays a leaf, and each simulation that reaches it asks the
+net again.
 
 ## Output
 
@@ -165,7 +180,7 @@ info depth 1 seldepth 1 score -63 wdl 0 0 1000 nodes 1 pv g4
 info depth 1 seldepth 1 score 51 wdl 1000 0 0 nodes 3 pv a1
 info depth 1 seldepth 2 score 28 wdl 1000 0 0 nodes 50 pv f3 a3
 ...
-info objective win value playout winrate 0.6189 meanmargin 17.95 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -303 highestmargin 329
+info objective win value playout winrate 0.6189 meanmargin 17.95 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 lowestmargin -303 highestmargin 329
 info depth 3 seldepth 5 score 18 wdl 619 0 381 nodes 100000 pv d4 e3 b5 e4 a1
 bestmove d4
 ```
@@ -173,7 +188,7 @@ bestmove d4
 With `--value net`, the last two:
 
 ```text
-info objective win value net winrate 0.7183 meanmargin 6.47 simulations 100000 treenodes 100001 treecapacity 5592405 lowestmargin -43.34375 highestmargin 43.8125
+info objective win value net winrate 0.7183 meanmargin 6.47 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 lowestmargin -43.34375 highestmargin 43.8125
 info depth 9 seldepth 17 score 6 wdl 718 0 282 nodes 100000 pv d4 d3 e4 c4 c3 e5 d5 f3 b5 f4 d6 f5 f2 e3 d2 f6 g5
 bestmove d4
 ```
@@ -187,10 +202,11 @@ net value a position the net scores exactly at 0. `nodes` is simulations, and `p
 most visited move from each position.
 
 In the diagnostics line `winrate` and `meanmargin` are the best move's, for the side to move.
-`lowestmargin` and `highestmargin` are the extremes of the simulations' final margins, for
+`treenodes` is the size of the tree, `treecapacity` the most it may hold, and `prunings` the
+times the search pruned it ([Memory](#memory)). `lowestmargin` and `highestmargin` are the extremes of the simulations' final margins, for
 Player 1. With a net of an MCTS design the diagnostics line is
 `info objective win value net selection <ucb1|puct> winrate <rate> simulations <n> treenodes <n>
-treecapacity <n>`, and the other lines have no score. PUCT counts no draws, so its `wdl` has
+treecapacity <n> prunings <n>`, and the other lines have no score. PUCT counts no draws, so its `wdl` has
 none.
 
 The handshake and `--version` report `version`, `objective`, `value`, `net` (with the net value:

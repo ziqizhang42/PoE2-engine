@@ -91,6 +91,9 @@ class TreeSearch final {
 
   // Returns whether the simulation made another move the most visited at the root.
   bool run_simulation() {
+    if (nodes_.size() >= capacity_ && can_make_room_) {
+      make_room();
+    }
     Position position = root_;
     std::array<std::uint32_t, kCellCount + 1> path{};
     std::size_t length = 0;
@@ -119,7 +122,8 @@ class TreeSearch final {
   }
 
   [[nodiscard]] SearchResult result() const {
-    SearchResult result{.simulations = simulations_, .tree_nodes = nodes_.size()};
+    SearchResult result{
+        .simulations = simulations_, .tree_nodes = nodes_.size(), .prunings = prunings_};
     if (simulations_ > 0) {
       result.lowest_margin = half_points(lowest_margin_);
       result.highest_margin = half_points(highest_margin_);
@@ -157,6 +161,69 @@ class TreeSearch final {
   }
 
  private:
+  // Removes the subtrees below the nodes with fewer visits than pruning_threshold() chooses, which
+  // keep their own results and whose moves become untried again, so that a full tree keeps growing
+  // where the search goes. The root's children stay. A tree whose nodes below them all have no
+  // children cannot make room, and cannot change shape again.
+  void make_room() {
+    const auto size = static_cast<std::uint32_t>(nodes_.size());
+    detail::ChildrenByVisits children_by_visits{};
+    for (std::uint32_t parent = 1; parent < size; ++parent) {
+      std::uint64_t children = 0;
+      for (std::uint32_t child = nodes_[parent].first_child; child != kNoNode;
+           child = nodes_[child].next_sibling) {
+        ++children;
+      }
+      children_by_visits[static_cast<std::size_t>(std::bit_width(nodes_[parent].visits))] +=
+          children;
+    }
+    const std::uint64_t threshold = detail::pruning_threshold(children_by_visits, size);
+    if (threshold == 0) {
+      can_make_room_ = false;
+      return;
+    }
+
+    detail::KeptNodes kept{size};
+    kept.keep(0);
+    for (std::uint32_t parent = 0; parent < size; ++parent) {
+      if (parent != 0 && nodes_[parent].visits < threshold) {
+        continue;
+      }
+      for (std::uint32_t child = nodes_[parent].first_child; child != kNoNode;
+           child = nodes_[child].next_sibling) {
+        kept.keep(child);
+      }
+    }
+    kept.count();
+
+    // A node moves down only over removed nodes, all before it, and its children lie after it, so
+    // they are still in place when it is moved.
+    for (std::uint32_t index = 0; index < size; ++index) {
+      if (!kept.kept(index)) {
+        continue;
+      }
+      TreeNode node = nodes_[index];
+      if (index != 0 && node.visits < threshold) {
+        for (std::uint32_t child = node.first_child; child != kNoNode;
+             child = nodes_[child].next_sibling) {
+          node.untried_moves |= Bitboard{1} << nodes_[child].move_index;
+        }
+        node.first_child = kNoNode;
+      } else if (node.first_child != kNoNode) {
+        node.first_child = kept.new_index(node.first_child);
+      }
+      if (node.next_sibling != kNoNode) {
+        node.next_sibling = kept.new_index(node.next_sibling);
+      }
+      nodes_[kept.new_index(index)] = node;
+    }
+    nodes_.resize(kept.size());
+    if (best_child_ != kNoNode) {
+      best_child_ = kept.new_index(best_child_);
+    }
+    ++prunings_;
+  }
+
   // Only the child a simulation went through gained a visit, so only it can have become the most
   // visited, in the order of the result's moves.
   [[nodiscard]] bool make_best_if_most_visited(std::uint32_t child) noexcept {
@@ -317,6 +384,8 @@ class TreeSearch final {
   std::uint64_t depth_sum_ = 0;
   std::size_t selective_depth_ = 0;
   std::uint32_t best_child_ = kNoNode;
+  std::uint64_t prunings_ = 0;
+  bool can_make_room_ = true;
   std::int64_t lowest_margin_ = std::numeric_limits<std::int64_t>::max();
   std::int64_t highest_margin_ = std::numeric_limits<std::int64_t>::min();
 };

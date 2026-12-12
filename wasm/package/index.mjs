@@ -35,6 +35,9 @@ const solvedSearchMb = 32;
 const baseMemoryBytes = 16 * mebibyte;
 const solvedBoardMemoryBytes = 32 * mebibyte;
 const helperThreadMemoryBytes = 2 * mebibyte;
+// While MCTS prunes a full tree, it marks the nodes it keeps: 12 bytes for every 64 nodes of 48 bytes
+// (detail::KeptNodes).
+const mctsPruningShare = 1 / 256;
 
 export const supportedBoardSizes = Object.freeze([3, 5, 7]);
 
@@ -258,9 +261,11 @@ function engineMemory(boardSizes, hashMb, threads, search) {
     throw new EngineLoadError("this browser's WebAssembly cannot make a shared memory, which the engine runs in");
   }
   const tablesMb = searchTablesMb(boardSizes, hashMb, search);
+  const mctsTreeMb = search === "mcts" && boardSizes.includes(7) ? (hashMb ?? defaultHashMb) : 0;
   const bytes =
     baseMemoryBytes +
     tablesMb * mebibyte +
+    Math.ceil(mctsTreeMb * mebibyte * mctsPruningShare) +
     (boardSizes.includes(5) ? solvedBoardMemoryBytes : 0) +
     (threads - 1) * helperThreadMemoryBytes;
   const maximum = Math.ceil(bytes / wasmPageBytes);

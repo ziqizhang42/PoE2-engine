@@ -37,6 +37,9 @@ class PuctSearch final {
 
   // Returns whether the simulation made another move the most visited at the root.
   bool run_simulation() {
+    if (capacity_ - nodes_.size() < static_cast<std::size_t>(kCellCount) && can_make_room_) {
+      make_room();
+    }
     Position position = root_;
     std::array<std::uint32_t, kCellCount + 1> path{};
     std::size_t length = 0;
@@ -58,7 +61,8 @@ class PuctSearch final {
   }
 
   [[nodiscard]] SearchResult result() const {
-    SearchResult result{.simulations = simulations_, .tree_nodes = nodes_.size()};
+    SearchResult result{
+        .simulations = simulations_, .tree_nodes = nodes_.size(), .prunings = prunings_};
     if (simulations_ > 0) {
       result.average_depth = static_cast<double>(depth_sum_) / static_cast<double>(simulations_);
       result.selective_depth = static_cast<int>(selective_depth_);
@@ -95,6 +99,60 @@ class PuctSearch final {
   }
 
  private:
+  // Removes the children of the nodes with fewer visits than pruning_threshold() chooses, and the
+  // subtrees below them, so that the tree has room again for a position's children. Such a node
+  // keeps its own results, and the next simulation that reaches it judges it again and adds its
+  // children anew. The root's children stay, and the kept children of a node stay together, in
+  // square order.
+  void make_room() {
+    const auto size = static_cast<std::uint32_t>(nodes_.size());
+    detail::ChildrenByVisits children_by_visits{};
+    for (std::uint32_t parent = 1; parent < size; ++parent) {
+      children_by_visits[static_cast<std::size_t>(std::bit_width(nodes_[parent].visits))] +=
+          nodes_[parent].child_count;
+    }
+    const std::uint64_t threshold = detail::pruning_threshold(children_by_visits, size);
+    if (threshold == 0) {
+      can_make_room_ = false;
+      return;
+    }
+
+    detail::KeptNodes kept{size};
+    kept.keep(0);
+    for (std::uint32_t parent = 0; parent < size; ++parent) {
+      const PuctNode& node = nodes_[parent];
+      if (parent != 0 && node.visits < threshold) {
+        continue;
+      }
+      for (std::uint32_t child = node.first_child; child < end_of_children(node); ++child) {
+        kept.keep(child);
+      }
+    }
+    kept.count();
+
+    // A node moves down only over removed nodes, all before it.
+    for (std::uint32_t index = 0; index < size; ++index) {
+      if (!kept.kept(index)) {
+        continue;
+      }
+      PuctNode node = nodes_[index];
+      if (node.child_count != 0) {
+        if (index != 0 && node.visits < threshold) {
+          node.first_child = kNoNode;
+          node.child_count = 0;
+        } else {
+          node.first_child = kept.new_index(node.first_child);
+        }
+      }
+      nodes_[kept.new_index(index)] = node;
+    }
+    nodes_.resize(kept.size());
+    if (best_child_ != kNoNode) {
+      best_child_ = kept.new_index(best_child_);
+    }
+    ++prunings_;
+  }
+
   // Only the child a simulation went through gained a visit, so only it can have become the most
   // visited. Children lie in square order, so of equal visits the lower index is the lower square.
   [[nodiscard]] bool make_best_if_most_visited(std::uint32_t child) noexcept {
@@ -213,6 +271,8 @@ class PuctSearch final {
   std::uint64_t depth_sum_ = 0;
   std::size_t selective_depth_ = 0;
   std::uint32_t best_child_ = kNoNode;
+  std::uint64_t prunings_ = 0;
+  bool can_make_room_ = true;
 };
 
 }  // namespace

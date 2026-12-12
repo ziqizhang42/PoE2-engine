@@ -153,6 +153,8 @@ struct SearchResult {
   std::vector<Move> principal_variation;
   std::uint64_t simulations = 0;
   std::size_t tree_nodes = 0;
+  // The times the search pruned its tree to make room in it, when it was full.
+  std::uint64_t prunings = 0;
   // The mean and the largest number of moves from the root to where the search's simulations
   // left the tree: the node each one added, or the node where it found no room or no move. They
   // are Lc0's depth and seldepth.
