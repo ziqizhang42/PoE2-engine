@@ -4,6 +4,41 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-12: does pruning a full tree keep MCTS improving?
+
+Yes. With pruning, a tree that fills early plays as well as one that never fills, up to 1 s a move
+in the scale model, and four times the memory buys nothing measurable. Commit 1dc545b prunes a full
+tree before the next simulation: it removes the subtrees below the nodes with fewer visits than the
+smallest power of two that frees at least half the tree, and those nodes keep their results
+([mcts.md](mcts.md#memory)). The matches repeat the scale model of the entry below, on the release
+build of `000283-1dc545b85917`, the shuffled `holdout-v2` book, 6 at a time, nothing in the ledger:
+
+| Match | Time a move | Games | Score of the first | 95% interval | Before pruning |
+|---|---:|---:|---:|---:|---:|
+| pruned 1 MiB against 64 MiB | 300 ms | 400 | 51.5% | 46.0–57.1% | 11.2% |
+| pruned 1 MiB against 64 MiB | 1 s | 200 | 49.5% | 42.4–56.6% | 4.5% |
+| pruned 1 MiB against unpruned 1 MiB (`000280`) | 1 s | 200 | 93.5% | 87.0–97.9% | — |
+| pruned 1 MiB against pruned 4 MiB | 1 s | 200 | 51.0% | 43.1–58.9% | — |
+| PUCT with `mcts2/g000`, pruned against not, 256 MiB | 1 s | 200 | 51.5% | 45.6–57.7% | — |
+
+A PUCT tree of 256 MiB fills after about 0.4 s with that net and was pruned about twice a move,
+which changed nothing measurable at this length.
+
+A search that never fills its tree is unchanged: 804 searches (playouts, net value, and the margin
+objective at 20,000 simulations, PUCT with `mcts2/g000` at 5,000) gave every `info` line of the
+build before. A pruning of a 64 MiB tree takes 65 to 92 ms and frees 55 to 72% of it; a 10 s
+search from the empty board pruned 5 times, about 4% of its time, and ran 9% fewer simulations
+than without pruning, the rest of the difference being its deeper tree (depth 6 and selective depth
+13 against 5 and 9). A pruning of a 256 MiB tree takes 435 ms, about 78 ns a node, most of it
+following sibling lists scattered through memory, twice.
+
+Its gate against `000280`, at 100 ms a move where a 256 MiB tree never fills, was even, as it
+should be: 937 to 937 in 1,874 games (`accept_null` against 20 normalized Elo).
+
+Conclusion: a long analysis keeps improving, and the browser package's 64 MiB default needs no
+raise; a larger tree would reserve more memory at `createEngine`, which a phone may refuse, for no
+measured gain. A pruning could follow the sibling lists once instead of twice, at a byte a node.
+
 ## 2026-12-12: what does a full tree cost MCTS?
 
 Everything after the point where it fills: a search with a full tree stops getting better, and the
