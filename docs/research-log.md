@@ -21,10 +21,11 @@ the browser package, whose 64 MiB tree fills after about 2.5 s, it does in any l
 
 ## 2026-12-12: does the browser package keep its speed with pruning, reuse, and threads?
 
-In Chromium, WebKit, and Node, yes; in Firefox one thread of minimax searches about 1% fewer
-positions a second than in 0.12.0, which none of the build changes tried here recovers. Packages
-built from HEAD (`923cc4a`) and from 0.12.0, timed as in the entry "what do MCTS's progress reports,
-depths, and draws cost?" below, in positions a second:
+In Chromium and WebKit, yes. In Node, MCTS runs 2 to 3% fewer simulations a second than 0.12.0's,
+mostly because the threads commit took its playouts out of the search loop; in Firefox one thread
+of minimax searches about 1% fewer positions a second, for a reason not found. Packages built from
+HEAD (`923cc4a`) and from 0.12.0, timed as in the entry "what do MCTS's progress reports, depths,
+and draws cost?" below, in positions a second:
 
 | | Chromium 151 | WebKit 26.5 | Firefox 153 (Mozilla build) |
 |---|---|---|---|
@@ -36,23 +37,41 @@ depths, and draws cost?" below, in positions a second:
 Chromium and WebKit ran 15 rounds in both orders, and Firefox several sessions of one engine file
 each, alternating with 0.12.0's. In Node, minimax averaged over both orders is about 1% faster than
 0.12.0's, and MCTS 1.5 to 3% slower in either order. The 1 to 2% MCTS loss that Chromium and
-WebKit showed at `60f0d6a` is gone at HEAD, with the same code in the simulation loop.
+WebKit showed at `60f0d6a` is gone at HEAD, though the loop's code is no longer 0.12.0's (below).
 
-The Firefox loss came with the threads commit: the package of `60f0d6a` and of the reuse commit
-search as many positions as 0.12.0's there, the threads commit's about 1% fewer, in four sets of
-sessions. Minimax's search functions are byte for byte 0.12.0's. Moving all static data 512 bytes
-down or 1 KiB up (`-sGLOBAL_BASE`), moving the stack back to 0.12.0's offset in its page, and
-limiting Binaryen's inlining of functions with one caller to 1,000 or 10,000 instructions, which
-splits the function that holds both searches, each left it at 0.985 to 0.995, and so did a package
-of HEAD with the threaded search compiled out (4.99 to 5.01 million after 10 stones in three
-sessions, HEAD 4.99 to 5.04, 0.12.0 5.04 to 5.09): it is not the threads' code being there. The same changes
-left MCTS in Node 2% below 0.12.0, so neither loss follows where the loop's code or data lies in
-the module; since the simulation loop and every function it calls are the same instruction for
-instruction, they follow how each engine compiles the module as a whole.
+MCTS in Node lost about 1% by the reuse commit and 1.5% more with the threads commit (Node 24, a
+reused engine, 1 million simulations a round: 0.988 and 0.972 of 0.12.0 after `d4 c3`). An
+earlier check found the simulation loop 0.12.0's instruction for instruction, but it was made on
+the package of `60f0d6a` and does not hold at the threads commit. Binaryen, which Emscripten runs
+after the link, inlines a function that has one caller; the threaded loop became the playout's
+second caller, so the playout and `std::log` stay out of line, and V8 in Node 24 does not inline
+them either (`--trace-wasm-inlining`: above its limit of 500 instructions). Out of line, the playout
+is passed the random generator by reference, which as far as the compiler knows the moves it makes
+could change, so it loads and stores the generator's state at every move, about 90 memory
+operations a simulation, and it copies the 272-byte position it is passed by value. Chromium and
+WebKit run that code about 1% faster than 0.12.0's, and Node 2 to 3% slower.
 
-Conclusion: the engines' speeds hold except for 1% of one-thread minimax in Firefox, which is
-unexplained beyond this; the threads and the larger engine file (1,173 KB, 24 KB more than 0.12.0)
-are its only correlates.
+Where the Firefox loss came from is not settled. In four sets of sessions the packages of `60f0d6a`
+and of the reuse commit searched as many positions as 0.12.0's there and the threads commit's
+about 1% fewer, and a build of the reuse commit with only the threads commit's MCTS files was as
+slow as the threads commit. But in a later four sessions each, after `d4 c3` and after 10 stones,
+the reuse commit's package itself searched 0.994 and 0.988 times 0.12.0's positions, a build of it
+with only the threads commit's two new error strings 0.990 and 0.986, and one with only its new
+tree container 0.996 and 0.988: a session's mean varies by about 1%, more than sets of four
+resolve. Minimax's search functions are byte for byte 0.12.0's in every one of these packages.
+Moving all static data 512 bytes down or 1 KiB up (`-sGLOBAL_BASE`), padding it by 32 bytes,
+aligning minimax's tables to 64 bytes, moving every function's code by adding one to three empty
+functions before it, moving the stack back to 0.12.0's offset in its page, and limiting Binaryen's
+inlining of functions with one caller to 1,000 or 10,000 instructions, which splits the function
+that holds both searches, each left it at 0.985 to 0.995, and so did a package of HEAD with the
+threaded search compiled out (4.99 to 5.01 million after 10 stones in three sessions, HEAD 4.99 to
+5.04, 0.12.0 5.04 to 5.09). So it follows neither where minimax's code or data lies in the module
+nor the threads' code being there.
+
+Conclusion: Chromium and WebKit keep their speed. MCTS's loss in Node has a cause in the code,
+which inlining the playout again should undo. One thread of minimax in Firefox is about 1% slower
+for a reason not found: its code is 0.12.0's, and no change to the module's layout tried here
+moves it.
 
 ## 2026-12-12: how much do threads sharing one tree give MCTS?
 
