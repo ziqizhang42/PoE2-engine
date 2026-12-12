@@ -17,7 +17,7 @@ endif()
 
 project(
   PoE2
-  VERSION 0.12.0
+  VERSION 0.13.0
   DESCRIPTION "Powers of Exponent 2"
   LANGUAGES CXX
 )
