@@ -299,7 +299,7 @@ template <int N>
   AnalysisSuccess success{
       .completed_depth = static_cast<int>(result.average_depth),
       .selective_depth = result.selective_depth,
-      .nodes = result.simulations,
+      .nodes = result.reused_visits + result.simulations,
   };
   std::vector<std::pair<PositionKey, Move>> legal;
   for (Bitboard moves = position.legal_moves(); moves != 0; moves &= moves - Bitboard{1}) {
@@ -425,6 +425,9 @@ AnalysisResponse Analyzer::analyze(const AnalysisRequest& request,
 void Analyzer::new_game() noexcept {
   if (search_.has_value()) {
     search_->new_game();
+  }
+  if (mcts_.has_value()) {
+    mcts_->new_game();
   }
   if (solved_.has_value()) {
     solved_->new_game();

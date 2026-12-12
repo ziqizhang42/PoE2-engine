@@ -59,6 +59,7 @@ TEST_CASE("mcts options have stable defaults", "[mcts][cli]") {
   REQUIRE(value.mcts_net == nullptr);
   REQUIRE(value.puct == 1.0);
   REQUIRE(value.first_play_reduction == 0.0);
+  REQUIRE(value.tree_reuse);
   REQUIRE(error.empty());
 }
 
@@ -67,7 +68,7 @@ TEST_CASE("mcts options read explicit values", "[mcts][cli]") {
   const std::string net = reference_net(poe2::minimax::kPatternGainDesign);
   const std::optional<poe2::mcts::SearchOptions> options =
       parse({"--objective", "margin", "--value", "net", "--net", net, "--exploration", "0.25",
-             "--seed", "18446744073709551615", "--tree-mb", "16"},
+             "--seed", "18446744073709551615", "--tree-mb", "16", "--tree-reuse", "off"},
             error);
 
   if (!options.has_value()) {
@@ -82,6 +83,7 @@ TEST_CASE("mcts options read explicit values", "[mcts][cli]") {
   REQUIRE(value.exploration == 0.25);
   REQUIRE(value.seed == 18446744073709551615ULL);
   REQUIRE(value.tree_bytes == 16 * poe2::mcts::kMebibyte);
+  REQUIRE_FALSE(value.tree_reuse);
   REQUIRE(error.empty());
 }
 
@@ -100,6 +102,7 @@ TEST_CASE("mcts options accept no exploration and the largest tree", "[mcts][cli
 
 TEST_CASE("mcts options reject unknown arguments and missing values", "[mcts][cli]") {
   require_rejected({"--threads", "2"}, "unknown argument: --threads");
+  require_rejected({"--tree-reuse"}, "missing value for --tree-reuse");
   require_rejected({"--objective"}, "missing value for --objective");
   require_rejected({"--value"}, "missing value for --value");
   require_rejected({"--net"}, "missing value for --net");
@@ -125,6 +128,7 @@ TEST_CASE("mcts options reject malformed values", "[mcts][cli]") {
   require_rejected({"--tree-mb", "65537"}, "--tree-mb must be from 1 through 65536: 65537");
   require_rejected({"--tree-mb", "16MB"}, "--tree-mb must be from 1 through 65536: 16MB");
   require_rejected({"--selection", "uct"}, "--selection must be ucb1 or puct: uct");
+  require_rejected({"--tree-reuse", "yes"}, "--tree-reuse must be on or off: yes");
   const std::string net = reference_mcts_net();
   require_rejected({"--selection", "puct", "--value", "net", "--net", net, "--puct", "-1"},
                    "--puct must be a number from 0: -1");

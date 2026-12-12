@@ -770,9 +770,20 @@ std::string settings_text(const SelfplayOptions& options) {
   return text + "tree_bytes=" + std::to_string(search.tree_bytes) + "\n";
 }
 
+namespace {
+
+// Each position is searched from a new tree, as before trees were reused, so that a corpus does
+// not depend on the searches before it and stays what it was.
+[[nodiscard]] SearchOptions without_tree_reuse(SearchOptions options) {
+  options.tree_reuse = false;
+  return options;
+}
+
+}  // namespace
+
 std::vector<GameRecord> play_game(const SelfplayOptions& options, std::uint64_t game) {
   validate(options);
-  Search search{options.search};
+  Search search{without_tree_reuse(options.search)};
   return play_with(search, options, game);
 }
 
@@ -790,7 +801,7 @@ Chunk play_chunk(const SelfplayOptions& options, std::uint64_t game_begin, std::
   std::exception_ptr failure;
   const auto work = [&] {
     try {
-      Search search{options.search};
+      Search search{without_tree_reuse(options.search)};
       for (std::uint64_t index = next++; index < count; index = next++) {
         games[static_cast<std::size_t>(index)] = play_with(search, options, game_begin + index);
         const std::scoped_lock lock{mutex};

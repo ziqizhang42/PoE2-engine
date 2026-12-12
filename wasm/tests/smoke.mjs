@@ -214,6 +214,17 @@ assert.deepEqual(mctsUpdates.at(-1), mctsResult);
 assert(mctsUpdates.every((update, index) => index === 0 || update.nodes > mctsUpdates[index - 1].nodes));
 assert(mctsUpdates.slice(1, -1).every((update, index) => update.bestMove !== mctsUpdates[index].bestMove));
 assert.deepEqual((await createEngine({ wasmUrl: wasmPath, search: "mcts" })).analyze(mctsRequest), mctsResult);
+// The next analysis continues the tree, as the native engine's next search does: e4 had 4,202 of
+// the 20,000 visits, and the first report comes after one more simulation.
+const nextUpdates = [];
+const next = mcts.analyze(
+  { ...mctsRequest, moves: [...mctsRequest.moves, "e4"] },
+  { onProgress: (update) => nextUpdates.push(update) },
+);
+assert.deepEqual([next.bestMove, next.principalVariation, next.nodes], ["e5", ["e5", "f6", "e2", "g1"], 20000]);
+assert.deepEqual(nextUpdates.map((update) => update.nodes), [4203, 4367, 10061, 11880, 18506, 20000]);
+mcts.reset();
+assert.deepEqual(mcts.analyze(mctsRequest), mctsResult);
 const hopeless = mcts.analyze({ ...mctsRequest, handicapHalfPoints: 1000 });
 assert(hopeless.lines.every((line) => line.winRate === 0 && line.evaluationHalfPoints < 0));
 const drawable = mcts.analyze({ ...mctsRequest, handicapHalfPoints: 10 });

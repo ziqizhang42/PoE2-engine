@@ -73,20 +73,24 @@ class Budget final {
   std::optional<Clock::time_point> deadline_;
 };
 
-// Runs the tree's simulations until the budget is spent, reporting to the sink as ProgressSink
-// describes, and returns the tree's result. A simulation returns whether it made another move the
-// most visited.
+// Runs the tree's simulations until the budget, which counts the root's visits, is spent,
+// reporting to the sink as ProgressSink describes, and returns the tree's result. A reused tree
+// already has a best move, so it is reported after the first simulation, the first with depths to
+// report. A simulation returns whether it made another move the most visited.
 template <typename Tree>
 [[nodiscard]] SearchResult run_search(Tree& tree, const Budget& budget,
                                       const ProgressSink& progress) {
   Clock::time_point last_report = Clock::now();
-  while (!budget.exhausted(tree.simulations())) {
+  bool report_reused = tree.reused_visits() > 0;
+  while (!budget.exhausted(tree.reused_visits() + tree.simulations())) {
     const bool best_move_changed = tree.run_simulation();
     if (!progress) {
       continue;
     }
-    if (best_move_changed || (tree.simulations() % kSimulationsPerClockCheck == 0 &&
-                              Clock::now() - last_report >= kProgressInterval)) {
+    if (best_move_changed || report_reused ||
+        (tree.simulations() % kSimulationsPerClockCheck == 0 &&
+         Clock::now() - last_report >= kProgressInterval)) {
+      report_reused = false;
       progress(tree.result());
       last_report = Clock::now();
     }
@@ -106,6 +110,31 @@ template <typename Tree>
     return 1.0;
   }
   return margin == 0 ? 0.5 : 0.0;
+}
+
+[[nodiscard]] inline std::size_t stone_index(Player player) noexcept {
+  return static_cast<std::size_t>(player_index(player));
+}
+
+// The stones a later position adds to an earlier one, by player, if it follows it by alternate
+// moves from the earlier position's side to move.
+[[nodiscard]] inline std::optional<std::array<Bitboard, 2>> stones_added(
+    const Position& earlier, const Position& later) noexcept {
+  std::array<Bitboard, 2> added{};
+  for (const Player player : {Player::kOne, Player::kTwo}) {
+    const Bitboard before = earlier.board().bits(player);
+    const Bitboard after = later.board().bits(player);
+    if ((before & ~after) != 0) {
+      return std::nullopt;
+    }
+    added[stone_index(player)] = after & ~before;
+  }
+  const int mover = std::popcount(added[stone_index(earlier.side_to_move())]);
+  const int other = std::popcount(added[stone_index(opponent(earlier.side_to_move()))]);
+  if (mover != other && mover != other + 1) {
+    return std::nullopt;
+  }
+  return added;
 }
 
 // The children of a tree's nodes other than the root, counted by the bit width of their parent's
@@ -173,9 +202,11 @@ class KeptNodes final {
   std::size_t size_ = 0;
 };
 
-// Searches with PUCT until the budget is spent. The options must name an MCTS net.
+// Searches with PUCT until the budget is spent. The options must name an MCTS net. With a
+// previous root, it continues that search's tree if the tree holds the root.
 [[nodiscard]] SearchResult search_puct(std::vector<PuctNode>& nodes, std::size_t capacity,
                                        const SearchOptions& options, const Position& root,
+                                       const std::optional<Position>& previous_root,
                                        const Budget& budget, const ProgressSink& progress);
 
 }  // namespace poe2::mcts::detail

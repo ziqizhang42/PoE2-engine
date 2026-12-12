@@ -30,6 +30,8 @@ class MctsEngine final : public engine::Engine {
   explicit MctsEngine(const SearchOptions& options);
 
   [[nodiscard]] std::vector<std::string> identity() const override;
+  // Forgets the tree, so that each game's first search starts a new one.
+  void new_game() override;
   [[nodiscard]] engine::EngineResult choose_move(const Position& position,
                                                  const engine::EngineLimits& limits,
                                                  const engine::InfoSink& info) override;

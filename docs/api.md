@@ -156,11 +156,14 @@ An engine keeps its table and history scores from one search to the next until `
 
 ```bash
 build/release/engines/mcts/poe2_mcts [--objective win|margin] [--value playout|net] \
-  [--net <file>] [--exploration <c>] [--seed <n>] [--tree-mb <size>]
+  [--net <file>] [--exploration <c>] [--seed <n>] [--tree-mb <size>] [--tree-reuse on|off]
 build/release/engines/mcts/poe2_mcts --version [options]
 ```
 
-It reads `go nodes <n>` as simulations and `go movetime <ms>` as time, and ignores `go depth`.
+It reads `go nodes <n>` as the root's visits and `go movetime <ms>` as time, and ignores
+`go depth`. A search continues the tree of the search before it when its position follows that
+one's root by moves the tree holds, so the visits it reuses count toward `go nodes`, until
+`newgame` or with `--tree-reuse off` ([mcts.md](mcts.md#tree-reuse)).
 While it searches it sends `info` lines of what it would answer then, whenever another move
 becomes the most visited and at least every 500 ms. Its `info` lines add two fields minimax's
 lacks: `seldepth <n>` after `depth`, and `wdl <win> <draw> <loss>` after `score`, the best move's

@@ -565,9 +565,11 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
     }
   }
 
-  // A search with a simulation limit returns the same on any engine, and ignores a depth limit.
+  // A search with a simulation limit returns the same from a new tree on any engine, and ignores a
+  // depth limit.
   poe2::wasm::AnalysisRequest with_depth = request;
   with_depth.max_depth = 1;
+  analyzer.new_game();
   REQUIRE(require_success(analyzer.analyze(with_depth)) == result);
   analyzer.new_game();
   REQUIRE(require_success(analyzer.analyze(request)) == result);
@@ -644,6 +646,7 @@ TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
   const poe2::wasm::AnalysisSuccess unreported = require_success(analyzer.analyze(request));
 
   std::vector<poe2::wasm::AnalysisSuccess> reports;
+  analyzer.new_game();
   const poe2::wasm::AnalysisSuccess result = require_success(analyzer.analyze(
       request,
       [&reports](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
@@ -659,6 +662,7 @@ TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
     require_aliases(report);
     poe2::wasm::AnalysisRequest stopped = request;
     stopped.max_nodes = report.nodes;
+    analyzer.new_game();
     REQUIRE(require_success(analyzer.analyze(stopped)) == report);
     if (index > 0) {
       REQUIRE(report.nodes > reports[index - 1].nodes);
@@ -667,4 +671,40 @@ TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
       }
     }
   }
+}
+
+TEST_CASE("WASM adapter continues MCTS's tree from one analysis to the next until a new game",
+          "[wasm][adapter][mcts]") {
+  const auto mcts = [] {
+    return poe2::wasm::Analyzer{
+        poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}};
+  };
+  poe2::wasm::AnalysisRequest request{
+      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 5000};
+  poe2::wasm::Analyzer analyzer = mcts();
+  const poe2::wasm::AnalysisSuccess first = require_success(analyzer.analyze(request));
+  REQUIRE(first.principal_variation.size() > 1);
+
+  request.moves.push_back(first.best_move);
+  std::vector<poe2::wasm::AnalysisSuccess> reports;
+  const poe2::wasm::AnalysisSuccess next = require_success(analyzer.analyze(
+      request,
+      [&reports](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
+  REQUIRE(next.nodes == 5000);
+  // The tree it continues already has a best move, which it reports after its first simulation.
+  REQUIRE(reports.front().nodes == first.lines.front().visits.value_or(0) + 1);
+  REQUIRE(reports.back() == next);
+
+  // The same analyses give the same results on a new engine, and a new game starts a new tree.
+  poe2::wasm::Analyzer again = mcts();
+  poe2::wasm::AnalysisRequest opening = request;
+  opening.moves.pop_back();
+  REQUIRE(require_success(again.analyze(opening)) == first);
+  REQUIRE(require_success(again.analyze(request)) == next);
+  poe2::wasm::Analyzer fresh = mcts();
+  const poe2::wasm::AnalysisSuccess alone = require_success(fresh.analyze(request));
+  REQUIRE(alone.nodes == 5000);
+  REQUIRE(alone != next);
+  analyzer.new_game();
+  REQUIRE(require_success(analyzer.analyze(request)) == alone);
 }

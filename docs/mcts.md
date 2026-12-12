@@ -14,7 +14,7 @@ UCB1, when an engine is created with `search: "mcts"` ([wasm.md](wasm.md#mcts)).
 cmake --build --preset release --target poe2_mcts
 build/release/engines/mcts/poe2_mcts [--objective win|margin] [--value playout|net] \
   [--net <file>] [--selection ucb1|puct] [--exploration <c>] [--puct <c>] \
-  [--first-play-reduction <r>] [--seed <n>] [--tree-mb <size>]
+  [--first-play-reduction <r>] [--seed <n>] [--tree-mb <size>] [--tree-reuse on|off]
 build/release/engines/mcts/poe2_mcts --version [options]
 build/release/engines/mcts/poe2_mcts_infer --net <file> [--iterations <passes>] < positions.txt
 ```
@@ -115,6 +115,7 @@ one simulation, which judges the root itself, it plays the move with the highest
 | `--first-play-reduction <r>` | 0 | what PUCT takes from a parent's mean for a child not yet visited, 0 through 1 |
 | `--seed <n>` | 1 | the seed of the random numbers, 0 through 2^64 − 1 |
 | `--tree-mb <size>` | 256 | the most memory the tree may take, 1 through 65536 MiB |
+| `--tree-reuse on\|off` | `on` | whether a search continues the tree of the search before it ([Tree reuse](#tree-reuse)) |
 
 Each selection takes only its own constants: `--exploration` with PUCT, or `--puct` or
 `--first-play-reduction` with UCB1, is refused, and so is a net of an MCTS design without
@@ -122,14 +123,17 @@ Each selection takes only its own constants: `--exploration` with PUCT, or `--pu
 
 ## Limits
 
-`go nodes <n>` stops after n simulations and `go movetime <ms>` after that many milliseconds; with
-both, the search stops at whichever comes first. A search has no depth, so `go depth` is
-ignored. A `go` with neither limit reports `info error mcts_requires_nodes_or_movetime` and
-answers the first legal move.
+`go nodes <n>` stops once the root has n visits, and `go movetime <ms>` after that many
+milliseconds; with both, the search stops at whichever comes first. A new tree's root has a visit
+for each simulation, so `go nodes` counts the search's simulations; a reused root's visits from
+earlier searches count too ([Tree reuse](#tree-reuse)), as Lc0 counts them. A search has no depth,
+so `go depth` is ignored. A `go` with neither limit reports `info error
+mcts_requires_nodes_or_movetime` and answers the first legal move.
 
 Each search draws its random numbers from the seed and the position's hash. So a position
-searched for the same number of simulations gives the same result every time, whatever the engine
-searched before; the debug and release builds give the same result too. The random numbers are
+searched to the same number of visits from a new tree gives the same result every time, and so
+does the same sequence of searches from `newgame`; the debug and release builds give the same
+result too. The random numbers are
 SplitMix64 and Lemire's bounded integers, written out rather than taken from the standard
 library, whose distributions differ between compilers. The engine's code is compiled without
 fused multiply-adds (`-ffp-contract=off`), which round `a * b + c` once instead of twice and
@@ -166,6 +170,25 @@ simulation that reaches it asks the net again and adds its moves anew. A positio
 not fit in a tree that cannot be pruned stays a leaf, and each simulation that reaches it asks the
 net again.
 
+## Tree reuse
+
+A search continues the tree of the search before it when its position is that search's root or
+follows it by moves the tree holds, and the handicap is the same. The node of the new position
+becomes the root, its subtree is kept, and the rest of the tree is dropped; the kept nodes keep
+their order, as after a pruning ([Memory](#memory)). Several orders of the same moves can reach
+the position; the search takes the most visited of the nodes they reach. A position the tree does
+not hold, such as one before the root or after other moves, starts a new tree. So when the runner
+plays a game, each search of the engine continues from the reply it expected, and an analysis that
+steps forward through a game keeps what the search found below the move played: about half of the
+simulations of the analysis before it ([research log](research-log.md), 2026-12-12).
+
+The root's visits from earlier searches count toward `go nodes`, so a search whose reused root
+already has as many visits runs no simulation and answers from the tree. `newgame` forgets the
+tree, as `--tree-reuse off` does before every search. The runner sends `newgame` before each game,
+so a game's searches do not depend on the games before it. A reused tree already has a best move, so
+it is reported after the search's first simulation, the first with depths to report. The data tool `poe2_mcts_data`
+searches every position from a new tree, so its corpora are the same as before trees were reused.
+
 ## Output
 
 While it searches, the engine reports what it would answer if it stopped: after a simulation that
@@ -180,7 +203,7 @@ info depth 1 seldepth 1 score -63 wdl 0 0 1000 nodes 1 pv g4
 info depth 1 seldepth 1 score 51 wdl 1000 0 0 nodes 3 pv a1
 info depth 1 seldepth 2 score 28 wdl 1000 0 0 nodes 50 pv f3 a3
 ...
-info objective win value playout winrate 0.6189 meanmargin 17.95 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 lowestmargin -303 highestmargin 329
+info objective win value playout winrate 0.6189 meanmargin 17.95 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 reused 0 lowestmargin -303 highestmargin 329
 info depth 3 seldepth 5 score 18 wdl 619 0 381 nodes 100000 pv d4 e3 b5 e4 a1
 bestmove d4
 ```
@@ -188,30 +211,31 @@ bestmove d4
 With `--value net`, the last two:
 
 ```text
-info objective win value net winrate 0.7183 meanmargin 6.47 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 lowestmargin -43.34375 highestmargin 43.8125
+info objective win value net winrate 0.7183 meanmargin 6.47 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 reused 0 lowestmargin -43.34375 highestmargin 43.8125
 info depth 9 seldepth 17 score 6 wdl 718 0 282 nodes 100000 pv d4 d3 e4 c4 c3 e5 d5 f3 b5 f4 d6 f5 f2 e3 d2 f6 g5
 bestmove d4
 ```
 
 In the reports and the line after the diagnostics, `depth` is the average number of moves from
-the root to where the simulations left the tree (the node each one added, or the node where it
+the root to where the search's simulations left the tree (the node each one added, or the node where it
 found no room or no move), rounded down, and `seldepth` the most, as Lc0 reports them. `score` is
 the best move's mean final margin and `wdl` its wins, draws, and losses in thousandths, both for
 the side to move; a draw is a final margin of 0, which needs a whole-point handicap, or with the
-net value a position the net scores exactly at 0. `nodes` is simulations, and `pv` follows the
-most visited move from each position.
+net value a position the net scores exactly at 0. `nodes` is the root's visits, which a new tree has one of for each
+simulation, and `pv` follows the most visited move from each position.
 
 In the diagnostics line `winrate` and `meanmargin` are the best move's, for the side to move.
-`treenodes` is the size of the tree, `treecapacity` the most it may hold, and `prunings` the
-times the search pruned it ([Memory](#memory)). `lowestmargin` and `highestmargin` are the extremes of the simulations' final margins, for
+`treenodes` is the size of the tree, `treecapacity` the most it may hold, `prunings` the times
+the search pruned it ([Memory](#memory)), and `reused` the root's visits from earlier searches
+([Tree reuse](#tree-reuse)); `simulations` are the search's own. `lowestmargin` and `highestmargin` are the extremes of the simulations' final margins, for
 Player 1. With a net of an MCTS design the diagnostics line is
 `info objective win value net selection <ucb1|puct> winrate <rate> simulations <n> treenodes <n>
-treecapacity <n> prunings <n>`, and the other lines have no score. PUCT counts no draws, so its `wdl` has
+treecapacity <n> prunings <n> reused <n>`, and the other lines have no score. PUCT counts no draws, so its `wdl` has
 none.
 
 The handshake and `--version` report `version`, `objective`, `value`, `net` (with the net value:
 its name, ID, and SHA-256, as minimax reports it), `selection`, then UCB1's `exploration` or
-PUCT's `puct` and `first-play-reduction`, then `seed` and `tree-bytes`.
+PUCT's `puct` and `first-play-reduction`, then `seed`, `tree-bytes`, and `tree-reuse`.
 
 ## Nets
 

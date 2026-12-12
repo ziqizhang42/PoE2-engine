@@ -128,6 +128,18 @@ template <typename Number>
   return {};
 }
 
+[[nodiscard]] std::optional<bool> parse_tree_reuse(std::string_view text, std::string& error) {
+  if (text == "on") {
+    return true;
+  }
+  if (text == "off") {
+    return false;
+  }
+  error = "--tree-reuse must be on or off: ";
+  error += text;
+  return std::nullopt;
+}
+
 [[nodiscard]] std::optional<std::uint64_t> parse_seed(std::string_view text, std::string& error) {
   const std::optional<std::uint64_t> value = parse_number<std::uint64_t>(text);
   if (!value.has_value()) {
@@ -152,9 +164,9 @@ template <typename Number>
 
 std::optional<SearchOptions> parse_search_options(std::span<const std::string_view> arguments,
                                                   std::string& error) {
-  constexpr std::array<std::string_view, 9> kOptions{
+  constexpr std::array<std::string_view, 10> kOptions{
       {"--objective", "--value", "--net", "--selection", "--exploration", "--puct",
-       "--first-play-reduction", "--seed", "--tree-mb"}};
+       "--first-play-reduction", "--seed", "--tree-mb", "--tree-reuse"}};
   SearchOptions options;
   std::vector<std::string_view> given;
   error.clear();
@@ -227,6 +239,12 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
         return std::nullopt;
       }
       options.seed = *seed;
+    } else if (argument == "--tree-reuse") {
+      const std::optional<bool> tree_reuse = parse_tree_reuse(value, error);
+      if (!tree_reuse.has_value()) {
+        return std::nullopt;
+      }
+      options.tree_reuse = *tree_reuse;
     } else {
       const std::optional<std::size_t> tree_bytes = parse_tree_bytes(value, error);
       if (!tree_bytes.has_value()) {

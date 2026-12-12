@@ -43,7 +43,7 @@ engine::EngineResult engine_result(const SearchResult& result, const Search& sea
   engine::EngineResult engine_result{
       .best_move = result.best_move,
       .depth = static_cast<int>(result.average_depth),
-      .nodes = result.simulations,
+      .nodes = result.reused_visits + result.simulations,
       .principal_variation = result.principal_variation,
   };
   if (result.simulations > 0) {
@@ -86,6 +86,7 @@ std::vector<std::string> engine_identity(const Search& search) {
   }
   lines.push_back("seed " + std::to_string(options.seed));
   lines.push_back("tree-bytes " + std::to_string(search.tree_storage_bytes()));
+  lines.push_back(std::string{"tree-reuse "} + (options.tree_reuse ? "on" : "off"));
   return lines;
 }
 
@@ -105,6 +106,7 @@ std::string search_diagnostics(const SearchResult& result, const Search& search)
     line += " treenodes " + std::to_string(result.tree_nodes);
     line += " treecapacity " + std::to_string(search.node_capacity());
     line += " prunings " + std::to_string(result.prunings);
+    line += " reused " + std::to_string(result.reused_visits);
     return line;
   }
   if (!result.root_moves.empty()) {
@@ -116,12 +118,15 @@ std::string search_diagnostics(const SearchResult& result, const Search& search)
   line += " treenodes " + std::to_string(result.tree_nodes);
   line += " treecapacity " + std::to_string(search.node_capacity());
   line += " prunings " + std::to_string(result.prunings);
+  line += " reused " + std::to_string(result.reused_visits);
   line += " lowestmargin " + format_shortest(result.lowest_margin);
   line += " highestmargin " + format_shortest(result.highest_margin);
   return line;
 }
 
 MctsEngine::MctsEngine(const SearchOptions& options) : search_{options} {}
+
+void MctsEngine::new_game() { search_.new_game(); }
 
 std::vector<std::string> MctsEngine::identity() const { return engine_identity(search_); }
 

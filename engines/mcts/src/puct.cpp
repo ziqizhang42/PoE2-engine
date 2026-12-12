@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -22,18 +23,29 @@ namespace {
 
 class PuctSearch final {
  public:
+  // Continues the tree of the previous root if it holds the root, and otherwise starts a new one.
   PuctSearch(std::vector<PuctNode>& nodes, std::size_t capacity, const SearchOptions& options,
-             const Position& root)
+             const Position& root, const std::optional<Position>& previous_root)
       : nodes_{nodes},
         capacity_{capacity},
         options_{options},
         net_{*options.mcts_net},
         root_{root} {
-    nodes_.clear();
-    nodes_.push_back(PuctNode{});
+    const std::optional<std::uint32_t> reused =
+        previous_root.has_value() ? node_of(*previous_root) : std::nullopt;
+    if (!reused.has_value()) {
+      nodes_.clear();
+      nodes_.push_back(PuctNode{});
+      return;
+    }
+    make_root(*reused);
+    reused_visits_ = nodes_.front().visits;
+    best_child_ = most_visited_child(0);
   }
 
   [[nodiscard]] std::uint64_t simulations() const noexcept { return simulations_; }
+
+  [[nodiscard]] std::uint64_t reused_visits() const noexcept { return reused_visits_; }
 
   // Returns whether the simulation made another move the most visited at the root.
   bool run_simulation() {
@@ -61,8 +73,10 @@ class PuctSearch final {
   }
 
   [[nodiscard]] SearchResult result() const {
-    SearchResult result{
-        .simulations = simulations_, .tree_nodes = nodes_.size(), .prunings = prunings_};
+    SearchResult result{.simulations = simulations_,
+                        .reused_visits = reused_visits_,
+                        .tree_nodes = nodes_.size(),
+                        .prunings = prunings_};
     if (simulations_ > 0) {
       result.average_depth = static_cast<double>(depth_sum_) / static_cast<double>(simulations_);
       result.selective_depth = static_cast<int>(selective_depth_);
@@ -99,6 +113,70 @@ class PuctSearch final {
   }
 
  private:
+  // The node of the root in the tree of the previous root, reached by the moves between them in
+  // any order the tree holds; of several, the most visited, and of those the first.
+  [[nodiscard]] std::optional<std::uint32_t> node_of(const Position& previous_root) const {
+    const std::optional<std::array<Bitboard, 2>> added = detail::stones_added(previous_root, root_);
+    if (!added.has_value()) {
+      return std::nullopt;
+    }
+    std::optional<std::uint32_t> found;
+    find(0, previous_root.side_to_move(), *added, found);
+    return found;
+  }
+
+  void find(std::uint32_t node, Player mover, const std::array<Bitboard, 2>& left,
+            std::optional<std::uint32_t>& found) const {
+    if (left[0] == 0 && left[1] == 0) {
+      if (!found.has_value() || nodes_[node].visits > nodes_[*found].visits) {
+        found = node;
+      }
+      return;
+    }
+    const std::size_t stones = detail::stone_index(mover);
+    const PuctNode& parent = nodes_[node];
+    for (std::uint32_t child = parent.first_child; child < end_of_children(parent); ++child) {
+      const Bitboard stone = Bitboard{1} << nodes_[child].move_index;
+      if ((left[stones] & stone) != 0) {
+        std::array<Bitboard, 2> rest = left;
+        rest[stones] &= ~stone;
+        find(child, opponent(mover), rest, found);
+      }
+    }
+  }
+
+  // Keeps the subtree of a node, which becomes the root, and moves it to the front of the tree in
+  // its order; the children of a node stay together, after it.
+  void make_root(std::uint32_t root) {
+    if (root == 0) {
+      return;
+    }
+    const auto size = static_cast<std::uint32_t>(nodes_.size());
+    detail::KeptNodes kept{size};
+    kept.keep(root);
+    for (std::uint32_t index = root; index < size; ++index) {
+      const PuctNode& node = nodes_[index];
+      if (!kept.kept(index)) {
+        continue;
+      }
+      for (std::uint32_t child = node.first_child; child < end_of_children(node); ++child) {
+        kept.keep(child);
+      }
+    }
+    kept.count();
+    for (std::uint32_t index = root; index < size; ++index) {
+      if (!kept.kept(index)) {
+        continue;
+      }
+      PuctNode node = nodes_[index];
+      if (node.child_count != 0) {
+        node.first_child = kept.new_index(node.first_child);
+      }
+      nodes_[kept.new_index(index)] = node;
+    }
+    nodes_.resize(kept.size());
+  }
+
   // Removes the children of the nodes with fewer visits than pruning_threshold() chooses, and the
   // subtrees below them, so that the tree has room again for a position's children. Such a node
   // keeps its own results, and the next simulation that reaches it judges it again and adds its
@@ -268,6 +346,7 @@ class PuctSearch final {
   const MctsNet& net_;
   const Position& root_;
   std::uint64_t simulations_ = 0;
+  std::uint64_t reused_visits_ = 0;
   std::uint64_t depth_sum_ = 0;
   std::size_t selective_depth_ = 0;
   std::uint32_t best_child_ = kNoNode;
@@ -278,9 +357,10 @@ class PuctSearch final {
 }  // namespace
 
 SearchResult search_puct(std::vector<PuctNode>& nodes, std::size_t capacity,
-                         const SearchOptions& options, const Position& root, const Budget& budget,
+                         const SearchOptions& options, const Position& root,
+                         const std::optional<Position>& previous_root, const Budget& budget,
                          const ProgressSink& progress) {
-  PuctSearch tree{nodes, capacity, options, root};
+  PuctSearch tree{nodes, capacity, options, root, previous_root};
   return run_search(tree, budget, progress);
 }
 

@@ -81,12 +81,15 @@ struct SearchOptions {
   double puct = 1.0;
   // A child PUCT has not visited counts its parent's mean, for the player choosing, less this.
   double first_play_reduction = 0.0;
-  // Each search draws from this seed and the position's hash, so one position searched for the
-  // same number of simulations gives the same result whatever was searched before.
+  // Each search draws from this seed and the position's hash, so a search of one position for the
+  // same number of simulations, from a new tree or from the same reused one, gives the same result.
   std::uint64_t seed = 1;
-  // The most memory the tree may take. A full tree stops growing, and later simulations end at
-  // the node where they would have added one.
+  // The most memory the tree may take. A full tree is pruned to make room in it (docs/mcts.md,
+  // Memory).
   std::size_t tree_bytes = kDefaultTreeBytes;
+  // Whether a search continues the tree of the search before it, when its position is that one's
+  // or follows it by moves the tree holds, at the same handicap (docs/mcts.md, Tree reuse).
+  bool tree_reuse = true;
 
   friend bool operator==(const SearchOptions&, const SearchOptions&) = default;
 };
@@ -152,6 +155,9 @@ struct SearchResult {
   // The best move's.
   std::vector<Move> principal_variation;
   std::uint64_t simulations = 0;
+  // The root's visits from earlier searches, when the search continued their tree. A simulation
+  // limit counts them with the search's own simulations.
+  std::uint64_t reused_visits = 0;
   std::size_t tree_nodes = 0;
   // The times the search pruned its tree to make room in it, when it was full.
   std::uint64_t prunings = 0;
@@ -193,12 +199,17 @@ class Search final {
   [[nodiscard]] std::size_t tree_storage_bytes() const noexcept;
 
   // Stops at the simulation limit or the time limit, whichever comes first, and ignores a depth
-  // limit. Without either limit it searches nothing and names the first legal move. A game is won
+  // limit. The simulation limit counts the root's visits, a reused tree's included, so a search
+  // whose reused root has as many runs no simulation. Without either limit it searches nothing and
+  // names the first legal move. A game is won
   // or lost by its final margin after Player 2's handicap, in half-points; an MCTS net learned
   // the standard one, so a search with an MCTS net throws std::invalid_argument for any other.
   [[nodiscard]] SearchResult search(const Position& position, const engine::EngineLimits& limits,
                                     int handicap_half_points = kPlayerTwoHandicapHalfPoints,
                                     const ProgressSink& progress = {});
+
+  // Forgets the tree, so that the next search starts a new one, as a new Search's does.
+  void new_game() noexcept;
 
  private:
   SearchOptions options_;
@@ -207,6 +218,9 @@ class Search final {
   // The tree of the selection in use; the other stays empty.
   std::vector<TreeNode> nodes_;
   std::vector<PuctNode> puct_nodes_;
+  // The position and handicap of the tree's root, once a search has built a tree.
+  std::optional<Position> tree_root_;
+  int tree_handicap_half_points_ = kPlayerTwoHandicapHalfPoints;
 };
 
 }  // namespace poe2::mcts

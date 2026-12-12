@@ -39,9 +39,13 @@ using poe2::mcts::Value;
 
 constexpr std::initializer_list<Value> kValues{Value::kPlayout, Value::kNet};
 
+// Each search of these starts a new tree, so that a test can search one position again.
 [[nodiscard]] SearchOptions small_tree(Objective objective = Objective::kWin,
                                        Value value = Value::kNet) {
-  return SearchOptions{.objective = objective, .value = value, .tree_bytes = poe2::mcts::kMebibyte};
+  return SearchOptions{.objective = objective,
+                       .value = value,
+                       .tree_bytes = poe2::mcts::kMebibyte,
+                       .tree_reuse = false};
 }
 
 [[nodiscard]] Position position_after(std::initializer_list<std::string_view> moves) {
@@ -312,7 +316,8 @@ TEST_CASE("mcts keeps its tree within its capacity", "[mcts][search]") {
 TEST_CASE("mcts prunes a full tree and keeps searching deeper", "[mcts][search]") {
   const Position position = position_after({"d4", "c3"});
   constexpr std::size_t kCapacity = 2000;
-  Search search{SearchOptions{.tree_bytes = kCapacity * sizeof(poe2::mcts::TreeNode)}};
+  Search search{
+      SearchOptions{.tree_bytes = kCapacity * sizeof(poe2::mcts::TreeNode), .tree_reuse = false}};
 
   const SearchResult full = search.search(position, EngineLimits{.nodes = kCapacity - 1});
   REQUIRE(full.tree_nodes == kCapacity);
@@ -338,7 +343,8 @@ TEST_CASE("mcts prunes only once its tree is full", "[mcts][search]") {
   const Position position = position_after({"d4", "c3"});
   constexpr std::uint64_t kSimulations = 3000;
   Search roomy{SearchOptions{.tree_bytes = poe2::mcts::kMebibyte}};
-  Search exact{SearchOptions{.tree_bytes = (kSimulations + 1) * sizeof(poe2::mcts::TreeNode)}};
+  Search exact{SearchOptions{.tree_bytes = (kSimulations + 1) * sizeof(poe2::mcts::TreeNode),
+                             .tree_reuse = false}};
 
   const SearchResult filled = exact.search(position, EngineLimits{.nodes = kSimulations});
   REQUIRE(filled.tree_nodes == kSimulations + 1);
@@ -451,6 +457,7 @@ namespace {
       .value = Value::kNet,
       .mcts_net = reference_mcts_net(poe2::mcts::kMctsV1Design),
       .tree_bytes = poe2::mcts::kMebibyte,
+      .tree_reuse = false,
   };
 }
 
@@ -460,6 +467,7 @@ namespace {
       .selection = poe2::mcts::Selection::kPuct,
       .mcts_net = reference_mcts_net(),
       .tree_bytes = tree_bytes,
+      .tree_reuse = false,
   };
 }
 
@@ -881,4 +889,145 @@ TEST_CASE("mcts measures how deep its simulations go", "[mcts][search]") {
   const SearchResult stopped = full.search(position, EngineLimits{.nodes = 100});
   REQUIRE(stopped.selective_depth == 1);
   REQUIRE(stopped.average_depth == 2.0 / 100.0);
+}
+
+namespace {
+
+[[nodiscard]] SearchOptions reusing(SearchOptions options = small_tree()) {
+  options.tree_reuse = true;
+  return options;
+}
+
+[[nodiscard]] std::uint64_t root_move_visits(const SearchResult& result) {
+  std::uint64_t visits = 0;
+  for (const poe2::mcts::RootMove& move : result.root_moves) {
+    visits += move.visits;
+  }
+  return visits;
+}
+
+[[nodiscard]] Position after_line(Position position, const std::vector<poe2::Move>& line,
+                                  std::size_t moves) {
+  REQUIRE(line.size() >= moves);
+  for (std::size_t index = 0; index < moves; ++index) {
+    REQUIRE(position.play(line[index].square));
+  }
+  return position;
+}
+
+}  // namespace
+
+TEST_CASE("mcts continues the tree of the position before", "[mcts][search][reuse]") {
+  const Position before = position_after({"d4", "c3"});
+  for (const SearchOptions& options :
+       {reusing(small_tree(Objective::kWin, Value::kPlayout)), reusing(), reusing(puct())}) {
+    Search search{options};
+    const SearchResult first = search.search(before, EngineLimits{.nodes = 4000});
+    const poe2::mcts::RootMove& best = first.root_moves.front();
+    const Position after = after_line(before, first.principal_variation, 1);
+
+    const SearchResult second = search.search(after, EngineLimits{.nodes = 6000});
+    REQUIRE(second.reused_visits == best.visits);
+    REQUIRE(second.simulations == 6000 - best.visits);
+    // The simulation that reached the reused root first ended there.
+    REQUIRE(root_move_visits(second) == 6000 - 1);
+    require_lines_and_depths(after, second);
+
+    // Two moves on, a bot's next search finds the position below the reply it expected.
+    const Position two_on = after_line(after, second.principal_variation, 2);
+    const SearchResult third = search.search(two_on, EngineLimits{.nodes = 6000});
+    REQUIRE(third.reused_visits > 0);
+    REQUIRE(third.reused_visits < second.reused_visits + second.simulations);
+    REQUIRE(third.reused_visits + third.simulations == 6000);
+
+    // The same searches give the same results on a new engine.
+    Search again{options};
+    REQUIRE(again.search(before, EngineLimits{.nodes = 4000}) == first);
+    REQUIRE(again.search(after, EngineLimits{.nodes = 6000}) == second);
+    REQUIRE(again.search(two_on, EngineLimits{.nodes = 6000}) == third);
+  }
+}
+
+TEST_CASE("mcts counts a reused root's visits toward its simulation limit",
+          "[mcts][search][reuse]") {
+  const Position position = position_after({"d4", "c3"});
+  Search search{reusing()};
+  const SearchResult first = search.search(position, EngineLimits{.nodes = 3000});
+
+  const SearchResult same = search.search(position, EngineLimits{.nodes = 3000});
+  REQUIRE(same.reused_visits == 3000);
+  REQUIRE(same.simulations == 0);
+  REQUIRE(same.root_moves == first.root_moves);
+  REQUIRE(same.best_move == first.best_move);
+
+  const SearchResult more = search.search(position, EngineLimits{.nodes = 5000});
+  REQUIRE(more.reused_visits == 3000);
+  REQUIRE(more.simulations == 2000);
+  REQUIRE(root_move_visits(more) == 5000);
+}
+
+TEST_CASE("mcts starts a new tree for a position its tree does not hold", "[mcts][search][reuse]") {
+  const Position before = position_after({"d4", "c3"});
+  const EngineLimits limits{.nodes = 2000};
+  const auto new_search = [&](const Position& position, int handicap) {
+    return Search{reusing()}.search(position, limits, handicap);
+  };
+  for (const Position& other :
+       {position_after({"a1"}), position_after({"d4"}), position_after({"c3", "d4"})}) {
+    Search search{reusing()};
+    (void)search.search(before, limits);
+    const SearchResult result = search.search(other, limits);
+    REQUIRE(result.reused_visits == 0);
+    REQUIRE(result == new_search(other, poe2::kPlayerTwoHandicapHalfPoints));
+  }
+
+  // After one simulation the tree holds one move, so a position after any other is new.
+  Search search{reusing()};
+  const SearchResult one = search.search(before, EngineLimits{.nodes = 1});
+  REQUIRE(one.best_move.has_value());
+  const Bitboard others =
+      before.legal_moves() &
+      ~(Bitboard{1} << poe2::square_index(one.best_move.value_or(poe2::Move{}).square));
+  Position elsewhere = before;
+  REQUIRE(elsewhere.play(poe2::square_from_index(std::countr_zero(others))));
+  const SearchResult fresh = search.search(elsewhere, limits);
+  REQUIRE(fresh.reused_visits == 0);
+  REQUIRE(fresh == new_search(elsewhere, poe2::kPlayerTwoHandicapHalfPoints));
+
+  (void)search.search(before, limits);
+  REQUIRE(search.search(before, limits, 12) == new_search(before, 12));
+}
+
+TEST_CASE("mcts without tree reuse, or after a new game, searches as a new engine does",
+          "[mcts][search][reuse]") {
+  const Position before = position_after({"d4", "c3"});
+  const EngineLimits limits{.nodes = 2000};
+  Search reference{reusing()};
+  const SearchResult first = reference.search(before, limits);
+  const Position after = after_line(before, first.principal_variation, 1);
+  const SearchResult expected = Search{reusing()}.search(after, limits);
+
+  Search off{small_tree()};
+  (void)off.search(before, limits);
+  REQUIRE(off.search(after, limits) == expected);
+
+  reference.new_game();
+  REQUIRE(reference.search(after, limits) == expected);
+}
+
+TEST_CASE("mcts reports a reused tree after its first simulation", "[mcts][search][reuse]") {
+  const Position position = position_after({"d4", "c3"});
+  Search search{reusing()};
+  const SearchResult first = search.search(position, EngineLimits{.nodes = 1000});
+
+  std::vector<SearchResult> reports;
+  const SearchResult result =
+      search.search(position, EngineLimits{.nodes = 2000}, poe2::kPlayerTwoHandicapHalfPoints,
+                    [&reports](const SearchResult& report) { reports.push_back(report); });
+  REQUIRE_FALSE(reports.empty());
+  REQUIRE(reports.front().simulations == 1);
+  REQUIRE(reports.front().reused_visits == 1000);
+  REQUIRE(root_move_visits(reports.front()) == root_move_visits(first) + 1);
+  REQUIRE(result.reused_visits == 1000);
+  REQUIRE(result.simulations == 1000);
 }

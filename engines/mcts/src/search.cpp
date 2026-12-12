@@ -74,8 +74,10 @@ struct Outcome {
 
 class TreeSearch final {
  public:
+  // Continues the tree of the previous root if it holds the root, and otherwise starts a new one.
   TreeSearch(std::vector<TreeNode>& nodes, std::size_t capacity, const SearchOptions& options,
-             const minimax::PatternGainTables& net, const Position& root, int handicap_half_points)
+             const minimax::PatternGainTables& net, const Position& root, int handicap_half_points,
+             const std::optional<Position>& previous_root)
       : nodes_{nodes},
         capacity_{capacity},
         options_{options},
@@ -83,11 +85,21 @@ class TreeSearch final {
         root_{root},
         random_{options.seed ^ root.hash()},
         handicap_shift_{kPlayerTwoHandicapHalfPoints - handicap_half_points} {
-    nodes_.clear();
-    nodes_.push_back(TreeNode{.untried_moves = root.legal_moves()});
+    const std::optional<std::uint32_t> reused =
+        previous_root.has_value() ? node_of(*previous_root) : std::nullopt;
+    if (!reused.has_value()) {
+      nodes_.clear();
+      nodes_.push_back(TreeNode{.untried_moves = root.legal_moves()});
+      return;
+    }
+    make_root(*reused);
+    reused_visits_ = nodes_.front().visits;
+    best_child_ = most_visited_child(0);
   }
 
   [[nodiscard]] std::uint64_t simulations() const noexcept { return simulations_; }
+
+  [[nodiscard]] std::uint64_t reused_visits() const noexcept { return reused_visits_; }
 
   // Returns whether the simulation made another move the most visited at the root.
   bool run_simulation() {
@@ -122,8 +134,10 @@ class TreeSearch final {
   }
 
   [[nodiscard]] SearchResult result() const {
-    SearchResult result{
-        .simulations = simulations_, .tree_nodes = nodes_.size(), .prunings = prunings_};
+    SearchResult result{.simulations = simulations_,
+                        .reused_visits = reused_visits_,
+                        .tree_nodes = nodes_.size(),
+                        .prunings = prunings_};
     if (simulations_ > 0) {
       result.lowest_margin = half_points(lowest_margin_);
       result.highest_margin = half_points(highest_margin_);
@@ -161,6 +175,75 @@ class TreeSearch final {
   }
 
  private:
+  // The node of the root in the tree of the previous root, reached by the moves between them in
+  // any order the tree holds; of several, the most visited.
+  [[nodiscard]] std::optional<std::uint32_t> node_of(const Position& previous_root) const {
+    const std::optional<std::array<Bitboard, 2>> added = detail::stones_added(previous_root, root_);
+    if (!added.has_value()) {
+      return std::nullopt;
+    }
+    std::optional<std::uint32_t> found;
+    find(0, previous_root.side_to_move(), *added, found);
+    return found;
+  }
+
+  void find(std::uint32_t node, Player mover, const std::array<Bitboard, 2>& left,
+            std::optional<std::uint32_t>& found) const {
+    if (left[0] == 0 && left[1] == 0) {
+      if (!found.has_value() || visited_more(node, *found)) {
+        found = node;
+      }
+      return;
+    }
+    const std::size_t stones = detail::stone_index(mover);
+    for (std::uint32_t child = nodes_[node].first_child; child != kNoNode;
+         child = nodes_[child].next_sibling) {
+      const Bitboard stone = Bitboard{1} << nodes_[child].move_index;
+      if ((left[stones] & stone) != 0) {
+        std::array<Bitboard, 2> rest = left;
+        rest[stones] &= ~stone;
+        find(child, opponent(mover), rest, found);
+      }
+    }
+  }
+
+  // Keeps the subtree of a node, which becomes the root, and moves it to the front of the tree in
+  // its order; a child still lies after its parent.
+  void make_root(std::uint32_t root) {
+    if (root == 0) {
+      return;
+    }
+    const auto size = static_cast<std::uint32_t>(nodes_.size());
+    detail::KeptNodes kept{size};
+    kept.keep(root);
+    for (std::uint32_t index = root; index < size; ++index) {
+      if (!kept.kept(index)) {
+        continue;
+      }
+      for (std::uint32_t child = nodes_[index].first_child; child != kNoNode;
+           child = nodes_[child].next_sibling) {
+        kept.keep(child);
+      }
+    }
+    kept.count();
+    for (std::uint32_t index = root; index < size; ++index) {
+      if (!kept.kept(index)) {
+        continue;
+      }
+      TreeNode node = nodes_[index];
+      if (node.first_child != kNoNode) {
+        node.first_child = kept.new_index(node.first_child);
+      }
+      if (index == root || node.next_sibling == kNoNode) {
+        node.next_sibling = kNoNode;
+      } else {
+        node.next_sibling = kept.new_index(node.next_sibling);
+      }
+      nodes_[kept.new_index(index)] = node;
+    }
+    nodes_.resize(kept.size());
+  }
+
   // Removes the subtrees below the nodes with fewer visits than pruning_threshold() chooses, which
   // keep their own results and whose moves become untried again, so that a full tree keeps growing
   // where the search goes. The root's children stay. A tree whose nodes below them all have no
@@ -381,6 +464,7 @@ class TreeSearch final {
   // What player one's final margin gains from a handicap other than the standard one.
   Score handicap_shift_;
   std::uint64_t simulations_ = 0;
+  std::uint64_t reused_visits_ = 0;
   std::uint64_t depth_sum_ = 0;
   std::size_t selective_depth_ = 0;
   std::uint32_t best_child_ = kNoNode;
@@ -482,12 +566,21 @@ SearchResult Search::search(const Position& position, const engine::EngineLimits
   }
 
   const Budget budget{limits};
-  if (options_.selection == Selection::kPuct) {
-    return detail::search_puct(puct_nodes_, node_capacity_, options_, position, budget, progress);
+  std::optional<Position> previous_root;
+  if (options_.tree_reuse && tree_handicap_half_points_ == handicap_half_points) {
+    previous_root = tree_root_;
   }
-  TreeSearch tree{nodes_,   node_capacity_,      options_, net_->pattern_gain(),
-                  position, handicap_half_points};
+  tree_root_ = position;
+  tree_handicap_half_points_ = handicap_half_points;
+  if (options_.selection == Selection::kPuct) {
+    return detail::search_puct(puct_nodes_, node_capacity_, options_, position, previous_root,
+                               budget, progress);
+  }
+  TreeSearch tree{nodes_,   node_capacity_,       options_,     net_->pattern_gain(),
+                  position, handicap_half_points, previous_root};
   return run_search(tree, budget, progress);
 }
+
+void Search::new_game() noexcept { tree_root_.reset(); }
 
 }  // namespace poe2::mcts

@@ -43,11 +43,12 @@ using poe2::mcts::SearchOptions;
   };
 }
 
-// What an engine sends while and after it searches: a line for each progress report, then the
+// What a new engine sends while and after it searches: a line for each progress report, then the
 // diagnostics.
 [[nodiscard]] std::vector<std::string> expected_info(poe2::mcts::Search& search,
                                                      const poe2::Position& position,
                                                      const poe2::engine::EngineLimits& limits) {
+  search.new_game();
   std::vector<std::string> lines;
   const poe2::mcts::SearchResult result = search.search(
       position, limits, poe2::kPlayerTwoHandicapHalfPoints,
@@ -72,6 +73,7 @@ TEST_CASE("mcts reports its version and settings", "[mcts][engine]") {
       .exploration = 0.7,
       .seed = 9,
       .tree_bytes = 100 * sizeof(poe2::mcts::TreeNode),
+      .tree_reuse = false,
   }};
   REQUIRE(poe2::mcts::engine_identity(playouts) ==
           std::vector<std::string>{
@@ -82,6 +84,7 @@ TEST_CASE("mcts reports its version and settings", "[mcts][engine]") {
               "exploration 0.7",
               "seed 9",
               "tree-bytes " + tree_bytes,
+              "tree-reuse off",
           });
 
   const poe2::minimax::Net& built_in = *poe2::minimax::default_net();
@@ -100,6 +103,7 @@ TEST_CASE("mcts reports its version and settings", "[mcts][engine]") {
               "exploration 0.5",
               "seed 1",
               "tree-bytes " + tree_bytes,
+              "tree-reuse on",
           });
 }
 
@@ -117,6 +121,7 @@ TEST_CASE("mcts with puct reports its net and constants", "[mcts][engine][puct]"
               "first-play-reduction 0.25",
               "seed 1",
               "tree-bytes " + std::to_string(100 * sizeof(poe2::mcts::PuctNode)),
+              "tree-reuse on",
           });
 
   const poe2::mcts::SearchResult result{
@@ -126,7 +131,7 @@ TEST_CASE("mcts with puct reports its net and constants", "[mcts][engine][puct]"
   };
   REQUIRE(poe2::mcts::search_diagnostics(result, search) ==
           "objective win value net selection puct winrate 0.7500 simulations 40 treenodes 41 "
-          "treecapacity 100 prunings 0");
+          "treecapacity 100 prunings 0 reused 0");
 }
 
 TEST_CASE("mcts engine with puct returns the search's move and line but no score",
@@ -176,7 +181,7 @@ TEST_CASE("mcts engine with ucb1 and an mcts net reports no margin and no score"
           expected_info(search, poe2::Position{}, poe2::engine::EngineLimits{.nodes = 300}));
   REQUIRE(lines.back().starts_with("objective win value net selection ucb1 winrate "));
   REQUIRE(lines.back().ends_with(" simulations 300 treenodes 301 treecapacity " +
-                                 std::to_string(search.node_capacity()) + " prunings 0"));
+                                 std::to_string(search.node_capacity()) + " prunings 0 reused 0"));
   REQUIRE(lines.back().find("margin") == std::string::npos);
   REQUIRE(lines.front().find("score") == std::string::npos);
 }
@@ -196,7 +201,8 @@ TEST_CASE("mcts diagnostics name the best move's results and the tree", "[mcts][
   };
   REQUIRE(poe2::mcts::search_diagnostics(result, search) ==
           "objective margin value net winrate 0.7500 meanmargin -3.25 simulations 40 "
-          "treenodes 41 treecapacity 100 prunings 0 lowestmargin -57 highestmargin 63.15625");
+          "treenodes 41 treecapacity 100 prunings 0 reused 0 lowestmargin -57 "
+          "highestmargin 63.15625");
 }
 
 TEST_CASE("mcts engine returns the search's move, margin, and line", "[mcts][engine]") {
@@ -222,6 +228,7 @@ TEST_CASE("mcts engine returns the search's move, margin, and line", "[mcts][eng
   REQUIRE(lines ==
           expected_info(search, poe2::Position{}, poe2::engine::EngineLimits{.nodes = 300}));
   REQUIRE(lines.front().starts_with("depth 1 seldepth 1 score "));
+  search.new_game();
   const std::optional<poe2::Move> first =
       search.search(poe2::Position{}, poe2::engine::EngineLimits{.nodes = 1}).best_move;
   REQUIRE(first.has_value());
@@ -293,4 +300,36 @@ TEST_CASE("mcts engine plays through the stdio protocol", "[mcts][engine]") {
   REQUIRE(text.contains(" nodes 300 pv "));
   REQUIRE(text.contains("\ninfo error mcts_requires_nodes_or_movetime\n"));
   REQUIRE(text.contains("\nbestmove a1\n"));
+}
+
+TEST_CASE("mcts engine continues its tree within a game and starts anew after newgame",
+          "[mcts][engine][reuse]") {
+  MctsEngine engine{small_tree()};
+  std::istringstream input{
+      "position startpos moves d4 c3\n"
+      "go nodes 2000\n"
+      "position startpos moves d4 c3\n"
+      "go nodes 3000\n"
+      "newgame\n"
+      "position startpos moves d4 c3\n"
+      "go nodes 3000\n"
+      "quit\n"};
+  std::ostringstream output;
+  REQUIRE(poe2::engine_stdio::run_engine_stdio("mcts", engine, input, output) == 0);
+
+  std::vector<std::string> diagnostics;
+  std::istringstream lines{output.str()};
+  for (std::string line; std::getline(lines, line);) {
+    if (line.starts_with("info objective ")) {
+      diagnostics.push_back(line);
+    }
+  }
+  REQUIRE(diagnostics.size() == 3);
+  REQUIRE(diagnostics[0].contains(" simulations 2000 "));
+  REQUIRE(diagnostics[0].contains(" reused 0 "));
+  REQUIRE(diagnostics[1].contains(" simulations 1000 "));
+  REQUIRE(diagnostics[1].contains(" reused 2000 "));
+  REQUIRE(diagnostics[2].contains(" simulations 3000 "));
+  REQUIRE(diagnostics[2].contains(" reused 0 "));
+  REQUIRE(output.str().contains(" nodes 3000 pv "));
 }

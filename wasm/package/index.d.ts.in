@@ -104,7 +104,8 @@ export interface AnalysisSuccess {
   readonly selectiveDepth?: number;
   /**
    * On the 3x3 and 5x5 boards, the positions searched to find the evaluations: 0 when the table
-   * held them, which on 3x3 it always does. With MCTS, its simulations.
+   * held them, which on 3x3 it always does. With MCTS, the root's visits: its simulations, and
+   * those of earlier analyses when it continues their tree.
    */
   readonly nodes: number;
   /** The first line's `exact`. */
@@ -161,7 +162,8 @@ export interface AnalyzeOptions {
    * every move in full and is the `exact` one. With MCTS it is called whenever another move
    * becomes the most visited, at least every 500 ms while the search runs, and last with the
    * result of `analyze`; each report is what the search would have returned had it stopped then,
-   * and reporting changes no result. On the 3x3 and 5x5 boards it is called once, as soon as
+   * and reporting changes no result. An MCTS analysis that continues the previous analysis's tree
+   * reports it after its first simulation. On the 3x3 and 5x5 boards it is called once, as soon as
    * every evaluation is known; the result of `analyze` then differs only in carrying the first
    * line's `principalVariation` on to the end of the game (on 3x3 it already reaches it).
    */
