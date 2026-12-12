@@ -4,6 +4,63 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-12: how much do threads sharing one tree give MCTS?
+
+About as much as they give minimax: four threads scored 55.2% against one at 100 ms a move.
+Commit f23da8a lets `--threads <n>` search each position with n threads that share one tree
+without locks, with a virtual loss: a simulation counts its visit at each node on its way down,
+before its result ([mcts.md](mcts.md#threads)). One thread searches as before: at fixed
+simulations it gave every `info` line of `000286` in 804 searches.
+
+Simulations a second of the release build of `000288-f23da8ac90cb` in 1 s searches with a 256 MiB
+tree, medians of 5:
+
+| Threads | After `d4 c3` | After 10 stones |
+|---:|---:|---:|
+| 1 | 665,000 | 710,000 |
+| 2 | 1,135,000 (1.71) | 1,211,000 (1.71) |
+| 4 | 1,897,000 (2.85) | 2,195,000 (3.09) |
+| 8 | 2,946,000 (4.43) | 2,848,000 (4.01) |
+
+Four threads against one on the same build, 400 games at 100 ms on the shuffled `holdout-v2`
+book, 6 at a time, nothing in the ledger: 221 to 179, 55.2% (95% interval 50.3% to 60.6%), an
+estimated 57 normalized Elo. Minimax's four threads scored 55.0% against one (2026-12-06). Six
+games at a time kept up to 15 of the machine's 16 logical processors busy, so the four threads got
+less than the 2.85 times above.
+Its gate against `000286`, on one thread as gates are: 1,017 to 983 in 2,000 games, 50.8% (48.2%
+to 53.5%), no decision at the limit, as for a search that is the same.
+
+The threads lose to sharing the tree, not to the processor: eight one-thread engines run side by
+side each made 1.13 to 1.14 million simulations in 2 s, as one alone does (1.13 million). Every
+simulation writes the visits of the nodes near the root, which every thread reads to choose its
+way, so those lines of memory move between the processors' caches. Leaving the root's own results
+unwritten, which nothing reads, changed nothing measurable (1.13 to 1.15 million a second on two
+threads, against 1.14 to 1.17 million).
+
+Conclusion: threads are worth having, at about the gain minimax's give. Contention near the root
+is what to work on to scale further.
+
+## 2026-12-12: what does reusing the tree give MCTS in play?
+
+About 26 normalized Elo at 100 ms a move: reuse won its gate. Commit 4260886 lets a search continue
+the tree of the search before it when its position follows that one's root by moves the tree holds
+([mcts.md](mcts.md#tree-reuse)). In a game, after `newgame`, each search of the engine starts below
+the reply it expected, with the visits the previous search gave that line, a quarter to a third of
+them on average (the measurement of the entry "how much of an MCTS analysis could the next one
+reuse?" below). Its gate against `000283`, on the release build of `000286-4260886e558d`, at 100 ms
+a move on the shuffled `holdout-v2` book, 6 at a time: 605 to 541 in 1,146 games, 52.8% (95%
+interval 49.2% to 56.5%), an estimated 26 normalized Elo, `accept_alt`. Against minimax with the
+built-in net, 200 games at 100 ms, it scored 29.0% (20.5% to 37.1%), where `000280` scored 28.5%.
+
+With `--tree-reuse off`, and with reuse on for positions that do not follow one another, it gave
+every `info` line of `000283` in 804 searches. In the browser package, after `d4 a1 c4` at 20,000
+visits, the analysis of `d4 a1 c4 e4` continues the 4,202 visits `e4` had and returns what
+`poe2_mcts` returns for the same two searches.
+
+Conclusion: reuse stays on by default, with `maxNodes` counting the root's visits; a bot with
+`maxNodes` then decides each move on that many visits, about a quarter of them from its previous
+search.
+
 ## 2026-12-12: does pruning a full tree keep MCTS improving?
 
 Yes. With pruning, a tree that fills early plays as well as one that never fills, up to 1 s a move
