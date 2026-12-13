@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <initializer_list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "poe2/mcts/net.hpp"
 #include "poe2/mcts/search.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/minimax/search.hpp"
@@ -542,10 +546,31 @@ TEST_CASE("WASM adapter analyzes with the two-ply closure, which reads no net",
   REQUIRE(require_success(with_net.analyze(request)) == result);
 }
 
-TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][adapter][mcts]") {
-  poe2::wasm::Analyzer analyzer{
-      poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}};
+namespace {
+
+[[nodiscard]] poe2::wasm::AnalyzerOptions random_playouts() {
+  return poe2::wasm::AnalyzerOptions{
+      .search = poe2::wasm::SearchKind::kMcts,
+      .mcts_evaluator = poe2::wasm::MctsEvaluator::kRandomPlayouts,
+  };
+}
+
+[[nodiscard]] poe2::Position position_after(std::initializer_list<const char*> moves) {
+  poe2::Position position;
+  for (const char* name : moves) {
+    const std::optional<poe2::Move> move = poe2::parse_move(name);
+    REQUIRE((move.has_value() && position.play(move->square)));
+  }
+  return position;
+}
+
+}  // namespace
+
+TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS's random playouts when asked",
+          "[wasm][adapter][mcts]") {
+  poe2::wasm::Analyzer analyzer{random_playouts()};
   REQUIRE(analyzer.search_kind() == poe2::wasm::SearchKind::kMcts);
+  REQUIRE(analyzer.mcts_evaluator() == poe2::wasm::MctsEvaluator::kRandomPlayouts);
   REQUIRE(analyzer.threads() == 1);
   REQUIRE(analyzer.board_sizes() == std::vector<int>{poe2::kBoardSize});
   REQUIRE(analyzer.hash_storage_bytes() <= poe2::wasm::kDefaultHashBytes);
@@ -631,9 +656,7 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
   REQUIRE(require_success(analyzer.analyze(as_many)) == shallow);
   analyzer.new_game();
   REQUIRE(require_success(analyzer.analyze(request)) == result);
-  REQUIRE(require_success(poe2::wasm::Analyzer{
-              poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}}
-                              .analyze(request)) == result);
+  REQUIRE(require_success(poe2::wasm::Analyzer{random_playouts()}.analyze(request)) == result);
 
   // The handicap decides who wins: against 1000 half-points Player 1 wins no simulation.
   poe2::wasm::AnalysisRequest hopeless = request;
@@ -695,37 +718,113 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][ad
   REQUIRE(smallest.hash_storage_bytes() == 0);
 }
 
-TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
+TEST_CASE("WASM adapter's MCTS searches by PUCT with the built-in MCTS net by default",
           "[wasm][adapter][mcts]") {
   poe2::wasm::Analyzer analyzer{
       poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}};
+  REQUIRE(analyzer.mcts_evaluator() == poe2::wasm::MctsEvaluator::kPolicyValue);
+  REQUIRE(analyzer.mcts_net().sha256() == poe2::mcts::built_in_net()->sha256());
+  REQUIRE(analyzer.hash_storage_bytes() <= poe2::wasm::kDefaultHashBytes);
+  REQUIRE(analyzer.hash_storage_bytes() + sizeof(poe2::mcts::PuctNode) >
+          poe2::wasm::kDefaultHashBytes);
+
   const poe2::wasm::AnalysisRequest request{
-      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 5000, .multi_pv = 3};
-  const poe2::wasm::AnalysisSuccess unreported = require_success(analyzer.analyze(request));
+      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 20000, .multi_pv = 3};
+  const poe2::wasm::AnalysisSuccess result = require_success(analyzer.analyze(request));
+  require_aliases(result);
+  REQUIRE(result.nodes == 20000);
+  REQUIRE(result.lines.size() == 3);
+  // The net gives chances of winning, not margins.
+  REQUIRE_FALSE(result.evaluation_half_points.has_value());
 
-  std::vector<poe2::wasm::AnalysisSuccess> reports;
+  const poe2::Position position = position_after({"d4", "a1", "c4"});
+  const auto direct = [&position](std::shared_ptr<const poe2::mcts::MctsNet> net) {
+    poe2::mcts::Search search{poe2::mcts::SearchOptions{
+        .value = poe2::mcts::Value::kNet,
+        .selection = poe2::mcts::Selection::kPuct,
+        .mcts_net = std::move(net),
+        .tree_bytes = poe2::wasm::kDefaultHashBytes,
+    }};
+    return search.search(position, poe2::engine::EngineLimits{.nodes = 20000});
+  };
+  const poe2::mcts::SearchResult expected = direct(poe2::mcts::built_in_net());
+  REQUIRE(poe2::parse_move(result.best_move) == expected.best_move);
+  REQUIRE(result.completed_depth == static_cast<int>(expected.average_depth));
+  REQUIRE(result.selective_depth == expected.selective_depth);
+  const poe2::mcts::RootMove& best = expected.root_moves.front();
+  REQUIRE(result.lines.front().visits == best.visits);
+  // Player 2 is to move, and the win rate is Player 1's.
+  REQUIRE(result.lines.front().win_rate == 1.0 - best.win_rate);
+  for (const poe2::wasm::AnalysisLine& line : result.lines) {
+    REQUIRE_FALSE(line.evaluation_half_points.has_value());
+    REQUIRE(line.win_rate >= 0.0);
+    REQUIRE(line.win_rate <= 1.0);
+    REQUIRE(line.principal_variation.front() == line.move);
+    REQUIRE_FALSE(line.exact);
+  }
   analyzer.new_game();
-  const poe2::wasm::AnalysisSuccess result = require_success(analyzer.analyze(
-      request,
-      [&reports](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
-  REQUIRE(result == unreported);
+  REQUIRE(require_success(analyzer.analyze(request)) == result);
 
-  // A report whenever the best move changes, each what the search would have returned had it
-  // stopped there, and last the result itself. This search ends long before a report by time.
-  REQUIRE(reports.size() > 2);
-  REQUIRE(reports.front().nodes == 1);
-  REQUIRE(reports.back() == result);
-  for (std::size_t index = 0; index < reports.size(); ++index) {
-    const poe2::wasm::AnalysisSuccess& report = reports[index];
-    require_aliases(report);
-    poe2::wasm::AnalysisRequest stopped = request;
-    stopped.max_nodes = report.nodes;
+  // Another MCTS net searches as natively with it.
+  const std::shared_ptr<const poe2::mcts::MctsNet> other =
+      poe2::mcts::load_any_net_file(std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" /
+                                    "mcts-nets" / "mcts-v1" / "reference.poe2net")
+          .mcts;
+  REQUIRE(other != nullptr);
+  poe2::wasm::Analyzer with_net{poe2::wasm::AnalyzerOptions{
+      .search = poe2::wasm::SearchKind::kMcts,
+      .mcts_net = other,
+  }};
+  REQUIRE(with_net.mcts_net().sha256() == other->sha256());
+  const poe2::wasm::AnalysisSuccess other_result = require_success(with_net.analyze(request));
+  const poe2::mcts::SearchResult other_expected = direct(other);
+  REQUIRE(poe2::parse_move(other_result.best_move) == other_expected.best_move);
+  REQUIRE(other_result.lines.front().visits == other_expected.root_moves.front().visits);
+
+  // Random playouts read no net and keep margins.
+  poe2::wasm::Analyzer playouts{random_playouts()};
+  REQUIRE(playouts.mcts_net().sha256() == poe2::mcts::built_in_net()->sha256());
+  REQUIRE(require_success(playouts.analyze(request)).evaluation_half_points.has_value());
+}
+
+TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
+          "[wasm][adapter][mcts]") {
+  for (const poe2::wasm::MctsEvaluator evaluator :
+       {poe2::wasm::MctsEvaluator::kPolicyValue, poe2::wasm::MctsEvaluator::kRandomPlayouts}) {
+    poe2::wasm::Analyzer analyzer{poe2::wasm::AnalyzerOptions{
+        .search = poe2::wasm::SearchKind::kMcts,
+        .mcts_evaluator = evaluator,
+    }};
+    const poe2::wasm::AnalysisRequest request{
+        .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 5000, .multi_pv = 3};
+    const poe2::wasm::AnalysisSuccess unreported = require_success(analyzer.analyze(request));
+
+    std::vector<poe2::wasm::AnalysisSuccess> reports;
     analyzer.new_game();
-    REQUIRE(require_success(analyzer.analyze(stopped)) == report);
-    if (index > 0) {
-      REQUIRE(report.nodes > reports[index - 1].nodes);
-      if (index + 1 < reports.size()) {
-        REQUIRE(report.best_move != reports[index - 1].best_move);
+    const poe2::wasm::AnalysisSuccess result = require_success(analyzer.analyze(
+        request,
+        [&reports](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
+    REQUIRE(result == unreported);
+
+    // A report whenever the best move changes, each what the search would have returned had it
+    // stopped there, and last the result itself. This search ends long before a report by time.
+    // PUCT's first simulation judges the position itself and visits no move.
+    REQUIRE(reports.size() > 2);
+    REQUIRE(reports.front().nodes ==
+            (evaluator == poe2::wasm::MctsEvaluator::kPolicyValue ? 2 : 1));
+    REQUIRE(reports.back() == result);
+    for (std::size_t index = 0; index < reports.size(); ++index) {
+      const poe2::wasm::AnalysisSuccess& report = reports[index];
+      require_aliases(report);
+      poe2::wasm::AnalysisRequest stopped = request;
+      stopped.max_nodes = report.nodes;
+      analyzer.new_game();
+      REQUIRE(require_success(analyzer.analyze(stopped)) == report);
+      if (index > 0) {
+        REQUIRE(report.nodes > reports[index - 1].nodes);
+        if (index + 1 < reports.size()) {
+          REQUIRE(report.best_move != reports[index - 1].best_move);
+        }
       }
     }
   }
@@ -733,38 +832,50 @@ TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
 
 TEST_CASE("WASM adapter continues MCTS's tree from one analysis to the next until a new game",
           "[wasm][adapter][mcts]") {
-  const auto mcts = [] {
-    return poe2::wasm::Analyzer{
-        poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}};
-  };
-  poe2::wasm::AnalysisRequest request{
-      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 5000};
-  poe2::wasm::Analyzer analyzer = mcts();
-  const poe2::wasm::AnalysisSuccess first = require_success(analyzer.analyze(request));
-  REQUIRE(first.principal_variation.size() > 1);
+  for (const poe2::wasm::MctsEvaluator evaluator :
+       {poe2::wasm::MctsEvaluator::kPolicyValue, poe2::wasm::MctsEvaluator::kRandomPlayouts}) {
+    CAPTURE(poe2::wasm::mcts_evaluator_name(evaluator));
+    const auto mcts = [evaluator] {
+      return poe2::wasm::Analyzer{poe2::wasm::AnalyzerOptions{
+          .search = poe2::wasm::SearchKind::kMcts, .mcts_evaluator = evaluator}};
+    };
+    poe2::wasm::AnalysisRequest request{
+        .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 5000};
+    poe2::wasm::Analyzer analyzer = mcts();
+    const poe2::wasm::AnalysisSuccess first = require_success(analyzer.analyze(request));
+    REQUIRE(first.principal_variation.size() > 1);
 
-  request.moves.push_back(first.best_move);
-  std::vector<poe2::wasm::AnalysisSuccess> reports;
-  const poe2::wasm::AnalysisSuccess next = require_success(analyzer.analyze(
-      request,
-      [&reports](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
-  REQUIRE(next.nodes == 5000);
-  // The tree it continues already has a best move, which it reports after its first simulation.
-  REQUIRE(reports.front().nodes == first.lines.front().visits.value_or(0) + 1);
-  REQUIRE(reports.back() == next);
+    request.moves.push_back(first.best_move);
+    std::vector<poe2::wasm::AnalysisSuccess> reports;
+    const poe2::wasm::AnalysisSuccess next = require_success(analyzer.analyze(
+        request,
+        [&reports](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
+    REQUIRE(next.nodes == 5000);
+    // The tree it continues already has a best move, which it reports after its first
+    // simulation.
+    REQUIRE(reports.front().nodes == first.lines.front().visits.value_or(0) + 1);
+    REQUIRE(reports.back() == next);
 
-  // The same analyses give the same results on a new engine, and a new game starts a new tree.
-  poe2::wasm::Analyzer again = mcts();
-  poe2::wasm::AnalysisRequest opening = request;
-  opening.moves.pop_back();
-  REQUIRE(require_success(again.analyze(opening)) == first);
-  REQUIRE(require_success(again.analyze(request)) == next);
-  poe2::wasm::Analyzer fresh = mcts();
-  const poe2::wasm::AnalysisSuccess alone = require_success(fresh.analyze(request));
-  REQUIRE(alone.nodes == 5000);
-  REQUIRE(alone != next);
-  analyzer.new_game();
-  REQUIRE(require_success(analyzer.analyze(request)) == alone);
+    // The same analyses give the same results on a new engine, and a new game starts a new tree.
+    poe2::wasm::Analyzer again = mcts();
+    poe2::wasm::AnalysisRequest opening = request;
+    opening.moves.pop_back();
+    REQUIRE(require_success(again.analyze(opening)) == first);
+    REQUIRE(require_success(again.analyze(request)) == next);
+    poe2::wasm::Analyzer fresh = mcts();
+    const poe2::wasm::AnalysisSuccess alone = require_success(fresh.analyze(request));
+    REQUIRE(alone.nodes == 5000);
+    if (evaluator == poe2::wasm::MctsEvaluator::kPolicyValue) {
+      // The net judges a position alike wherever the search meets it, so on one thread a
+      // position's subtree grows as a new tree of it would, and only the depths, which count
+      // the analysis's own simulations, can differ.
+      REQUIRE(alone.lines == next.lines);
+    } else {
+      REQUIRE(alone.lines != next.lines);
+    }
+    analyzer.new_game();
+    REQUIRE(require_success(analyzer.analyze(request)) == alone);
+  }
 }
 
 TEST_CASE("WASM adapter searches MCTS on the threads it was created with",
@@ -794,33 +905,43 @@ TEST_CASE("WASM adapter searches MCTS on the threads it was created with",
 
 namespace {
 
-[[nodiscard]] poe2::wasm::AnalyzerOptions search_on(poe2::wasm::SearchKind search, int threads) {
-  return poe2::wasm::AnalyzerOptions{.threads = threads, .search = search};
+[[nodiscard]] poe2::wasm::AnalyzerOptions search_on(
+    poe2::wasm::SearchKind search, int threads,
+    poe2::wasm::MctsEvaluator evaluator = poe2::wasm::MctsEvaluator::kPolicyValue) {
+  return poe2::wasm::AnalyzerOptions{
+      .threads = threads, .search = search, .mcts_evaluator = evaluator};
+}
+
+// Minimax, and MCTS with each of its evaluators.
+[[nodiscard]] std::vector<poe2::wasm::AnalyzerOptions> every_search(int threads) {
+  return {search_on(poe2::wasm::SearchKind::kMinimax, threads),
+          search_on(poe2::wasm::SearchKind::kMcts, threads),
+          search_on(poe2::wasm::SearchKind::kMcts, threads,
+                    poe2::wasm::MctsEvaluator::kRandomPlayouts)};
 }
 
 }  // namespace
 
 TEST_CASE("WASM adapter searches as before while the stop word holds a request's stopId",
           "[wasm][adapter][stop]") {
-  for (const poe2::wasm::SearchKind search :
-       {poe2::wasm::SearchKind::kMinimax, poe2::wasm::SearchKind::kMcts}) {
+  for (const poe2::wasm::AnalyzerOptions& options : every_search(1)) {
     const poe2::wasm::AnalysisRequest plain{
         .moves = {"d4", "a1", "c4"}, .max_nodes = 20000, .multi_pv = 2};
     poe2::wasm::AnalysisRequest signalled = plain;
     signalled.stop_id = -5;
-    poe2::wasm::Analyzer analyzer{search_on(search, 1)};
+    poe2::wasm::Analyzer analyzer{options};
     analyzer.stop_word().store(-5);
     REQUIRE(require_success(analyzer.analyze(signalled)) ==
-            require_success(poe2::wasm::Analyzer{search_on(search, 1)}.analyze(plain)));
+            require_success(poe2::wasm::Analyzer{options}.analyze(plain)));
   }
 }
 
 TEST_CASE("WASM adapter stops a 7x7 analysis once the stop word leaves its stopId",
           "[wasm][adapter][stop]") {
-  for (const poe2::wasm::SearchKind search :
-       {poe2::wasm::SearchKind::kMinimax, poe2::wasm::SearchKind::kMcts}) {
-    for (const int threads : {1, 4}) {
-      poe2::wasm::Analyzer analyzer{search_on(search, threads)};
+  for (const int threads : {1, 4}) {
+    for (const poe2::wasm::AnalyzerOptions& options : every_search(threads)) {
+      const poe2::wasm::SearchKind search = options.search;
+      poe2::wasm::Analyzer analyzer{options};
       analyzer.stop_word().store(5);
       const poe2::wasm::AnalysisRequest request{
           .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .multi_pv = 2, .stop_id = 5};

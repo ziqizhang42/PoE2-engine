@@ -70,9 +70,10 @@ export interface AnalysisLine {
   readonly equivalentMoves: readonly Move[];
   /**
    * Twice Player 1's final points minus Player 2's, less the handicap; positive favors
-   * Player 1 and 0 is a draw.
+   * Player 1 and 0 is a draw. Null with MCTS's `"policy-value"` evaluator, whose net gives chances
+   * of winning (`winRate`), not margins.
    */
-  readonly evaluationHalfPoints: number;
+  readonly evaluationHalfPoints: number | null;
   /**
    * A legal prefix beginning with `move`. With MCTS it goes on with the most visited reply in
    * each position after it, as far as the search's tree goes.
@@ -103,7 +104,7 @@ export interface AnalysisSuccess {
   readonly ok: true;
   readonly bestMove: Move;
   /** The first line's evaluation. */
-  readonly evaluationHalfPoints: number;
+  readonly evaluationHalfPoints: number | null;
   readonly principalVariation: readonly Move[];
   readonly lines: readonly AnalysisLine[];
   /**
@@ -196,7 +197,10 @@ export interface NetInfo {
   readonly design: string;
 }
 
-/** A minimax net this package ships, which `createEngine({ net })` loads. */
+/**
+ * A net this package ships, which `createEngine({ net })` loads: a minimax net (`nets`), or with
+ * `search: "mcts"` an MCTS net (`mctsNets`).
+ */
 export interface PackagedNet {
   /** `<run>/<generation>`, as `engine.info.net.name` reports it. */
   readonly name: string;
@@ -218,8 +222,9 @@ export interface PackagedNet {
   readonly builtIn: boolean;
   /**
    * The gate the net won to be kept: its score against `against`, the net before it or, for
-   * `run1/g000`, the v0.1 engine, which had no net, over `games` games at 100 ms a move from the
-   * opening book `book`. Scores from different books cannot be compared.
+   * `run1/g000`, the v0.1 engine, which had no net, and for `mcts2/g000` MCTS with random
+   * playouts (`"playouts"`), over `games` games at 100 ms a move from the opening book `book`.
+   * Scores from different books cannot be compared.
    */
   readonly gate: {
     readonly against: string;
@@ -232,14 +237,21 @@ export interface PackagedNet {
 /** The minimax nets this package ships, strongest first: each won its gate against the next. */
 export const nets: readonly PackagedNet[];
 
+/**
+ * The MCTS nets this package ships, strongest first: each won its gate against the next, the last
+ * against MCTS with random playouts.
+ */
+export const mctsNets: readonly PackagedNet[];
+
 export interface EngineInfo {
   readonly engineVersion: "@PROJECT_VERSION@";
   readonly apiVersion: 1;
-  /** Net designs this engine can load. */
+  /** Net designs this engine can load: minimax's, or with MCTS, MCTS's. */
   readonly designs: readonly string[];
   /**
-   * The net the engine analyzes with: the built-in net unless `net` was given. An engine that reads
-   * no net, with MCTS or the `"two-ply-closure"` evaluator, names the built-in net it holds.
+   * The net the engine analyzes with: its search's built-in net unless `net` was given. An engine
+   * that reads no net, with the `"two-ply-closure"` or `"random-playouts"` evaluator, names the
+   * built-in net it holds.
    */
   readonly net: NetInfo;
   /** The board sizes this engine was created with, in increasing order. */
@@ -258,8 +270,8 @@ export interface EngineInfo {
   readonly maxThreads: number;
   /** The search that analyzes the 7x7 board, as `createEngine` was given it. */
   readonly search: Search;
-  /** Minimax's evaluator, as `createEngine` was given it; null with MCTS, which has none. */
-  readonly evaluator: Evaluator | null;
+  /** The evaluator of the 7x7 search, as `createEngine` was given it or its search's default. */
+  readonly evaluator: Evaluator | MctsEvaluator;
 }
 
 export interface Engine {
@@ -304,9 +316,9 @@ export interface CreateEngineOptions {
    */
   readonly scriptUrl?: string | URL;
   /**
-   * The bytes of a net file to analyze with instead of the built-in net. MCTS and the
-   * `"two-ply-closure"` evaluator read no net, so it cannot be given with `search: "mcts"` or
-   * `evaluator: "two-ply-closure"`.
+   * The bytes of a net file to analyze with instead of the built-in net: a minimax net, or with
+   * `search: "mcts"` an MCTS net. The `"two-ply-closure"` and `"random-playouts"` evaluators read
+   * no net, so it cannot be given with them.
    */
   readonly net?: ArrayBuffer | ArrayBufferView;
   /**
@@ -326,23 +338,25 @@ export interface CreateEngineOptions {
   /**
    * The threads that search each 7x7 position: an integer from 1, 1 by default. More than
    * `threadSupport().maxThreads` gives `maxThreads`. Each thread after the first is a Worker, which
-   * needs a cross-origin isolated page. MCTS's threads share one tree; with more than one, a search
-   * with `maxNodes` can return a different result from one run to the next.
+   * needs a cross-origin isolated page. MCTS's threads share one tree, with either evaluator; with
+   * more than one, a search with `maxNodes` can return a different result from one run to the next.
    */
   readonly threads?: number;
   /**
    * The search that analyzes the 7x7 board: `"minimax"`, the default, with the net, or `"mcts"`,
-   * Monte Carlo tree search with random playouts, which reads no net. The 3x3 and 5x5 boards are
-   * analyzed exactly either way.
+   * Monte Carlo tree search, by default with MCTS's net. The 3x3 and 5x5 boards are analyzed
+   * exactly either way.
    */
   readonly search?: Search;
   /**
-   * How minimax judges a 7x7 position at the end of a line: `"pattern-gain"`, the default, with
-   * the net, or `"two-ply-closure"`, the evaluator of the engine before nets (v0.1), which reads no
-   * net: the exact result of the next two placements, scored by the board. It cannot be given
-   * with `search: "mcts"`.
+   * How the 7x7 search judges a position. Minimax's (`supportedEvaluators`): `"pattern-gain"`, the
+   * default, with the net, or `"two-ply-closure"`, the evaluator of the engine before nets (v0.1),
+   * which reads no net: the exact result of the next two placements, scored by the board. MCTS's
+   * (`supportedMctsEvaluators`): `"policy-value"`, the default, PUCT with the net's priors and
+   * values, or `"random-playouts"`, UCB1 judging each position by a game of random moves, MCTS
+   * through 0.16.0, which reads no net.
    */
-  readonly evaluator?: Evaluator;
+  readonly evaluator?: Evaluator | MctsEvaluator;
 }
 
 /** The searches an engine can analyze the 7x7 board with. */
@@ -356,6 +370,12 @@ export type Evaluator = "pattern-gain" | "two-ply-closure";
 
 /** `["pattern-gain", "two-ply-closure"]`. */
 export const supportedEvaluators: readonly Evaluator[];
+
+/** The evaluators MCTS can judge a 7x7 position with. */
+export type MctsEvaluator = "policy-value" | "random-playouts";
+
+/** `["policy-value", "random-playouts"]`. */
+export const supportedMctsEvaluators: readonly MctsEvaluator[];
 
 /** Why an engine created here would search on one thread. */
 export type NoThreadsCode =
@@ -411,8 +431,8 @@ export class TableLoadError extends Error {
  * Rejects with `EngineLoadError` in a browser that cannot run the engine, give it the memory for
  * its tables, or start its threads, with `NetLoadError` for an unusable net file, with
  * `TableLoadError` when the 5x5 table cannot be loaded, and with `TypeError` when `net` is not
- * binary data or is given with `search: "mcts"`, `boardSizes` is not a non-empty array of
- * supported sizes, `hashMb` is not an integer from 1 through 2048, `threads` is not an integer
- * from 1, or `search` is not a supported search.
+ * binary data or is given with an evaluator that reads no net, `boardSizes` is not a non-empty
+ * array of supported sizes, `hashMb` is not an integer from 1 through 2048, `threads` is not an
+ * integer from 1, `search` is not a supported search, or `evaluator` is not one of its search's.
  */
 export default function createEngine(options?: CreateEngineOptions): Promise<Engine>;

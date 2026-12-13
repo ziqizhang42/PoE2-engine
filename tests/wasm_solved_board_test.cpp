@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <utility>
@@ -36,6 +37,11 @@ using poe2::wasm::AnalysisResponse;
 using poe2::wasm::AnalysisSuccess;
 
 constexpr std::size_t kSearchBytes = std::size_t{1} << 24;
+
+[[nodiscard]] std::optional<poe2::Score> shifted_by(std::optional<poe2::Score> evaluation,
+                                                    int shift) {
+  return evaluation.transform([shift](poe2::Score value) { return value + shift; });
+}
 
 template <int N>
 [[nodiscard]] std::string square_name(int square) {
@@ -125,7 +131,8 @@ void require_exact_response(const AnalysisSuccess& success, const AnalysisReques
       REQUIRE(line.evaluation_half_points == player_one_half_points(solver, after) - handicap);
     }
     if (index > 0) {
-      const int before = success.lines[index - 1].evaluation_half_points;
+      const std::optional<poe2::Score> before = success.lines[index - 1].evaluation_half_points;
+      REQUIRE(before.has_value());
       REQUIRE((player_one_to_move ? before >= line.evaluation_half_points
                                   : before <= line.evaluation_half_points));
     }
@@ -225,9 +232,9 @@ TEST_CASE("a handicap shifts every evaluation of a solved board and changes no m
       request.handicap_half_points = handicap;
       AnalysisSuccess shifted = require_success(poe2::wasm::analyze_solved(analyzer, request));
       const int shift = handicap - poe2::wasm::default_handicap_half_points(4);
-      shifted.evaluation_half_points += shift;
+      shifted.evaluation_half_points = shifted_by(shifted.evaluation_half_points, shift);
       for (AnalysisLine& line : shifted.lines) {
-        line.evaluation_half_points += shift;
+        line.evaluation_half_points = shifted_by(line.evaluation_half_points, shift);
       }
       // The second analysis of a position finds it in the search's memory.
       shifted.nodes = standard.nodes;
@@ -527,10 +534,10 @@ TEST_CASE("a handicap shifts every 7x7 evaluation and changes nothing else", "[w
     poe2::wasm::Analyzer analyzer;
     AnalysisSuccess shifted = require_success(analyzer.analyze(request));
     const int shift = handicap - poe2::kPlayerTwoHandicapHalfPoints;
-    shifted.evaluation_half_points += shift;
+    shifted.evaluation_half_points = shifted_by(shifted.evaluation_half_points, shift);
     for (AnalysisLine& line : shifted.lines) {
       REQUIRE_FALSE(line.exact);
-      line.evaluation_half_points += shift;
+      line.evaluation_half_points = shifted_by(line.evaluation_half_points, shift);
     }
     REQUIRE(shifted == standard);
   }

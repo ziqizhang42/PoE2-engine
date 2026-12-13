@@ -1,6 +1,6 @@
 import createPoe2EngineModule from "./poe2-engine.mjs";
 
-export { nets } from "./nets.mjs";
+export { mctsNets, nets } from "./nets.mjs";
 
 const packagedScriptUrl = new URL("./poe2-engine.mjs", import.meta.url);
 const packagedWasmUrl = new URL("./poe2-engine.wasm", import.meta.url);
@@ -37,9 +37,9 @@ const solvedSearchMb = 32;
 const baseMemoryBytes = 16 * mebibyte;
 const solvedBoardMemoryBytes = 32 * mebibyte;
 const helperThreadMemoryBytes = 2 * mebibyte;
-// While MCTS prunes a full tree, it marks the nodes it keeps: 12 bytes for every 64 nodes of 48 bytes
-// (detail::KeptNodes).
-const mctsPruningShare = 1 / 256;
+// While MCTS prunes a full tree, it marks the nodes it keeps: 12 bytes for every 64 nodes
+// (detail::KeptNodes), of 32 bytes with PUCT and 48 with random playouts.
+const mctsPruningShare = 12 / (64 * 32);
 
 export const supportedBoardSizes = Object.freeze([3, 5, 7]);
 
@@ -136,21 +136,24 @@ function requestedSearch(search) {
 }
 
 export const supportedEvaluators = Object.freeze(["pattern-gain", "two-ply-closure"]);
+export const supportedMctsEvaluators = Object.freeze(["policy-value", "random-playouts"]);
 
+// Each search's evaluators, its default first, and the one that reads no net last.
 function requestedEvaluator(evaluator, search, net) {
+  const supported = search === "mcts" ? supportedMctsEvaluators : supportedEvaluators;
   if (evaluator === undefined) {
-    return search === "mcts" ? undefined : "pattern-gain";
+    return supported[0];
   }
-  if (!supportedEvaluators.includes(evaluator)) {
+  if (!supported.includes(evaluator)) {
+    const names = supported.map((name) => `"${name}"`).join(", ");
     throw new TypeError(
-      `evaluator must be one of ${supportedEvaluators.map((name) => `"${name}"`).join(", ")}`,
+      search === "mcts"
+        ? `evaluator must be one of ${names} with search "mcts"`
+        : `evaluator must be one of ${names}`,
     );
   }
-  if (search === "mcts") {
-    throw new TypeError('evaluator cannot be given with search "mcts", which judges by random playouts');
-  }
-  if (evaluator === "two-ply-closure" && net !== undefined) {
-    throw new TypeError('net cannot be given with evaluator "two-ply-closure", which reads no net');
+  if (evaluator === supported.at(-1) && net !== undefined) {
+    throw new TypeError(`net cannot be given with evaluator "${evaluator}", which reads no net`);
   }
   return evaluator;
 }
@@ -390,9 +393,6 @@ export default async function createEngine(options = {}) {
   const hashMb = requestedHashMb(options.hashMb);
   const askedThreads = requestedThreads(options.threads);
   const search = requestedSearch(options.search);
-  if (search === "mcts" && net !== undefined) {
-    throw new TypeError('net cannot be given with search "mcts", which judges by random playouts');
-  }
   const evaluator = requestedEvaluator(options.evaluator, search, net);
   requireVectorInstructions();
   const support = threadSupport();

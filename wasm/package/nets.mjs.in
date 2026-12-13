@@ -2,3 +2,8 @@
 // (wasm/nets.csv).
 export const nets = Object.freeze([
 @POE2_WASM_NET_ENTRIES@]);
+
+// The MCTS nets this package ships, strongest first: each won its gate against the next, the last
+// against MCTS with random playouts (wasm/mcts-nets.csv).
+export const mctsNets = Object.freeze([
+@POE2_WASM_MCTS_NET_ENTRIES@]);

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "poe2/board.hpp"
+#include "poe2/mcts/net.hpp"
 #include "poe2/mcts/search.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/minimax/search.hpp"
@@ -66,11 +67,21 @@ enum class AnalysisErrorField : std::uint8_t {
 // The search that analyzes the 7x7 board.
 enum class SearchKind : std::uint8_t {
   kMinimax = 0,
-  // Monte Carlo tree search with random playouts (UCB1), MCTS's native defaults.
+  // Monte Carlo tree search (docs/mcts.md), as MctsEvaluator chooses.
   kMcts,
 };
 
 [[nodiscard]] std::string_view search_kind_name(SearchKind kind) noexcept;
+
+// How MCTS judges a position.
+enum class MctsEvaluator : std::uint8_t {
+  // PUCT with an MCTS net's priors and values, the native poe2_mcts's defaults.
+  kPolicyValue = 0,
+  // UCB1 with random playouts, the native defaults through 0.16.0.
+  kRandomPlayouts,
+};
+
+[[nodiscard]] std::string_view mcts_evaluator_name(MctsEvaluator evaluator) noexcept;
 
 struct AnalysisRequest {
   std::vector<std::string> moves;
@@ -103,7 +114,8 @@ struct AnalysisLine {
   int rank = 0;
   std::string move;
   std::vector<std::string> equivalent_moves;
-  Score evaluation_half_points = 0;
+  // None from MCTS with a net, whose values are chances of winning, not margins.
+  std::optional<Score> evaluation_half_points = 0;
   std::vector<std::string> principal_variation;
   // Whether the evaluation is the result of perfect play rather than an estimate.
   bool exact = false;
@@ -118,7 +130,8 @@ struct AnalysisLine {
 
 struct AnalysisSuccess {
   std::string best_move;
-  Score evaluation_half_points = 0;
+  // The first line's.
+  std::optional<Score> evaluation_half_points = 0;
   std::vector<std::string> principal_variation;
   std::vector<AnalysisLine> lines;
   // With MCTS, the average depth of its simulations in the tree, rounded down.
@@ -146,14 +159,16 @@ struct AnalyzerOptions {
   std::shared_ptr<const solved::Table<kSolvedBoardSize>> solved_table;
   std::size_t solved_search_bytes = kDefaultSolvedSearchBytes;
   // The threads that search each 7x7 position, from 1 through minimax::kMaximumSearchThreads.
-  // MCTS searches on one.
   int threads = 1;
-  // With MCTS, `hash_bytes` is the most its tree may take, and `net` and `evaluator` are not
-  // read.
+  // With MCTS, `hash_bytes` is the most its tree may take, `mcts_evaluator` and `mcts_net` are
+  // read, and `net` and `evaluator` are not.
   SearchKind search = SearchKind::kMinimax;
   // How minimax judges a 7x7 position at the end of a line: kPatternGain with `net`, or
   // kTwoPlyClosure, the evaluator of the engine before nets, which reads no net.
   minimax::Evaluator evaluator = minimax::Evaluator::kPatternGain;
+  MctsEvaluator mcts_evaluator = MctsEvaluator::kPolicyValue;
+  // The net of kPolicyValue; null selects MCTS's built-in net.
+  std::shared_ptr<const mcts::MctsNet> mcts_net;
 };
 
 class Analyzer final {
@@ -180,6 +195,10 @@ class Analyzer final {
   [[nodiscard]] SearchKind search_kind() const noexcept;
   // The evaluator the analyzer was created with, which only minimax reads.
   [[nodiscard]] minimax::Evaluator evaluator() const noexcept;
+  [[nodiscard]] MctsEvaluator mcts_evaluator() const noexcept;
+  // The net MCTS analyzes with, or with random playouts the one it would: the given one or the
+  // built-in one.
+  [[nodiscard]] const mcts::MctsNet& mcts_net() const noexcept;
   // The word a request's stop_id is compared with. The analyzer never writes it: whoever stops
   // its analyses does, from another thread.
   [[nodiscard]] std::atomic<std::int32_t>& stop_word() noexcept;
@@ -188,7 +207,9 @@ class Analyzer final {
   std::atomic<std::int32_t> stop_word_{0};
   SearchKind search_kind_ = SearchKind::kMinimax;
   minimax::Evaluator evaluator_ = minimax::Evaluator::kPatternGain;
+  MctsEvaluator mcts_evaluator_ = MctsEvaluator::kPolicyValue;
   std::shared_ptr<const minimax::Net> net_;
+  std::shared_ptr<const mcts::MctsNet> mcts_net_;
   std::optional<minimax::Search> search_;
   std::optional<mcts::Search> mcts_;
   std::optional<solved::Analyzer<kSolvedBoardSize>> solved_;

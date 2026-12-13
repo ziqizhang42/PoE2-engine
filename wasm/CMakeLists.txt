@@ -33,67 +33,81 @@ endif()
 set(POE2_WASM_PACKAGE_DIR "${CMAKE_BINARY_DIR}/package")
 file(MAKE_DIRECTORY "${POE2_WASM_PACKAGE_DIR}")
 
-# The minimax nets the package ships (nets.csv), copied from their archive in models/, and the
-# manifest and package.json entries that name them. The test "the browser package's nets match
-# their records" checks the list's other columns.
-set(POE2_WASM_NET_LIST "${CMAKE_CURRENT_SOURCE_DIR}/nets.csv")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${POE2_WASM_NET_LIST}")
-file(SHA256 "${PROJECT_SOURCE_DIR}/engines/minimax/nets/default.poe2net" POE2_WASM_BUILT_IN_SHA256)
-file(STRINGS "${POE2_WASM_NET_LIST}" POE2_WASM_NET_ROWS REGEX "^[^#]")
-list(POP_FRONT POE2_WASM_NET_ROWS)
-set(POE2_WASM_NET_ENTRIES "")
+# The nets a list names (nets.csv for minimax, mcts-nets.csv for MCTS), copied into the package
+# from their archive in models/, and their manifest entries, appended to the variable named by
+# entries_var, and package.json lines, appended to POE2_WASM_NET_EXPORTS and POE2_WASM_NET_FILES.
+# The test "the browser package's nets match their records" checks the lists' other columns.
 set(POE2_WASM_NET_EXPORTS "")
 set(POE2_WASM_NET_FILES "")
-foreach(row IN LISTS POE2_WASM_NET_ROWS)
-  string(REPLACE "," ";" fields "${row}")
-  list(LENGTH fields field_count)
-  if(NOT field_count EQUAL 8)
-    message(FATAL_ERROR "${POE2_WASM_NET_LIST}: a row needs 8 columns: ${row}")
-  endif()
-  list(GET fields 0 name)
-  list(GET fields 1 id)
-  list(GET fields 2 design)
-  list(GET fields 3 sha256)
-  list(GET fields 4 gate_against)
-  list(GET fields 5 gate_games)
-  list(GET fields 6 gate_score_percent)
-  list(GET fields 7 gate_book)
-  # models/ names a net by its identity hash, which the ID begins.
-  file(GLOB archived "${PROJECT_SOURCE_DIR}/models/candidate-sha256-${id}*.poe2net")
-  list(LENGTH archived archived_count)
-  if(NOT archived_count EQUAL 1)
-    message(FATAL_ERROR "${POE2_WASM_NET_LIST}: ${name} is not archived in models/ as ${id}")
-  endif()
-  file(SHA256 "${archived}" archived_sha256)
-  if(NOT archived_sha256 STREQUAL sha256)
-    message(FATAL_ERROR "${archived} is not the file of ${name}: its SHA-256 differs")
-  endif()
-  string(REPLACE "/" "-" packaged_stem "${name}")
-  set(packaged "nets/${packaged_stem}.poe2net")
-  configure_file("${archived}" "${POE2_WASM_PACKAGE_DIR}/${packaged}" COPYONLY)
-  if(sha256 STREQUAL POE2_WASM_BUILT_IN_SHA256)
-    set(built_in true)
-  else()
-    set(built_in false)
-  endif()
-  string(APPEND POE2_WASM_NET_ENTRIES
-    "  Object.freeze({\n"
-    "    name: \"${name}\",\n"
-    "    id: \"${id}\",\n"
-    "    sha256: \"${sha256}\",\n"
-    "    design: \"${design}\",\n"
-    "    file: \"./${packaged}\",\n"
-    "    builtIn: ${built_in},\n"
-    "    gate: Object.freeze({\n"
-    "      against: \"${gate_against}\",\n"
-    "      games: ${gate_games},\n"
-    "      scorePercent: ${gate_score_percent},\n"
-    "      book: \"${gate_book}\",\n"
-    "    }),\n"
-    "  }),\n")
-  string(APPEND POE2_WASM_NET_EXPORTS "    \"./${packaged}\": \"./${packaged}\",\n")
-  string(APPEND POE2_WASM_NET_FILES "    \"${packaged}\",\n")
-endforeach()
+function(poe2_wasm_package_nets list built_in_net entries_var)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${list}")
+  file(SHA256 "${built_in_net}" built_in_sha256)
+  file(STRINGS "${list}" rows REGEX "^[^#]")
+  list(POP_FRONT rows)
+  set(entries "")
+  set(exports "${POE2_WASM_NET_EXPORTS}")
+  set(files "${POE2_WASM_NET_FILES}")
+  foreach(row IN LISTS rows)
+    string(REPLACE "," ";" fields "${row}")
+    list(LENGTH fields field_count)
+    if(NOT field_count EQUAL 8)
+      message(FATAL_ERROR "${list}: a row needs 8 columns: ${row}")
+    endif()
+    list(GET fields 0 name)
+    list(GET fields 1 id)
+    list(GET fields 2 design)
+    list(GET fields 3 sha256)
+    list(GET fields 4 gate_against)
+    list(GET fields 5 gate_games)
+    list(GET fields 6 gate_score_percent)
+    list(GET fields 7 gate_book)
+    # models/ names a net by its identity hash, which the ID begins.
+    file(GLOB archived "${PROJECT_SOURCE_DIR}/models/candidate-sha256-${id}*.poe2net")
+    list(LENGTH archived archived_count)
+    if(NOT archived_count EQUAL 1)
+      message(FATAL_ERROR "${list}: ${name} is not archived in models/ as ${id}")
+    endif()
+    file(SHA256 "${archived}" archived_sha256)
+    if(NOT archived_sha256 STREQUAL sha256)
+      message(FATAL_ERROR "${archived} is not the file of ${name}: its SHA-256 differs")
+    endif()
+    string(REPLACE "/" "-" packaged_stem "${name}")
+    set(packaged "nets/${packaged_stem}.poe2net")
+    configure_file("${archived}" "${POE2_WASM_PACKAGE_DIR}/${packaged}" COPYONLY)
+    if(sha256 STREQUAL built_in_sha256)
+      set(built_in true)
+    else()
+      set(built_in false)
+    endif()
+    string(APPEND entries
+      "  Object.freeze({\n"
+      "    name: \"${name}\",\n"
+      "    id: \"${id}\",\n"
+      "    sha256: \"${sha256}\",\n"
+      "    design: \"${design}\",\n"
+      "    file: \"./${packaged}\",\n"
+      "    builtIn: ${built_in},\n"
+      "    gate: Object.freeze({\n"
+      "      against: \"${gate_against}\",\n"
+      "      games: ${gate_games},\n"
+      "      scorePercent: ${gate_score_percent},\n"
+      "      book: \"${gate_book}\",\n"
+      "    }),\n"
+      "  }),\n")
+    string(APPEND exports "    \"./${packaged}\": \"./${packaged}\",\n")
+    string(APPEND files "    \"${packaged}\",\n")
+  endforeach()
+  set(${entries_var} "${entries}" PARENT_SCOPE)
+  set(POE2_WASM_NET_EXPORTS "${exports}" PARENT_SCOPE)
+  set(POE2_WASM_NET_FILES "${files}" PARENT_SCOPE)
+endfunction()
+
+poe2_wasm_package_nets("${CMAKE_CURRENT_SOURCE_DIR}/nets.csv"
+                       "${PROJECT_SOURCE_DIR}/engines/minimax/nets/default.poe2net"
+                       POE2_WASM_NET_ENTRIES)
+poe2_wasm_package_nets("${CMAKE_CURRENT_SOURCE_DIR}/mcts-nets.csv"
+                       "${PROJECT_SOURCE_DIR}/engines/mcts/nets/default.poe2net"
+                       POE2_WASM_MCTS_NET_ENTRIES)
 
 configure_file(
   package/package.json.in
@@ -209,6 +223,7 @@ if(BUILD_TESTING)
       ${PROJECT_SOURCE_DIR}/tests/fixtures/nets/pattern-gain-v2/reference.poe2net
       ${POE2_WASM_PACKAGE_DIR}/poe2-table-5x5.bin
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/net_searches.txt
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/mcts_net_searches.txt
   )
 
   # Both kinds of layer code give the same analyses, and so do the shared table's stores whether

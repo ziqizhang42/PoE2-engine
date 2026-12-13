@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <variant>
@@ -316,9 +318,11 @@ template <int N>
 }
 
 // MCTS's root moves as lines, most visited first, each with every legal move that turns or
-// mirrors into it. Evaluations and win rates are Player 1's, as minimax's evaluations are.
+// mirrors into it. Evaluations and win rates are Player 1's, as minimax's evaluations are. A search
+// with an MCTS net keeps no margins, so its lines have no evaluation.
 [[nodiscard]] AnalysisSuccess make_mcts_success(const mcts::SearchResult& result,
-                                                const Position& position, int multi_pv) {
+                                                const Position& position, int multi_pv,
+                                                bool margins) {
   AnalysisSuccess success{
       .completed_depth = static_cast<int>(result.average_depth),
       .selective_depth = result.selective_depth,
@@ -351,7 +355,8 @@ template <int N>
         .rank = static_cast<int>(success.lines.size()) + 1,
         .move = format_move(root_move.move),
         .equivalent_moves = format_moves(equivalent),
-        .evaluation_half_points = static_cast<Score>(std::lround(margin)),
+        .evaluation_half_points =
+            margins ? std::optional<Score>{static_cast<Score>(std::lround(margin))} : std::nullopt,
         .principal_variation = format_moves(root_move.principal_variation),
         .exact = false,
         .visits = root_move.visits,
@@ -375,11 +380,12 @@ template <int N>
   }
   const Position& position = std::get<Position>(parsed);
   const engine::EngineLimits limits = full_board_limits(request, stop_word);
+  const bool margins = search.mcts_net() == nullptr;
   std::optional<std::uint64_t> reported_simulations;
   mcts::ProgressSink search_progress;
   if (progress) {
     search_progress = [&](const mcts::SearchResult& update) {
-      const AnalysisSuccess report = make_mcts_success(update, position, request.multi_pv);
+      const AnalysisSuccess report = make_mcts_success(update, position, request.multi_pv, margins);
       if (!report.lines.empty()) {
         progress(report);
         reported_simulations = update.simulations;
@@ -388,7 +394,7 @@ template <int N>
   }
   const mcts::SearchResult result =
       search.search(position, limits, handicap_half_points(request, kBoardSize), search_progress);
-  AnalysisSuccess success = make_mcts_success(result, position, request.multi_pv);
+  AnalysisSuccess success = make_mcts_success(result, position, request.multi_pv, margins);
   if (success.lines.empty()) {
     return make_error(AnalysisErrorCode::kSearchIncomplete,
                       "the search ended before it visited a move");
@@ -400,16 +406,39 @@ template <int N>
   return success;
 }
 
+// The native poe2_mcts's defaults, PUCT with the net, or with random playouts UCB1 with c 0.5, its
+// defaults through 0.16.0.
+[[nodiscard]] mcts::SearchOptions mcts_search_options(MctsEvaluator evaluator,
+                                                      std::shared_ptr<const mcts::MctsNet> net,
+                                                      std::size_t tree_bytes, int threads) {
+  if (evaluator == MctsEvaluator::kRandomPlayouts) {
+    return mcts::SearchOptions{.tree_bytes = tree_bytes, .threads = threads};
+  }
+  return mcts::SearchOptions{
+      .value = mcts::Value::kNet,
+      .selection = mcts::Selection::kPuct,
+      .mcts_net = std::move(net),
+      .tree_bytes = tree_bytes,
+      .threads = threads,
+  };
+}
+
 }  // namespace
 
 Analyzer::Analyzer(std::size_t hash_bytes, std::shared_ptr<const minimax::Net> net)
     : Analyzer(AnalyzerOptions{.hash_bytes = hash_bytes, .net = std::move(net)}) {}
 
 Analyzer::Analyzer(AnalyzerOptions options)
-    : search_kind_{options.search}, evaluator_{options.evaluator}, net_(std::move(options.net)) {
+    : search_kind_{options.search},
+      evaluator_{options.evaluator},
+      mcts_evaluator_{options.mcts_evaluator},
+      net_(std::move(options.net)),
+      mcts_net_{options.mcts_net != nullptr
+                    ? std::move(options.mcts_net)
+                    : std::shared_ptr<const mcts::MctsNet>{mcts::built_in_net()}} {
   if (options.full_board && options.search == SearchKind::kMcts) {
     mcts_.emplace(
-        mcts::SearchOptions{.tree_bytes = options.hash_bytes, .threads = options.threads});
+        mcts_search_options(mcts_evaluator_, mcts_net_, options.hash_bytes, options.threads));
   } else if (options.full_board) {
     search_.emplace(minimax::SearchOptions{
         .hash_bytes = options.hash_bytes,
@@ -561,6 +590,10 @@ const minimax::Net& Analyzer::net() const noexcept {
   return net_ != nullptr ? *net_ : *minimax::default_net();
 }
 
+MctsEvaluator Analyzer::mcts_evaluator() const noexcept { return mcts_evaluator_; }
+
+const mcts::MctsNet& Analyzer::mcts_net() const noexcept { return *mcts_net_; }
+
 int largest_multi_pv(int board_size) noexcept {
   return board_size == kBoardSize ? kLargestFullBoardMultiPv : board_size * board_size;
 }
@@ -641,6 +674,10 @@ std::string_view analysis_error_field_name(AnalysisErrorField field) noexcept {
 
 std::string_view search_kind_name(SearchKind kind) noexcept {
   return kind == SearchKind::kMcts ? "mcts" : "minimax";
+}
+
+std::string_view mcts_evaluator_name(MctsEvaluator evaluator) noexcept {
+  return evaluator == MctsEvaluator::kRandomPlayouts ? "random-playouts" : "policy-value";
 }
 
 std::string_view engine_version() noexcept { return kEngineVersion; }

@@ -14,6 +14,7 @@ const [
   layerNetPath,
   tablePath,
   netSearchesPath,
+  mctsNetSearchesPath,
 ] = process.argv.slice(2);
 assert(loaderPath, "loader path is required");
 assert(packagePath, "package path is required");
@@ -23,6 +24,7 @@ assert(defaultNetPath, "default net path is required");
 assert(layerNetPath, "path of a net with a layer is required");
 assert(tablePath, "5x5 table path is required");
 assert(netSearchesPath, "path of the packaged nets' searches is required");
+assert(mctsNetSearchesPath, "path of the packaged MCTS nets' searches is required");
 
 const packageMetadata = JSON.parse(await readFile(packagePath, "utf8"));
 assert.equal(packageMetadata.name, "@poe2/engine-wasm");
@@ -191,18 +193,81 @@ assert.deepEqual(
   [unlimited.ok, unlimited.error.code, unlimited.error.field, unlimited.error.message],
   [false, "invalid_search_time", "searchTimeMs", "searchTimeMs must be a positive integer"],
 );
-// With search "mcts" an engine analyzes the 7x7 board by MCTS with random playouts, on one thread,
-// and a search with a simulation limit gives what the native engine gives: `poe2_mcts` with
-// `go nodes 20000` after d4 a1 c4 plays e4 with Player 2's win rate 0.3027 and mean margin -28.30,
-// depth 3, seldepth 4, and the principal variation e4 f2 c3 c1, after 29 progress lines, the last
-// at 11359 simulations. Evaluations and win rates are Player 1's.
-const { supportedSearches } = await import(pathToFileURL(loaderPath).href);
+// With search "mcts" an engine analyzes the 7x7 board by MCTS, on one thread unless asked for more.
+// Its default evaluator, "policy-value", searches by PUCT with an MCTS net, the built-in one unless
+// `net` gives another, and reports win rates only, no evaluation in points. Each MCTS net the
+// package ships searches as natively (below, with mcts_net_searches.txt).
+const { supportedSearches, supportedMctsEvaluators, mctsNets } = await import(
+  pathToFileURL(loaderPath).href
+);
 assert.deepEqual(supportedSearches, ["minimax", "mcts"]);
+assert.deepEqual(supportedMctsEvaluators, ["policy-value", "random-playouts"]);
+assert(Object.isFrozen(supportedMctsEvaluators));
 assert.equal(engine.info.search, "minimax");
-const mcts = await createEngine({ wasmUrl: wasmPath, search: "mcts" });
-assert.deepEqual([mcts.info.search, mcts.info.threads, mcts.info.hashMb], ["mcts", 1, 64]);
-assert.equal(mcts.info.evaluator, null);
+const builtInMctsNet = mctsNets.find((net) => net.builtIn);
+const builtInMctsNetBytes = new Uint8Array(await readFile(`${dirname(packagePath)}/${builtInMctsNet.file}`));
+const policyValue = await createEngine({ wasmUrl: wasmPath, search: "mcts" });
+assert.deepEqual(
+  [policyValue.info.search, policyValue.info.evaluator, policyValue.info.threads, policyValue.info.hashMb],
+  ["mcts", "policy-value", 1, 64],
+);
+assert.deepEqual(policyValue.info.designs, ["mcts-v0", "mcts-v1"]);
+const builtInMctsNetInfo = {
+  name: builtInMctsNet.name,
+  id: builtInMctsNet.id,
+  sha256: builtInMctsNet.sha256,
+  design: builtInMctsNet.design,
+};
+assert.deepEqual(policyValue.info.net, builtInMctsNetInfo);
 const mctsRequest = { moves: ["d4", "a1", "c4"], searchTimeMs: 600000, maxNodes: 20000, multiPv: 3 };
+const policyUpdates = [];
+const policyResult = policyValue.analyze(mctsRequest, { onProgress: (update) => policyUpdates.push(update) });
+assert.deepEqual(
+  [policyResult.ok, policyResult.nodes, policyResult.lines.length, policyResult.exact],
+  [true, 20000, 3, false],
+);
+assert.equal(policyResult.evaluationHalfPoints, null);
+assert(policyResult.lines.every((line) => line.evaluationHalfPoints === null && line.winRate > 0 && line.winRate < 1));
+assert(policyResult.lines.every((line, index) => index === 0 || line.visits <= policyResult.lines[index - 1].visits));
+assert(policyResult.lines.every((line) => line.principalVariation[0] === line.move));
+// PUCT's first simulation judges the position itself and visits no move, so the first report
+// comes at the second.
+assert.equal(policyUpdates[0].nodes, 2);
+assert.deepEqual(policyUpdates.at(-1), policyResult);
+assert(policyUpdates.every((update, index) => index === 0 || update.nodes > policyUpdates[index - 1].nodes));
+for (const options of [
+  { evaluator: "policy-value" },
+  { net: builtInMctsNetBytes },
+  { evaluator: "policy-value", net: builtInMctsNetBytes },
+]) {
+  const sameNet = await createEngine({ wasmUrl: wasmPath, search: "mcts", ...options });
+  assert.deepEqual(sameNet.info.net, policyValue.info.net);
+  assert.deepEqual(sameNet.analyze(mctsRequest), policyResult);
+  sameNet.dispose();
+}
+policyValue.reset();
+assert.deepEqual(policyValue.analyze(mctsRequest), policyResult);
+policyValue.dispose();
+const policyThreads = await createEngine({ wasmUrl: wasmPath, search: "mcts", threads: 4 });
+assert.equal(policyThreads.info.threads, 4);
+const threadedPolicy = policyThreads.analyze(mctsRequest);
+assert.deepEqual(
+  [threadedPolicy.ok, threadedPolicy.nodes, threadedPolicy.lines.length, threadedPolicy.evaluationHalfPoints],
+  [true, 20000, 3, null],
+);
+policyThreads.dispose();
+
+// With evaluator "random-playouts" an engine searches as through 0.16.0 with search "mcts": by UCB1
+// with random playouts, which give a mean margin too. A search with a simulation limit gives what
+// the native engine gives: `poe2_mcts --selection ucb1 --value playout` with `go nodes 20000`
+// after d4 a1 c4 plays e4 with Player 2's win rate 0.3027 and mean margin -28.30, depth 3,
+// seldepth 4, and the principal variation e4 f2 c3 c1, after 29 progress lines, the last at 11359
+// simulations. Evaluations and win rates are Player 1's.
+const playouts = { wasmUrl: wasmPath, search: "mcts", evaluator: "random-playouts" };
+const mcts = await createEngine(playouts);
+assert.deepEqual([mcts.info.search, mcts.info.threads, mcts.info.hashMb], ["mcts", 1, 64]);
+assert.equal(mcts.info.evaluator, "random-playouts");
+assert.deepEqual(mcts.info.net, builtInMctsNetInfo);
 const mctsUpdates = [];
 const mctsResult = mcts.analyze(mctsRequest, { onProgress: (update) => mctsUpdates.push(update) });
 assert.equal(mctsResult.ok, true);
@@ -224,7 +289,7 @@ assert.deepEqual([mctsUpdates.length, mctsUpdates.at(-2).nodes, mctsUpdates[0].n
 assert.deepEqual(mctsUpdates.at(-1), mctsResult);
 assert(mctsUpdates.every((update, index) => index === 0 || update.nodes > mctsUpdates[index - 1].nodes));
 assert(mctsUpdates.slice(1, -1).every((update, index) => update.bestMove !== mctsUpdates[index].bestMove));
-assert.deepEqual((await createEngine({ wasmUrl: wasmPath, search: "mcts" })).analyze(mctsRequest), mctsResult);
+assert.deepEqual((await createEngine(playouts)).analyze(mctsRequest), mctsResult);
 // The next analysis continues the tree, as the native engine's next search does: e4 had 4,202 of
 // the 20,000 visits, and the first report comes after one more simulation.
 const nextUpdates = [];
@@ -256,14 +321,11 @@ assert.equal(
 for (const search of ["MCTS", "", null, 1]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, search }), TypeError);
 }
-// MCTS reads no net, so one given with it is refused rather than ignored.
-await assert.rejects(
-  createEngine({ wasmUrl: wasmPath, search: "mcts", net: new Uint8Array(await readFile(defaultNetPath)) }),
-  TypeError,
-);
+// Random playouts read no net, so one given with them is refused rather than ignored.
+await assert.rejects(createEngine({ ...playouts, net: builtInMctsNetBytes }), TypeError);
 mcts.dispose();
 // On threads they share the tree, and a search with maxNodes stops at exactly that many visits.
-const mctsThreads = await createEngine({ wasmUrl: wasmPath, search: "mcts", threads: 4 });
+const mctsThreads = await createEngine({ ...playouts, threads: 4 });
 assert.equal(mctsThreads.info.threads, 4);
 const threaded = mctsThreads.analyze(mctsRequest);
 assert.deepEqual([threaded.ok, threaded.nodes, threaded.lines.length], [true, 20000, 3]);
@@ -421,7 +483,7 @@ layerEngine.dispose();
 // The evaluator of the engine before nets searches here exactly as in the native engine, which gave
 // these values (poe2_minimax --evaluator two-ply-closure, go depth 4; the native test "WASM adapter
 // analyzes with the two-ply closure, which reads no net" requires the same). It reads no net, so one
-// given with it is refused rather than ignored, as is any evaluator with MCTS.
+// given with it is refused rather than ignored, as is an evaluator of the other search.
 const { supportedEvaluators } = await import(pathToFileURL(loaderPath).href);
 assert.deepEqual(supportedEvaluators, ["pattern-gain", "two-ply-closure"]);
 assert(Object.isFrozen(supportedEvaluators));
@@ -463,6 +525,8 @@ for (const options of [
   { evaluator: "two-ply-closure", net: defaultNet },
   { evaluator: "two-ply-closure", search: "mcts" },
   { evaluator: "pattern-gain", search: "mcts" },
+  { evaluator: "policy-value" },
+  { evaluator: "random-playouts", search: "minimax" },
 ]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, ...options }), TypeError);
 }
@@ -512,6 +576,68 @@ for (const net of nets) {
     netSearches.find((line) => line.startsWith(`${net.name} `))?.split(" "),
   );
   netEngine.dispose();
+}
+
+// Every MCTS net the package ships is likewise the file its manifest describes, and searches here
+// exactly as the native engine searches with it, on one thread to 20,000 visits, which gave the
+// values in mcts_net_searches.txt (the native test "the browser package's mcts nets search in it as
+// natively" requires the same).
+const [mctsNetSearchMoves, ...mctsNetSearches] = (await readFile(mctsNetSearchesPath, "utf8"))
+  .split("\n")
+  .filter((line) => line !== "" && !line.startsWith("#"));
+assert(Object.isFrozen(mctsNets));
+assert.equal(mctsNets.length, mctsNetSearches.length);
+assert.equal(mctsNets.filter((net) => net.builtIn).length, 1);
+for (const net of mctsNets) {
+  assert(Object.isFrozen(net) && Object.isFrozen(net.gate));
+  assert.deepEqual(Object.keys(net), ["name", "id", "sha256", "design", "file", "builtIn", "gate"]);
+  assert.deepEqual(Object.keys(net.gate), ["against", "games", "scorePercent", "book"]);
+  assert.equal(net.file, `./nets/${net.name.replace("/", "-")}.poe2net`);
+  assert(!nets.some((minimaxNet) => minimaxNet.file === net.file));
+  assert.equal(packageMetadata.exports[net.file], net.file);
+  assert(packageMetadata.files.includes(net.file.slice("./".length)));
+  const bytes = new Uint8Array(await readFile(`${dirname(packagePath)}/${net.file}`));
+  assert.equal(sha256(bytes), net.sha256);
+  assert.equal(net.builtIn, net.sha256 === builtInMctsNetInfo.sha256);
+  const netEngine = await createEngine({ wasmUrl: wasmPath, search: "mcts", net: bytes });
+  assert.deepEqual(netEngine.info.net, {
+    name: net.name,
+    id: net.id,
+    sha256: net.sha256,
+    design: net.design,
+  });
+  const result = netEngine.analyze({
+    moves: mctsNetSearchMoves.split(" "),
+    searchTimeMs: 600000,
+    maxNodes: 20000,
+  });
+  const [name, bestMove, nodes, winRate, ...principalVariation] =
+    mctsNetSearches.find((line) => line.startsWith(`${net.name} `))?.split(" ") ?? [];
+  assert.deepEqual(
+    [net.name, result.bestMove, String(result.nodes), ...result.principalVariation],
+    [name, bestMove, nodes, ...principalVariation],
+  );
+  // The file gives the win rate to four decimals.
+  assert(Math.abs(result.lines[0].winRate - Number(winRate)) <= 0.5e-4);
+  netEngine.dispose();
+}
+// A net is read by its own engine's search only.
+for (const [options, reason] of [
+  [
+    { search: "mcts", net: defaultNet },
+    `net design "${engine.info.net.design}" is not supported by this engine (supported: mcts-v0, mcts-v1)`,
+  ],
+  [
+    { net: builtInMctsNetBytes },
+    `net design "${builtInMctsNet.design}" is not supported by this engine (supported: pattern-gain-v1, ` +
+      "pattern-gain-v2)",
+  ],
+]) {
+  await assert.rejects(createEngine({ wasmUrl: wasmPath, ...options }), (error) => {
+    assert(error instanceof NetLoadError);
+    assert.equal(error.reason, reason);
+    return true;
+  });
 }
 
 const unsupportedDesign = Uint8Array.from(defaultNet);

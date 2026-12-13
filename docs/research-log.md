@@ -4,6 +4,74 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-13: how does MCTS play with its own net by default, and on threads?
+
+Better than with random playouts, and level with minimax: `poe2_mcts` with its built-in net
+`mcts2/g000` (PUCT, c 1) scored 66.2% against 0.16.0's default, random playouts with UCB1, in its
+gate (`000322-5d9f37a9c272` against `000308-bc835be3e504`, 136 games at 100 ms a move on the
+shuffled `holdout-v2` book, 95% interval 58.3% to 75.7%, `accept_alt`), and 56.0% against minimax
+with its built-in net `run2/g000` on the same build (200 games, 48.6% to 63.9%, nothing in the
+ledger), where random playouts scored 26.6% (2026-12-11).
+
+PUCT then got threads as UCB1 has them (commit de89c88): one tree without locks and a virtual loss,
+and a position's children made by the first thread to reach it, which claims them as one block,
+while the others judge the position by the net. One thread searches as before: for 201 openings
+and the 16 positions of one game, every line `poe2_mcts` printed at fixed simulations was the same
+as at 5d9f37a in every configuration tried (random playouts, UCB1 with minimax's net and with the
+MCTS net, PUCT with the built-in net, with the `mcts-v0` reference net, with a 1 MiB tree that pruned
+16,360 times, and with tree reuse off, `--puct 1.5`, and `--first-play-reduction 0.1`), 3,234
+searches. Simulations a second of the release build in 1 s searches with a 256 MiB tree, medians of
+5:
+
+| Threads | After `d4 c3` | After 10 stones |
+|---:|---:|---:|
+| 1 (5d9f37a) | 490,944 | 596,800 |
+| 1 | 495,680 | 602,688 |
+| 2 | 807,446 (1.63) | 1,016,505 (1.69) |
+| 4 | 1,322,637 (2.67) | 1,642,602 (2.73) |
+| 8 | 1,894,528 (3.82) | 2,266,849 (3.76) |
+
+Less than UCB1's 2.85 and 4.43 with four and eight threads after `d4 c3` (2026-12-12). Four
+threads against one on the same build (`000324-de89c881381e`), 400 games at 100 ms on the
+shuffled `holdout-v2` book, 6 at a time, nothing in the ledger: 213 to 187, 53.2% (48.1% to
+58.6%), an estimated 35 normalized Elo, where UCB1's four threads scored 55.2%. Its gate against
+`000322`, on one thread as gates are: 533 to 535, 49.9% (49.2% to 50.6%), `accept_null` after
+1,068 games, as for a search that is the same. `make tsan-check` passed with three new PUCT tests
+on threads.
+
+On one thread, PUCT with the net makes tree reuse change no result at a fixed number of visits.
+In 21 games of the engine's own moves from the holdout book, every search of a position with more
+than one move (987 at 5,000 and at 20,000 visits) gave the same best move, `wdl`, and principal
+variation as with `--tree-reuse off`, and only `depth` and `seldepth`, which count the search's own
+simulations, differed; with random playouts 931 of 1,008 differed. The net judges a position
+alike wherever the search meets it, and selection at a node reads only that node's subtree, so a
+position's subtree grows as a search of it alone would. At 20,000 visits a search started with 0.59
+of them already done on average (the median 0.71).
+
+The net reads the handicap only through the side to move's margin, and learned from games with
+the default 5.5 points, so its chances at another handicap extrapolate and move too little early in
+a game. In the package (on one thread, 20,000 visits), after `d4 c3`, Player 1's win rate was 0.827
+against no handicap, 0.778 against 5.5 points, 0.682 against 20, and 0.346 against 500, which
+Player 1 cannot overcome; random playouts gave 0.732, 0.645, 0.434, and 0. After 30 stones the net's
+search gave 0.978, 0.920, 0.013, and 0.000: simulations finish games there. The net never predicts
+a draw, so with a whole-point handicap its search's draw rate counts finished games only (0.000
+after 30 stones against 5 and 6 points, where random playouts drew 3%).
+
+The package's PUCT search gives the native engine's: for 201 openings of the holdout book (every
+20th), at 20,000 visits from a new tree, the package in Node returned the native engine's best
+move, principal variation, and win rate (to the 4 decimals it prints) every time, so `exp` in the
+net's values and priors agreed between Emscripten's C library and glibc.
+
+In the package, built from the working tree before 0.17.0, PUCT with the net ran 0.33M simulations a
+second in Chromium 151 after `d4 c3` and after 10 stones, 0.33M and 0.35M in a Mozilla Firefox
+153, 0.38M and 0.39M in WebKit 26.5, and 0.42M and 0.44M in Node 24 (medians of nine 1 s searches,
+each on a new engine, the browsers' in a Worker of an isolated page), 0.62 to 0.83 of the native
+release build's
+0.51M and 0.54M with a 64 MiB tree. Random playouts run at 0.82 to 0.95 of native speed (0.83M,
+0.92M, and 0.95M after `d4 c3` against the native 1.01M); why the net's search keeps a smaller
+share is not measured yet. In the same runs random playouts ran as fast as in 0.16.0 in Chromium,
+WebKit, and Node, and one thread of minimax in Chromium and WebKit (ratios 0.99 to 1.01).
+
 ## 2026-12-13: does minimax search as fast once the package can run it without a net?
 
 Yes in Chromium, Firefox, and WebKit; in Node, searches of a second run about 0.5% slower, for where

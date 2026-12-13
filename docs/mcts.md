@@ -201,6 +201,16 @@ plays a game, each search of the engine continues from the reply it expected, an
 steps forward through a game keeps what the search found below the move played: about half of the
 simulations of the analysis before it ([research log](research-log.md), 2026-12-12).
 
+With PUCT and a net, on one thread, a continued search returns what a new tree of its position
+returns at the same `go nodes`, apart from `depth` and `seldepth`, which count only its own
+simulations. The net judges a position alike wherever a search meets it, and selection at a node
+reads only that node's subtree, so a position's subtree grows as a search of it alone would. In 21
+games of the engine's own moves, every search of a position with more than one move (987 at 5,000
+and at 20,000 visits) gave the same best move, `wdl`, and principal variation with
+`--tree-reuse off`; with random playouts 931 of 1,008 differed. Stepping through those games at
+20,000 visits, a search started with 0.59 of them on average (the median 0.71) ([research
+log](research-log.md), 2026-12-13).
+
 The root's visits from earlier searches count toward `go nodes`, so a search whose reused root
 already has as many visits runs no simulation and answers from the tree. `newgame` forgets the
 tree, as `--tree-reuse off` does before every search. The runner sends `newgame` before each game,

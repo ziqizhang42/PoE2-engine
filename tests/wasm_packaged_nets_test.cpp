@@ -2,15 +2,19 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
+#include "poe2/mcts/net.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/wasm/adapter.hpp"
 
@@ -71,9 +75,10 @@ using Row = std::map<std::string, std::string>;
   return rows;
 }
 
-[[nodiscard]] std::vector<PackagedNet> packaged_nets() {
+// wasm/nets.csv, minimax's, or wasm/mcts-nets.csv.
+[[nodiscard]] std::vector<PackagedNet> packaged_nets(std::string_view list = "nets.csv") {
   std::vector<PackagedNet> nets;
-  for (Row& row : csv_rows(fs::path{POE2_SOURCE_DIR} / "wasm" / "nets.csv")) {
+  for (Row& row : csv_rows(fs::path{POE2_SOURCE_DIR} / "wasm" / std::string{list})) {
     nets.push_back(PackagedNet{
         .name = row.at("name"),
         .id = row.at("id"),
@@ -169,8 +174,89 @@ TEST_CASE("the browser package's nets search in it as natively", "[wasm][nets]")
     REQUIRE(success != nullptr);
     REQUIRE(success->completed_depth == 4);
     std::string actual = packaged.name + " " + success->best_move + " " +
-                         std::to_string(success->evaluation_half_points) + " " +
-                         std::to_string(success->nodes);
+                         success->evaluation_half_points
+                             .transform([](int evaluation) { return std::to_string(evaluation); })
+                             .value_or("none") +
+                         " " + std::to_string(success->nodes);
+    for (const std::string& move : success->principal_variation) {
+      actual += " " + move;
+    }
+    // A net without a line fails here and shows the line to add.
+    CAPTURE(actual);
+    const auto expected = std::ranges::find_if(
+        searches, [&](const std::string& line) { return line.starts_with(packaged.name + " "); });
+    REQUIRE(expected != searches.end());
+    REQUIRE(*expected == actual);
+  }
+  REQUIRE(searches.size() == nets.size());
+}
+
+TEST_CASE("the browser package's mcts nets match their records", "[wasm][nets][mcts]") {
+  const std::vector<PackagedNet> nets = packaged_nets("mcts-nets.csv");
+  REQUIRE_FALSE(nets.empty());
+  const std::vector<Row> gates = csv_rows(fs::path{POE2_SOURCE_DIR} / "models" / "mcts-index.csv");
+
+  for (std::size_t index = 0; index < nets.size(); ++index) {
+    const PackagedNet& packaged = nets[index];
+    CAPTURE(packaged.name);
+    const std::shared_ptr<const poe2::mcts::MctsNet> net =
+        poe2::mcts::load_any_net_file(archived_net(packaged)).mcts;
+    REQUIRE(net != nullptr);
+    REQUIRE(net->name() == packaged.name);
+    REQUIRE(net->id() == packaged.id);
+    REQUIRE(net->design() == packaged.design);
+    REQUIRE(net->sha256() == packaged.sha256);
+
+    const auto gate = std::ranges::find_if(
+        gates, [&](const Row& row) { return row.at("net_sha256") == packaged.sha256; });
+    REQUIRE(gate != gates.end());
+    REQUIRE(gate->at("run") + "/" + gate->at("generation") == packaged.name);
+    REQUIRE(gate->at("sequential_decision") == "accept_alt");
+    REQUIRE(gate->at("games") == packaged.gate_games);
+    REQUIRE(gate->at("score_percent") == packaged.gate_score_percent);
+    REQUIRE(gate->at("opening_book") == "eval/openings/" + packaged.gate_book + ".txt");
+    // A run's index names its base by generation, or `playouts`, MCTS without a net.
+    const std::string& base = gate->at("base");
+    REQUIRE((base == "playouts" ? base : gate->at("run") + "/" + base) == packaged.gate_against);
+
+    if (index + 1 < nets.size()) {
+      REQUIRE(packaged.gate_against == nets[index + 1].name);
+    } else {
+      REQUIRE(packaged.gate_against == "playouts");
+    }
+  }
+
+  const std::size_t built_in = std::ranges::count_if(nets, [](const PackagedNet& net) {
+    return net.sha256 == poe2::mcts::built_in_net()->sha256();
+  });
+  REQUIRE(built_in == 1);
+}
+
+// smoke.mjs requires the same of the browser package: each MCTS net searches there, on one thread
+// to a number of visits, exactly as natively.
+TEST_CASE("the browser package's mcts nets search in it as natively", "[wasm][nets][mcts]") {
+  const std::vector<std::string> lines =
+      data_lines(fs::path{POE2_SOURCE_DIR} / "wasm" / "tests" / "mcts_net_searches.txt");
+  REQUIRE_FALSE(lines.empty());
+  const poe2::wasm::AnalysisRequest request{
+      .moves = split(lines.front(), ' '),
+      .max_nodes = 20000,
+  };
+  const std::vector<std::string> searches{std::next(lines.begin()), lines.end()};
+
+  const std::vector<PackagedNet> nets = packaged_nets("mcts-nets.csv");
+  for (const PackagedNet& packaged : nets) {
+    CAPTURE(packaged.name);
+    poe2::wasm::Analyzer analyzer{poe2::wasm::AnalyzerOptions{
+        .search = poe2::wasm::SearchKind::kMcts,
+        .mcts_net = poe2::mcts::load_any_net_file(archived_net(packaged)).mcts,
+    }};
+    const poe2::wasm::AnalysisResponse response = analyzer.analyze(request);
+    const auto* success = std::get_if<poe2::wasm::AnalysisSuccess>(&response);
+    REQUIRE(success != nullptr);
+    std::string actual =
+        std::format("{} {} {} {:.4f}", packaged.name, success->best_move, success->nodes,
+                    success->lines.front().win_rate.value_or(-1.0));
     for (const std::string& move : success->principal_variation) {
       actual += " " + move;
     }

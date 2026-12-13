@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include "poe2/mcts/net.hpp"
 #include "poe2/minimax/net.hpp"
 #include "poe2/wasm/adapter.hpp"
 
@@ -40,7 +41,8 @@ class BrowserAnalyzer final {
   // `options` holds `boardSizes`, an array of the board sizes to analyze, and optionally `net`
   // and `table` (the 5x5 board's), each a Uint8Array holding a file, `hashMb`, the size in MiB of
   // the 7x7 table or tree, `threads`, the threads that search each 7x7 position, `search`,
-  // "minimax" or "mcts", and `evaluator`, "pattern-gain" or "two-ply-closure". A file the engine
+  // "minimax" or "mcts", and `evaluator`: minimax's "pattern-gain" or "two-ply-closure", or MCTS's
+  // "policy-value" or "random-playouts". `net` is a net of the search's designs. A file the engine
   // cannot use, or tables the memory cannot hold, leave the analyzer unable to analyze and the
   // reason in net_error(), table_error(), or memory_error().
   explicit BrowserAnalyzer(const val& options);
@@ -58,7 +60,11 @@ class BrowserAnalyzer final {
   [[nodiscard]] std::uintptr_t stop_word_address();
 
  private:
-  [[nodiscard]] std::shared_ptr<const minimax::Net> read_net(const val& net_bytes);
+  // The bytes of a net file, or nothing with the reason in net_error_.
+  [[nodiscard]] std::optional<std::vector<std::uint8_t>> read_net_bytes(const val& net_bytes);
+  template <typename Net>
+  [[nodiscard]] std::shared_ptr<const Net> parsed_net(
+      std::expected<std::shared_ptr<const Net>, std::string> net);
   [[nodiscard]] std::shared_ptr<const SolvedTable> read_table(const val& table_bytes);
 
   std::optional<Analyzer> analyzer_;
@@ -117,13 +123,23 @@ BrowserAnalyzer::BrowserAnalyzer(const val& options) {
       options["search"].as<std::string>() == search_kind_name(SearchKind::kMcts)) {
     analyzer_options.search = SearchKind::kMcts;
   }
-  if (!options["evaluator"].isUndefined() &&
-      options["evaluator"].as<std::string>() ==
-          minimax::evaluator_name(minimax::Evaluator::kTwoPlyClosure)) {
-    analyzer_options.evaluator = minimax::Evaluator::kTwoPlyClosure;
+  if (!options["evaluator"].isUndefined()) {
+    const std::string evaluator = options["evaluator"].as<std::string>();
+    if (evaluator == minimax::evaluator_name(minimax::Evaluator::kTwoPlyClosure)) {
+      analyzer_options.evaluator = minimax::Evaluator::kTwoPlyClosure;
+    } else if (evaluator == mcts_evaluator_name(MctsEvaluator::kRandomPlayouts)) {
+      analyzer_options.mcts_evaluator = MctsEvaluator::kRandomPlayouts;
+    }
   }
   if (!options["net"].isUndefined()) {
-    analyzer_options.net = read_net(options["net"]);
+    if (const std::optional<std::vector<std::uint8_t>> bytes = read_net_bytes(options["net"]);
+        bytes.has_value()) {
+      if (analyzer_options.search == SearchKind::kMcts) {
+        analyzer_options.mcts_net = parsed_net(mcts::try_parse_mcts_net(*bytes));
+      } else {
+        analyzer_options.net = parsed_net(minimax::try_parse_net(*bytes));
+      }
+    }
   }
   if (includes(board_sizes, kSolvedBoardSize)) {
     analyzer_options.solved_table = read_table(options["table"]);
@@ -140,19 +156,21 @@ BrowserAnalyzer::BrowserAnalyzer(const val& options) {
   analyzer_.emplace(std::move(analyzer_options));
 }
 
-std::shared_ptr<const minimax::Net> BrowserAnalyzer::read_net(const val& net_bytes) {
+std::optional<std::vector<std::uint8_t>> BrowserAnalyzer::read_net_bytes(const val& net_bytes) {
   if (!net_bytes.instanceof(val::global("Uint8Array"))) {
     net_error_ = "net must be the bytes of a net file";
-    return nullptr;
+    return std::nullopt;
   }
   if (net_bytes["length"].as<double>() > kMaximumNetBytes) {
     net_error_ = "net file is larger than any supported net";
-    return nullptr;
+    return std::nullopt;
   }
-  const std::vector<std::uint8_t> bytes =
-      emscripten::convertJSArrayToNumberVector<std::uint8_t>(net_bytes);
-  std::expected<std::shared_ptr<const minimax::Net>, std::string> net =
-      minimax::try_parse_net(bytes);
+  return emscripten::convertJSArrayToNumberVector<std::uint8_t>(net_bytes);
+}
+
+template <typename Net>
+std::shared_ptr<const Net> BrowserAnalyzer::parsed_net(
+    std::expected<std::shared_ptr<const Net>, std::string> net) {
   if (!net.has_value()) {
     net_error_ = std::move(net.error());
     return nullptr;
@@ -199,22 +217,28 @@ void set_versions(val& object) {
   object.set("apiVersion", kApiVersion);
 }
 
+template <typename Net>
+[[nodiscard]] val net_value(const Net& net) {
+  val value = val::object();
+  value.set("name", std::string{net.name()});
+  value.set("id", std::string{net.id()});
+  value.set("sha256", std::string{net.sha256()});
+  value.set("design", std::string{net.design()});
+  return value;
+}
+
 val BrowserAnalyzer::info() const {
+  const bool mcts = analyzer_.has_value() && analyzer_->search_kind() == SearchKind::kMcts;
   val designs = val::array();
-  for (const std::string_view design : minimax::supported_net_designs()) {
+  for (const std::string_view design :
+       mcts ? mcts::supported_mcts_net_designs() : minimax::supported_net_designs()) {
     designs.call<void>("push", std::string{design});
   }
   val response = val::object();
   set_versions(response);
   response.set("designs", designs);
   if (analyzer_.has_value()) {
-    const minimax::Net& net = analyzer_->net();
-    val net_value = val::object();
-    net_value.set("name", std::string{net.name()});
-    net_value.set("id", std::string{net.id()});
-    net_value.set("sha256", std::string{net.sha256()});
-    net_value.set("design", std::string{net.design()});
-    response.set("net", net_value);
+    response.set("net", mcts ? net_value(analyzer_->mcts_net()) : net_value(analyzer_->net()));
     val board_sizes = val::array();
     for (const int board_size : analyzer_->board_sizes()) {
       board_sizes.call<void>("push", board_size);
@@ -226,10 +250,8 @@ val BrowserAnalyzer::info() const {
                                      minimax::kMebibyte));
     response.set("threads", analyzer_->threads());
     response.set("search", std::string{search_kind_name(analyzer_->search_kind())});
-    response.set("evaluator",
-                 analyzer_->search_kind() == SearchKind::kMcts
-                     ? val::null()
-                     : val{std::string{minimax::evaluator_name(analyzer_->evaluator())}});
+    response.set("evaluator", std::string{mcts ? mcts_evaluator_name(analyzer_->mcts_evaluator())
+                                               : minimax::evaluator_name(analyzer_->evaluator())});
   }
   return response;
 }
@@ -275,12 +297,16 @@ val BrowserAnalyzer::info() const {
   return value;
 }
 
+[[nodiscard]] val optional_value(const std::optional<Score>& value) {
+  return value.has_value() ? val{*value} : val::null();
+}
+
 [[nodiscard]] val analysis_line_value(const AnalysisLine& line) {
   val value = val::object();
   value.set("rank", line.rank);
   value.set("move", line.move);
   value.set("equivalentMoves", move_array_value(line.equivalent_moves));
-  value.set("evaluationHalfPoints", line.evaluation_half_points);
+  value.set("evaluationHalfPoints", optional_value(line.evaluation_half_points));
   value.set("principalVariation", move_array_value(line.principal_variation));
   value.set("exact", line.exact);
   if (line.visits.has_value()) {
@@ -304,7 +330,7 @@ val BrowserAnalyzer::info() const {
   val response = val::object();
   response.set("ok", true);
   response.set("bestMove", success.best_move);
-  response.set("evaluationHalfPoints", success.evaluation_half_points);
+  response.set("evaluationHalfPoints", optional_value(success.evaluation_half_points));
   response.set("principalVariation", move_array_value(success.principal_variation));
   response.set("lines", lines);
   response.set("completedDepth", success.completed_depth);
