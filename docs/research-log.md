@@ -4,6 +4,36 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-13: does 0.17.0's package search as fast as 0.16.0's?
+
+Yes, minimax and random playouts, which return what 0.16.0 returned. One thread of minimax, 0.17.0's
+positions a second against 0.16.0's, in 1 s searches on new engines after `d4 c3` and after 10
+stones:
+
+- **Chromium 151** (11 rounds): 1.008 and 0.994 with 0.16.0 timed first, 1.002 and 1.008 with it
+  second.
+- **WebKit 26.5** (11 rounds): 1.014 and 1.012 first, 1.006 and 1.002 second.
+- **Firefox 153** (Mozilla build, 8 sessions of each): 1.000 and 1.001. **Firefox 162** (4
+  sessions): 1.007 and 0.991 (medians).
+- **Node 24**: 0.994 with both packages in one process (8 pairs), as 0.16.0 measured against
+  0.15.0 that way (0.991). One package a process: 1.001, 1.002, and 1.004 at 20 million positions
+  on one engine after `d4 c3`, from the start, and after 10 stones (8 pairs each), with 0.9997
+  times the instructions; 1.001 to 1.005 in searches of 5 million positions on 20 new engines (8
+  sets); `createEngine` 23.3 ms against 23.2 ms (medians of 30).
+
+A process that makes 20 engines, each searching a million positions, counted 1.4% more
+instructions with 0.17.0 in four runs of five (0.1% in the fifth) and took no longer (4.44 to 4.48 s
+against 4.46 to 4.53 s). With V8's baseline compiler off, so that the whole module is compiled
+optimized at once, 0.17.0's process counts the same 58.7 billion instructions as in its default
+runs and 0.16.0's 0.3% fewer, so the difference is most likely V8 compiling all of 0.17.0's larger
+module optimized, on its background threads, where it compiles only 0.16.0's hot functions; why it
+does so was not found. The searches themselves execute the same instructions.
+
+MCTS with random playouts (0.17.0's `evaluator: "random-playouts"` against 0.16.0's MCTS): 1.011
+in Chromium, 1.000 to 1.012 in WebKit, 0.999 to 1.002 in Node, 1.002 and 1.000 in Firefox 153 (2
+sessions). PUCT with the net, in the same runs: 0.38M and 0.39M simulations a second in Chromium,
+0.33M in WebKit, 0.34M and 0.35M in Firefox 153, and 0.42M and 0.44M in Node.
+
 ## 2026-12-13: how does MCTS play with its own net by default, and on threads?
 
 Better than with random playouts, and level with minimax: `poe2_mcts` with its built-in net
@@ -62,14 +92,13 @@ The package's PUCT search gives the native engine's: for 201 openings of the hol
 move, principal variation, and win rate (to the 4 decimals it prints) every time, so `exp` in the
 net's values and priors agreed between Emscripten's C library and glibc.
 
-In the package, built from the working tree before 0.17.0, PUCT with the net ran 0.33M simulations a
-second in Chromium 151 after `d4 c3` and after 10 stones, 0.33M and 0.35M in a Mozilla Firefox
-153, 0.38M and 0.39M in WebKit 26.5, and 0.42M and 0.44M in Node 24 (medians of nine 1 s searches,
-each on a new engine, the browsers' in a Worker of an isolated page), 0.62 to 0.83 of the native
-release build's
-0.51M and 0.54M with a 64 MiB tree. Random playouts run at 0.82 to 0.95 of native speed (0.83M,
-0.92M, and 0.95M after `d4 c3` against the native 1.01M); why the net's search keeps a smaller
-share is not measured yet. In the same runs random playouts ran as fast as in 0.16.0 in Chromium,
+In the package, built from the working tree before 0.17.0, PUCT with the net ran 0.38M and 0.39M
+simulations a second in Chromium 151 after `d4 c3` and after 10 stones, 0.33M and 0.35M in a
+Mozilla Firefox 153, 0.33M in WebKit 26.5, and 0.42M and 0.44M in Node 24 (medians of nine 1 s
+searches, each on a new engine, the browsers' in a Worker of an isolated page), 0.62 to 0.83 of the
+native release build's 0.51M and 0.54M with a 64 MiB tree. Random playouts run at 0.82 to 0.95 of
+native speed (0.92M in Chromium, 0.83M in WebKit, and 0.95M in Node after `d4 c3`, against the
+native 1.01M); why the net's search keeps a smaller share is not measured yet. In the same runs random playouts ran as fast as in 0.16.0 in Chromium,
 WebKit, and Node, and one thread of minimax in Chromium and WebKit (ratios 0.99 to 1.01).
 
 ## 2026-12-13: does minimax search as fast once the package can run it without a net?
