@@ -4,6 +4,44 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-13: does minimax search as fast once the package can run it without a net?
+
+Yes in Chromium, Firefox, and WebKit; in Node, searches of a second run about 0.5% slower, for where
+V8 places the same code and data. 0.16.0's engine file adds `createEngine({ evaluator })`. Of its
+886 functions, 500 are 0.15.0's and 384 differ only in numbers, mostly static addresses 64 bytes
+higher, because the option's strings (`evaluator`, `pattern-gain`, `two-ply-closure`, `static`)
+come before them; the other two are bindings code, reached through the function table. Both
+packages execute the same instructions to 1 part in 100,000 (`perf stat`, 20 million positions on
+one engine, and 5 million on each of 20 new engines). One thread of minimax, 0.16.0's positions a
+second against 0.15.0's:
+
+- **Chromium 151:** 1.006 and 1.004 with 0.15.0 timed first, 0.995 and 1.001 with it second (11
+  rounds each).
+- **Firefox 153** (Mozilla build, 8 sessions of each): 0.999 after `d4 c3`, 1.0025 after 10
+  stones. **Firefox 162** (4 sessions): 0.993 and 1.001.
+- **WebKit 26.5**, one package a session (8 each): 0.998 and 1.003. With both in one page, 0.16.0
+  ran 4.4% slower through all 11 rounds of 2 sessions of 8, both times timed first, and 0.15.0
+  never did; with one package a session no session was slow.
+- **Node 24**, one package a process: 1.0014, 0.9983, and 1.0071 at 20 million positions after
+  `d4 c3`, from the start, and after 10 stones (26 pairs). In searches of 1 s or 5 million
+  positions on new engines, 0.9924 and 0.9955 (8 pairs each) and 0.9959 (9 sets), with 0.5% more
+  cycles; 0.9908 with both packages in one process (5 sets).
+
+A build of 0.15.0 with only 0.16.0's bindings (the option, its strings, and `info.evaluator`; the
+search and the adapter untouched) differs from 0.16.0's engine file in 3 functions and moves the
+data by the same 64 bytes. In Node it searched 0.9978 times 0.15.0's positions, and 0.16.0 0.9981
+times its (9 sets, neither distinguishable from zero alone). Layout-only variants, which search
+exactly as the originals, spread as far: each file disassembled and reassembled, and 0.16.0's with 1
+to 3 empty functions before the rest, ran 0.9994 to 1.0066 of 0.15.0 in a rotation of seven
+packages (6 sets), where the reassembled 0.15.0 ran 1.0051 and 0.16.0 itself 1.0044.
+
+Without a net, minimax in Node searches 0.87 to 1.01 times the positions a second of the net and
+reaches the same depth in a second (12, and 13 after 10 stones).
+
+Conclusion: the search does the same work. Node's half percent in short searches follows where the
+code and data land, which any change to the engine file moves, as Firefox's did (below); Chromium,
+also V8, shows none.
+
 ## 2026-12-13: how quickly does a stopped analysis return, and what does stopping cost?
 
 Within a millisecond, and nothing measurable. An analysis with `stopId` reads `stopSignal` where it

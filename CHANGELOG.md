@@ -2,7 +2,7 @@
 
 ## 0.16.0 - 2026-12-13 · net run2/g000
 
-The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are both searches. Minimax in the browser package can now judge positions without a net, with the evaluator of the engine before nets (v0.1), and `poe2-train handoff --apply` adds the net it installs to the package's list.
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are both searches: a request without `evaluator` returns what 0.15.0 returned, as fast in Chromium 151, Firefox 153 and 162, and WebKit 26.5, and in Node 24 about 0.5% slower in searches of a second, for where V8 places the same code ([research log](docs/research-log.md)). Minimax in the browser package can now judge positions without a net, with the evaluator of the engine before nets (v0.1), and `poe2-train handoff --apply` adds the net it installs to the package's list.
 
 ### Browser package
 
