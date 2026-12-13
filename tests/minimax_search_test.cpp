@@ -556,7 +556,13 @@ TEST_CASE("minimax stops as when its time runs out once its stop signal changes"
                              }
                            });
         REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds{10});
-        REQUIRE(result.completed_depth == kStopAfterDepth);
+        // The calling thread reads the signal every 256 of its own positions, and with helpers
+        // that have filled the table it can finish the next depth in fewer.
+        if (threads == 1 || limits.nodes.has_value()) {
+          REQUIRE(result.completed_depth == kStopAfterDepth);
+        } else {
+          REQUIRE(result.completed_depth >= kStopAfterDepth);
+        }
         REQUIRE(std::cmp_equal(result.lines.size(), multi_pv));
         REQUIRE_FALSE(result.exact);
       }

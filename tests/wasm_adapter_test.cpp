@@ -807,7 +807,7 @@ TEST_CASE("WASM adapter stops a 7x7 analysis once the stop word leaves its stopI
       REQUIRE_FALSE(stopped.exact);
       require_aliases(stopped);
       REQUIRE_FALSE(reports.empty());
-      if (search == poe2::wasm::SearchKind::kMinimax) {
+      if (search == poe2::wasm::SearchKind::kMinimax && threads == 1) {
         REQUIRE(stopped.completed_depth == reports.front().completed_depth);
       }
 
