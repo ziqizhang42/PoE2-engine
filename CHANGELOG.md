@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 - 2026-12-13 · net run2/g000
+
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are both searches and the engine file. The browser package now ships the minimax nets a site may offer, `run2/g000` (the built-in net), `run1/g002`, `run1/g001`, and `run1/g000`, and a manifest, `nets`, that lists them strongest first with the gate each won.
 
 ### Browser package
 
