@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -1223,4 +1224,66 @@ TEST_CASE("mcts on threads stops its helpers when a report throws", "[mcts][sear
       std::runtime_error);
   const SearchResult result = search.search(position, EngineLimits{.nodes = 2000});
   require_consistent_on_threads(position, result, 2000, search.node_capacity());
+}
+
+namespace {
+
+// A search reads its stop signal where it reads its clock, after every this many simulations.
+constexpr std::uint64_t kSimulationsPerStopCheck = 64;
+
+[[nodiscard]] EngineLimits stoppable(EngineLimits limits, const std::atomic<std::int32_t>& word,
+                                     std::int32_t runs_while) {
+  limits.stop = poe2::engine::StopSignal{.word = &word, .runs_while = runs_while};
+  return limits;
+}
+
+}  // namespace
+
+TEST_CASE("mcts searches as before while its stop signal holds its value", "[mcts][search][stop]") {
+  const Position position = position_after({"d4", "c3", "e5"});
+  const std::atomic<std::int32_t> word{7};
+  for (const SearchOptions& options : {small_tree(Objective::kWin, Value::kPlayout), puct()}) {
+    Search plain{options};
+    Search signalled{options};
+    REQUIRE(signalled.search(position, stoppable(EngineLimits{.nodes = 2000}, word, 7)) ==
+            plain.search(position, EngineLimits{.nodes = 2000}));
+  }
+}
+
+TEST_CASE("mcts stops as when its time runs out once its stop signal changes",
+          "[mcts][search][stop]") {
+  const Position position = position_after({"d4", "c3"});
+  for (const SearchOptions& options :
+       {small_tree(Objective::kWin, Value::kPlayout), puct(),
+        on_threads(4, small_tree(Objective::kWin, Value::kPlayout))}) {
+    Search search{options};
+    std::atomic<std::int32_t> word{1};
+    std::optional<std::uint64_t> stopped_after;
+    const auto start = std::chrono::steady_clock::now();
+    const SearchResult result = search.search(
+        position, stoppable(EngineLimits{.move_time = std::chrono::minutes{1}}, word, 1),
+        poe2::kPlayerTwoHandicapHalfPoints, [&](const SearchResult& report) {
+          if (!stopped_after.has_value()) {
+            word.store(2);
+            stopped_after = report.simulations;
+          }
+        });
+    REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds{10});
+    REQUIRE(stopped_after.has_value());
+    if (options.threads == 1 && stopped_after.has_value()) {
+      REQUIRE(result.simulations >= *stopped_after);
+      REQUIRE(result.simulations <= *stopped_after + kSimulationsPerStopCheck);
+    }
+    require_lines_and_depths(position, result);
+  }
+}
+
+TEST_CASE("mcts stopped before it starts names the first legal move", "[mcts][search][stop]") {
+  const std::atomic<std::int32_t> word{2};
+  Search search{small_tree(Objective::kWin, Value::kPlayout)};
+  const SearchResult result =
+      search.search(Position{}, stoppable(EngineLimits{.nodes = 2000}, word, 1));
+  REQUIRE(result.simulations == 0);
+  REQUIRE(result.root_moves.empty());
+  REQUIRE(result.best_move == poe2::Move{.square = poe2::square_from_index(0)});
 }

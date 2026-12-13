@@ -175,7 +175,7 @@ class TreeSearch final {
         make_room_on_threads();
       }
       if (simulations % detail::kSimulationsPerClockCheck == 0 &&
-          (budget.past_deadline() || deep_enough_on_threads(budget, workers))) {
+          (budget.out_of_time() || deep_enough_on_threads(budget, workers))) {
         break;
       }
       if (!simulate_on_threads(own, limit)) {

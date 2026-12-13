@@ -1035,6 +1035,73 @@ assert.throws(() => disposedEarly.reset(), { message: "reset was called on an en
 disposedEarly.dispose();
 assert.equal(disposedEarly.info.threads, 1);
 
+// stopSignal is one 32-bit integer in the engine's shared memory. A 7x7 analysis with a stopId runs
+// while it holds that value, and once another thread changes it, stops as when its time runs out
+// and leaves the engine as it would.
+{
+  const stoppable = await createEngine({ wasmUrl: wasmPath });
+  const { stopSignal } = stoppable;
+  assert(stopSignal instanceof Int32Array);
+  assert.equal(stopSignal.length, 1);
+  assert.equal(Object.prototype.toString.call(stopSignal.buffer), "[object SharedArrayBuffer]");
+  assert.equal(Atomics.load(stopSignal, 0), 0);
+  for (const stopId of [1.5, "1", 2 ** 31, -(2 ** 31) - 1, null, Number.NaN]) {
+    const refused = stoppable.analyze({ moves: [], searchTimeMs: 10, stopId });
+    assert.deepEqual(refused.error, {
+      code: "invalid_stop_id",
+      message: "stopId must be an integer from -2147483648 through 2147483647",
+      field: "stopId",
+    });
+  }
+
+  Atomics.store(stopSignal, 0, -7);
+  assert.deepEqual(stoppable.analyze({ ...nodeLimited, stopId: -7 }), nodeLimitedResult);
+  const unstarted = stoppable.analyze({ moves: [], searchTimeMs: 600000, stopId: 8 });
+  assert.equal(unstarted.error.code, "search_incomplete");
+  assert.equal(unstarted.error.message, "the analysis was stopped before depth 1 completed");
+
+  // The thread that analyzes can stop itself too, from onProgress, where no page is isolated.
+  let reports = 0;
+  const selfStart = performance.now();
+  const selfStopped = stoppable.analyze(
+    { moves: ["d4", "a1", "c4"], searchTimeMs: 600000, stopId: -7 },
+    {
+      onProgress() {
+        reports += 1;
+        Atomics.store(stopSignal, 0, -8);
+      },
+    },
+  );
+  assert(performance.now() - selfStart < 5000);
+  assert.deepEqual([selfStopped.ok, selfStopped.completedDepth], [true, reports]);
+  stoppable.dispose();
+
+  const { Worker } = await import("node:worker_threads");
+  const stopAfter = (signal, milliseconds) =>
+    new Worker(
+      `const { workerData } = require("node:worker_threads");
+       setTimeout(() => Atomics.store(workerData.signal, 0, 2), workerData.milliseconds);`,
+      { eval: true, workerData: { signal, milliseconds } },
+    );
+  for (const options of [{}, { threads: 4 }, { search: "mcts" }, { search: "mcts", threads: 4 }]) {
+    const subject = await createEngine({ wasmUrl: wasmPath, ...options });
+    Atomics.store(subject.stopSignal, 0, 1);
+    const stopper = stopAfter(subject.stopSignal, 300);
+    const start = performance.now();
+    const stopped = subject.analyze({ moves: ["d4", "a1", "c4"], searchTimeMs: 600000, multiPv: 2, stopId: 1 });
+    const elapsed = performance.now() - start;
+    await stopper.terminate();
+    assert.equal(stopped.ok, true, JSON.stringify(options));
+    assert(elapsed >= 250 && elapsed < 5000, `${JSON.stringify(options)} stopped after ${elapsed} ms`);
+    assert(stopped.completedDepth >= 1);
+    assert.equal(stopped.lines.length, 2);
+    const next = subject.analyze({ moves: ["d4", "a1", "c4"], maxNodes: 20000, stopId: 2 });
+    assert.equal(next.ok, true);
+    assert(next.nodes >= 20000);
+    subject.dispose();
+  }
+}
+
 // Where WebAssembly has no vector instructions, as in a browser older than the engine file needs,
 // createEngine says so before it reads the engine file or the table.
 const validate = WebAssembly.validate;

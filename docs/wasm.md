@@ -42,7 +42,7 @@ This runs the WebAssembly smoke test and writes the npm tarball and its checksum
 
 ## Use
 
-`analyze()` is synchronous, so call it from a module Worker, reuse the engine between completed searches, and terminate the Worker to cancel an active 7x7 search.
+`analyze()` is synchronous, so call it from a module Worker and reuse the engine between searches. To end a 7x7 search early, [stop it](#stopping-an-analysis) through `engine.stopSignal`, which keeps the engine and what it has searched.
 
 ```ts
 import createEngine from "@poe2/engine-wasm";
@@ -74,6 +74,40 @@ Successful responses contain `lines`, `completedDepth`, cumulative `nodes`, and 
 `onProgress` is called after each completed depth. A timed search that reaches the end of the game searches its last depth twice, the second time with every move in full, and reports that depth both times.
 
 An engine keeps what it has searched for the requests that follow, so a later position of the same game is searched sooner, and a request can return other moves, evaluations, or `nodes` than it would on a new engine. `engine.reset()` forgets it: the next request returns exactly what it returns on a new engine with the same options, `nodes` and progress reports included, on both boards. `engine.dispose()` frees the engine's memory and ends the Workers of its [threads](#threads); afterwards `analyze` returns the error `invalid_request` with the message `this engine was disposed`, `reset` throws, and `dispose` does nothing. Called from `onProgress`, `reset` and `dispose` wait until `analyze` returns, since an exception thrown through the search would leave it running. The threads and the table size are fixed when an engine is created: to change them, dispose of the engine and create another.
+
+## Stopping an analysis
+
+While `analyze` runs, its Worker receives no message. Since 0.14.0 another thread can still stop a 7x7 analysis through `engine.stopSignal`, one 32-bit integer in the engine's shared memory: an `Int32Array` of length 1 that starts at 0 and that the engine never writes. A request with `stopId`, an integer from −2147483648 through 2147483647, searches while `stopSignal[0]` holds that value. Once another thread changes it, the search stops as when its time runs out: minimax returns the last depth it completed and MCTS its tree so far, after a last progress report as usual, and the engine keeps its table or tree for the requests that follow. A stop before minimax completed depth 1 returns `search_incomplete` with the message `the analysis was stopped before depth 1 completed`, and before MCTS visited a move, with `the search ended before it visited a move`. A request without `stopId` reads nothing and searches as before. The 3x3 and 5x5 boards check `stopId` and ignore it, as they ignore the other limits; their analyses take a second at most.
+
+To stop an analysis from the page, the Worker posts `stopSignal` to the page once. A view of shared memory can be posted only on a cross-origin isolated page, which threads need too ([headers](#headers)); elsewhere `postMessage` throws a `DataCloneError`. On any page the Worker itself can store to it from `onProgress`, for example to stop once the lines are clear enough. Through 0.13.1 the only way to stop a search was to terminate its Worker, which loses the table or tree, and with the 5x5 board the unpacked table.
+
+The page gives each request a value of its own, and stores it before it sends the request:
+
+```ts
+// The Worker
+const engine = await createEngine({ wasmUrl });
+self.postMessage({ type: "stopSignal", stopSignal: engine.stopSignal });
+self.onmessage = ({ data }) => {
+  self.postMessage({ type: "result", stopId: data.request.stopId, result: engine.analyze(data.request) });
+};
+
+// The page
+let stopSignal; // from the Worker's first message
+let latest = 0;
+function analyze(request) {
+  latest += 1;
+  Atomics.store(stopSignal, 0, latest);
+  worker.postMessage({ request: { ...request, stopId: latest } });
+}
+function stop() {
+  latest += 1;
+  Atomics.store(stopSignal, 0, latest);
+}
+```
+
+So `stop()`, or a new request, stops the request before it even if that one has not started yet, and never one sent after it. A flag that each search cleared when it started would lose a stop sent before the search started, and a flag that it did not clear would stop the next search.
+
+A search reads `stopSignal` where it reads its clock: minimax every 256 positions, MCTS every 64 simulations. Measured in Node with the package of 0.14.0 on the development machine, after `d4 c3`, 12 stops at random times in the first 5 seconds: minimax returned 0.1 to 0.7 ms after the other thread's store, on one thread and on four, and MCTS 0.3 to 0.5 ms, once 58 ms on four threads, when the store came while it pruned its full tree, which it finishes first, as when its time runs out ([mcts.md](mcts.md#memory)).
 
 ## Table size
 
@@ -131,7 +165,7 @@ The headers change more than the engine. Under `require-corp` the page loads an 
 
 - Call `analyze` from a module Worker, as with one thread. An engine with threads also works on the page's own thread in all three browsers, where its threads wait by spinning, but it blocks the page for the whole search.
 - `createEngine` starts one Worker for each thread after the first, which loads the engine file and waits. A search hands each of them a thread and joins it before `analyze` returns, so `analyze` can be called any number of times in a row without returning to the event loop (tested 30 in a row in each browser and in Node).
-- `engine.dispose()` ends the engine's Workers and lets its memory go, and so does terminating the Worker that created the engine, which is also how to stop a search. In Node a process can exit while an engine is alive.
+- `engine.dispose()` ends the engine's Workers and lets its memory go, and so does terminating the Worker that created the engine. A search is stopped through `engine.stopSignal` ([Stopping an analysis](#stopping-an-analysis)). In Node a process can exit while an engine is alive.
 - Firefox lets a site have 512 Workers at once, the site's own and every engine's together, and holds back any Worker past that until another has ended. An engine with n threads has n − 1 Workers, and a Worker that `dispose()` ended counts for a few milliseconds more. In Firefox 162 an engine whose Workers are held back loads once enough others have ended, and until then `createEngine` waits. Firefox up to 153, ESR 153 included, freezes the thread that created a held-back Worker when that Worker starts: the page, or the site's Worker that holds the engine, stops answering. Firefox 154 and later do not ([research-log.md](research-log.md), 2026-12-08). So in Firefox, keep the threads of a site's engines, with those disposed a moment before, under 512 in all. One engine of 256 threads fits even while it replaces another. Two fit beside one Worker of the site's own, but not while one of them replaces another. Chromium 151 and WebKit 26.5 ran three engines of 256 threads at once.
 - An engine with more than one thread analyzes one position at a time: `analyze` called from `onProgress` returns the error `invalid_request`, because every thread's Worker is busy and a thread that cannot get one would stop the module. With one thread it works as before.
 - Each thread takes a 1 MiB stack from the engine's memory, which is sized for it ([table size](#table-size)); the deepest search needs about 32 KiB.
@@ -284,7 +318,7 @@ A request names its board with `boardSize`, 7 by default. On the 3x3 board:
 
 - `moves` is in `a1`–`c3` notation and `multiPv` accepts 1–9, so 9 lines always cover every legal move.
 - Every evaluation comes from the table: `nodes` is always 0, and the principal variation of every line reaches the end of the game.
-- `completedDepth` is the number of empty squares, `searchTimeMs`, `maxDepth`, and `maxNodes` are checked as on the 7x7 board and then ignored, and `onProgress` is called once, with what `analyze` then returns.
+- `completedDepth` is the number of empty squares, `searchTimeMs`, `maxDepth`, `maxNodes`, and `stopId` are checked as on the 7x7 board and then ignored, and `onProgress` is called once, with what `analyze` then returns.
 - Measured in Node on the development machine, `createEngine({ boardSizes: [3] })` takes 13 ms and an analysis with every line 0.04 ms (median of 2,000 random positions; the first after `createEngine` takes about 4 ms). No browser was timed.
 
 The empty 3x3 board is worth 7 points to Player 1: b2 is worth 7, an edge square 2, and a corner −1.
@@ -292,7 +326,7 @@ The empty 3x3 board is worth 7 points to Player 1: b2 is worth 7, an edge square
 On the 5x5 board:
 
 - `moves` is in `a1`–`e5` notation and `multiPv` accepts 1–25. Asking for more lines than the position has groups of moves returns them all, so 25 lines always cover every legal move.
-- There is no time limit. `searchTimeMs`, `maxDepth`, and `maxNodes` are checked as on the 7x7 board and then ignored.
+- There is no time limit. `searchTimeMs`, `maxDepth`, `maxNodes`, and `stopId` are checked as on the 7x7 board and then ignored.
 - `completedDepth` is the number of empty squares. `nodes` counts the positions searched to find the evaluations, and is 0 when the table held them: every position with at most 7 stones.
 - `onProgress` is called once, as soon as every evaluation is known. Its lines carry the moves the table knows, which can be the move alone. `analyze` then follows the first line to the end of the game and returns; the result differs from the report only in the first line's `principalVariation` and the result's own.
 - An analysis cannot be interrupted, and a new engine has to unpack the table again, so let a running analysis finish instead of terminating its Worker.

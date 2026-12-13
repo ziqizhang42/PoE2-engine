@@ -55,6 +55,12 @@ export interface AnalysisRequest {
    * on 7x7. It shifts every evaluation and changes no move.
    */
   readonly handicapHalfPoints?: number;
+  /**
+   * A 32-bit integer. The 7x7 search runs while `engine.stopSignal[0]` holds it, and once it
+   * does not, stops as when its time runs out: it returns what it has, and the engine keeps its
+   * table or tree. Without it nothing stops the search early. The 3x3 and 5x5 boards ignore it.
+   */
+  readonly stopId?: number;
 }
 
 export interface AnalysisLine {
@@ -134,7 +140,8 @@ export type AnalysisErrorCode =
   | "search_incomplete"
   | "unsupported_board_size"
   | "invalid_handicap"
-  | "invalid_max_nodes";
+  | "invalid_max_nodes"
+  | "invalid_stop_id";
 
 export interface AnalysisError {
   readonly code: AnalysisErrorCode;
@@ -147,7 +154,8 @@ export interface AnalysisError {
     | "multiPv"
     | "boardSize"
     | "handicapHalfPoints"
-    | "maxNodes";
+    | "maxNodes"
+    | "stopId";
   /** Zero-based index in `moves`. */
   readonly moveIndex?: number;
   readonly move?: string;
@@ -215,6 +223,13 @@ export interface EngineInfo {
 
 export interface Engine {
   readonly info: EngineInfo;
+  /**
+   * One 32-bit integer in the engine's shared memory, which a request's `stopId` is compared
+   * with. Another thread changes it with `Atomics.store` to stop an analysis: to do that from the
+   * page, post it from the engine's Worker to the page, which needs a cross-origin isolated page.
+   * The engine never writes it. It starts at 0.
+   */
+  readonly stopSignal: Int32Array;
   /**
    * Synchronous and CPU-bound; call from a Web Worker. The engine keeps what it searched for the
    * next request, so a request can return something other than on a new engine, positions

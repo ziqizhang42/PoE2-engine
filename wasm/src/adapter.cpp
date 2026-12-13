@@ -1,6 +1,7 @@
 #include "poe2/wasm/adapter.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -251,8 +252,22 @@ template <int N>
   return position;
 }
 
+[[nodiscard]] engine::EngineLimits full_board_limits(const AnalysisRequest& request,
+                                                     const std::atomic<std::int32_t>& stop_word) {
+  engine::EngineLimits limits{
+      .depth = request.max_depth,
+      .move_time = move_time(request),
+      .nodes = request.max_nodes,
+  };
+  if (request.stop_id.has_value()) {
+    limits.stop = engine::StopSignal{.word = &stop_word, .runs_while = *request.stop_id};
+  }
+  return limits;
+}
+
 [[nodiscard]] AnalysisResponse analyze_full_board(minimax::Search& search,
                                                   const AnalysisRequest& request,
+                                                  const std::atomic<std::int32_t>& stop_word,
                                                   const AnalysisProgressSink& progress) {
   std::variant<Position, AnalysisError> parsed = full_board_position(request);
   if (auto* error = std::get_if<AnalysisError>(&parsed); error != nullptr) {
@@ -262,11 +277,7 @@ template <int N>
 
   const Player root_player = position.side_to_move();
   const int handicap = handicap_half_points(request, kBoardSize);
-  const engine::EngineLimits limits{
-      .depth = request.max_depth,
-      .move_time = move_time(request),
-      .nodes = request.max_nodes,
-  };
+  const engine::EngineLimits limits = full_board_limits(request, stop_word);
   minimax::AnalysisProgressSink search_progress;
   if (progress) {
     search_progress = [&progress, root_player, handicap](const minimax::AnalysisResult& update) {
@@ -277,6 +288,10 @@ template <int N>
       search.analyze(position, limits, request.multi_pv, search_progress);
   AnalysisSuccess success = make_success(result, root_player, handicap);
   if (success.lines.empty() || success.completed_depth <= 0) {
+    if (limits.stop.requested()) {
+      return make_error(AnalysisErrorCode::kSearchIncomplete,
+                        "the analysis was stopped before depth 1 completed");
+    }
     if (request.max_nodes.has_value() && success.nodes >= *request.max_nodes) {
       return make_error(AnalysisErrorCode::kSearchIncomplete,
                         "maxNodes was reached before depth 1 completed");
@@ -352,17 +367,14 @@ template <int N>
 
 [[nodiscard]] AnalysisResponse analyze_full_board_mcts(mcts::Search& search,
                                                        const AnalysisRequest& request,
+                                                       const std::atomic<std::int32_t>& stop_word,
                                                        const AnalysisProgressSink& progress) {
   std::variant<Position, AnalysisError> parsed = full_board_position(request);
   if (auto* error = std::get_if<AnalysisError>(&parsed); error != nullptr) {
     return std::move(*error);
   }
   const Position& position = std::get<Position>(parsed);
-  const engine::EngineLimits limits{
-      .depth = request.max_depth,
-      .move_time = move_time(request),
-      .nodes = request.max_nodes,
-  };
+  const engine::EngineLimits limits = full_board_limits(request, stop_word);
   std::optional<std::uint64_t> reported_simulations;
   mcts::ProgressSink search_progress;
   if (progress) {
@@ -418,10 +430,10 @@ Analyzer::Analyzer(AnalyzerOptions options)
 AnalysisResponse Analyzer::analyze(const AnalysisRequest& request,
                                    const AnalysisProgressSink& progress) {
   if (request.board_size == kBoardSize && search_.has_value()) {
-    return analyze_full_board(*search_, request, progress);
+    return analyze_full_board(*search_, request, stop_word_, progress);
   }
   if (request.board_size == kBoardSize && mcts_.has_value()) {
-    return analyze_full_board_mcts(*mcts_, request, progress);
+    return analyze_full_board_mcts(*mcts_, request, stop_word_, progress);
   }
   if (request.board_size == kSolvedBoardSize && solved_.has_value()) {
     return analyze_solved(*solved_, request, progress);
@@ -534,6 +546,8 @@ std::size_t Analyzer::hash_storage_bytes() const noexcept {
 
 SearchKind Analyzer::search_kind() const noexcept { return search_kind_; }
 
+std::atomic<std::int32_t>& Analyzer::stop_word() noexcept { return stop_word_; }
+
 int Analyzer::threads() const noexcept {
   if (search_.has_value()) {
     return search_->threads();
@@ -593,6 +607,8 @@ std::string_view analysis_error_code_name(AnalysisErrorCode code) noexcept {
       return "invalid_handicap";
     case AnalysisErrorCode::kInvalidMaxNodes:
       return "invalid_max_nodes";
+    case AnalysisErrorCode::kInvalidStopId:
+      return "invalid_stop_id";
   }
   return "invalid_request";
 }
@@ -615,6 +631,8 @@ std::string_view analysis_error_field_name(AnalysisErrorField field) noexcept {
       return "handicapHalfPoints";
     case AnalysisErrorField::kMaxNodes:
       return "maxNodes";
+    case AnalysisErrorField::kStopId:
+      return "stopId";
   }
   return "request";
 }

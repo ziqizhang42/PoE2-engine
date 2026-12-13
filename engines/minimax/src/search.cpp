@@ -61,6 +61,7 @@ static_assert(kMaximumMoveScoreGain <= std::numeric_limits<std::uint8_t>::max())
 struct SearchBudget {
   Clock::time_point deadline = Clock::time_point::max();
   std::uint64_t node_limit = std::numeric_limits<std::uint64_t>::max();
+  engine::StopSignal stop;
   bool reduce_late_moves = false;
   bool reduce_last_depth = false;
 };
@@ -77,6 +78,7 @@ struct SearchBudget {
   if (limits.nodes.has_value() && *limits.nodes > 0) {
     budget.node_limit = *limits.nodes;
   }
+  budget.stop = limits.stop;
   const bool has_node_budget = budget.node_limit != std::numeric_limits<std::uint64_t>::max();
   // A requested depth means that depth for every move.
   budget.reduce_late_moves = (has_deadline || has_node_budget) && !limits.depth.has_value();
@@ -226,6 +228,7 @@ class SearchState final {
               LeafEvaluator evaluator, const Position& root, ThreadLink link = {})
       : deadline_(budget.deadline),
         node_limit_(budget.node_limit),
+        stop_(budget.stop),
         reduce_late_moves_(budget.reduce_late_moves),
         reduce_last_depth_(budget.reduce_last_depth),
         terminal_depth_(terminal_depth_with(evaluator.kind, root)),
@@ -430,7 +433,7 @@ class SearchState final {
       }
     }
     if constexpr (CheckTime) {
-      return Clock::now() >= deadline_;
+      return stop_.requested() || Clock::now() >= deadline_;
     } else {
       return false;
     }
@@ -456,6 +459,7 @@ class SearchState final {
 
   Clock::time_point deadline_;
   std::uint64_t node_limit_;
+  engine::StopSignal stop_;
   bool reduce_late_moves_;
   bool reduce_last_depth_;
   int terminal_depth_;
@@ -1722,17 +1726,19 @@ template <typename Run>
 [[nodiscard]] decltype(auto) dispatch_search(const engine::EngineLimits& limits,
                                              const SearchResources& resources, const Run& run) {
   const bool two_ply_closure = resources.evaluator.kind == Evaluator::kTwoPlyClosure;
-  const bool time_limit = has_time_limit(limits);
+  // A stop is read with the clock, so a search that can be stopped reads its clock, which a
+  // deadline that never comes leaves without effect.
+  const bool checks_clock = has_time_limit(limits) || limits.stop.given();
   const bool node_limit = has_node_limit(limits);
   if (two_ply_closure) {
-    if (time_limit) {
+    if (checks_clock) {
       return node_limit ? with_root_search<true, true, true>(resources, run)
                         : with_root_search<true, true, false>(resources, run);
     }
     return node_limit ? with_root_search<true, false, true>(resources, run)
                       : with_root_search<true, false, false>(resources, run);
   }
-  if (time_limit) {
+  if (checks_clock) {
     return node_limit ? with_root_search<false, true, true>(resources, run)
                       : with_root_search<false, true, false>(resources, run);
   }

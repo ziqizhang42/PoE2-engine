@@ -264,7 +264,8 @@ TEST_CASE("a solved board accepts the search limits and ignores them", "[wasm][s
                                                                            .search_time_ms = 60000,
                                                                            .max_depth = 1,
                                                                            .max_nodes = 1,
-                                                                           .multi_pv = 16}));
+                                                                           .multi_pv = 16,
+                                                                           .stop_id = 3}));
   REQUIRE(limited == plain);
   REQUIRE(plain.completed_depth == 14);
 

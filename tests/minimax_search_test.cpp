@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -15,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "poe2/minimax/evaluation.hpp"
@@ -494,6 +496,85 @@ TEST_CASE("a move time too long for the clock is a time limit that never runs ou
   REQUIRE(longest.score == hour.score);
   REQUIRE(longest.depth == hour.depth);
   REQUIRE(longest.principal_variation == hour.principal_variation);
+}
+
+namespace {
+
+[[nodiscard]] poe2::engine::EngineLimits stoppable(poe2::engine::EngineLimits limits,
+                                                   const std::atomic<std::int32_t>& word,
+                                                   std::int32_t runs_while) {
+  limits.stop = poe2::engine::StopSignal{.word = &word, .runs_while = runs_while};
+  return limits;
+}
+
+}  // namespace
+
+TEST_CASE("minimax searches as before while its stop signal holds its value",
+          "[minimax][stop][determinism]") {
+  const poe2::Position position = position_with_empty_squares(poe2::kBoardMask >> 9U);
+  const std::atomic<std::int32_t> word{7};
+  for (const poe2::engine::EngineLimits& limits :
+       {node_limits(20000), poe2::engine::EngineLimits{.depth = 3}}) {
+    poe2::minimax::Search plain;
+    poe2::minimax::Search signalled;
+    const poe2::engine::EngineResult expected = plain.run(position, limits, {});
+    const poe2::engine::EngineResult actual =
+        signalled.run(position, stoppable(limits, word, 7), {});
+    REQUIRE(actual.best_move == expected.best_move);
+    REQUIRE(actual.score == expected.score);
+    REQUIRE(actual.depth == expected.depth);
+    REQUIRE(actual.nodes == expected.nodes);
+    REQUIRE(actual.completed_nodes == expected.completed_nodes);
+    REQUIRE(actual.principal_variation == expected.principal_variation);
+    REQUIRE(actual.exact == expected.exact);
+
+    poe2::minimax::Search plain_analysis;
+    poe2::minimax::Search signalled_analysis;
+    REQUIRE(signalled_analysis.analyze(position, stoppable(limits, word, 7), 3) ==
+            plain_analysis.analyze(position, limits, 3));
+  }
+}
+
+TEST_CASE("minimax stops as when its time runs out once its stop signal changes",
+          "[minimax][stop][threads]") {
+  const poe2::Position position;
+  // A node limit runs on one thread whatever was asked.
+  for (const poe2::engine::EngineLimits& limits :
+       {timed_limits(std::chrono::minutes{1}),
+        node_limits(std::numeric_limits<std::uint64_t>::max() / 2)}) {
+    for (const int threads : {1, 4}) {
+      for (const int multi_pv : {1, 3}) {
+        poe2::minimax::Search search{poe2::minimax::SearchOptions{.threads = threads}};
+        std::atomic<std::int32_t> word{1};
+        constexpr int kStopAfterDepth = 2;
+        const auto start = std::chrono::steady_clock::now();
+        const poe2::minimax::AnalysisResult result =
+            search.analyze(position, stoppable(limits, word, 1), multi_pv,
+                           [&word](const poe2::minimax::AnalysisResult& report) {
+                             if (report.completed_depth == kStopAfterDepth) {
+                               word.store(2);
+                             }
+                           });
+        REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds{10});
+        REQUIRE(result.completed_depth == kStopAfterDepth);
+        REQUIRE(std::cmp_equal(result.lines.size(), multi_pv));
+        REQUIRE_FALSE(result.exact);
+      }
+    }
+  }
+}
+
+TEST_CASE("minimax stopped before it starts completes no depth", "[minimax][stop]") {
+  const std::atomic<std::int32_t> word{2};
+  poe2::minimax::Search search;
+  const poe2::engine::EngineResult result =
+      search.run(poe2::Position{}, stoppable(timed_limits(std::chrono::minutes{1}), word, 1), {});
+  REQUIRE(result.best_move == poe2::Move{.square = {0, 0}});
+  REQUIRE_FALSE(result.score.has_value());
+  REQUIRE(result.depth == 0);
+  REQUIRE(result.nodes == 0);
+  REQUIRE(search.analyze(poe2::Position{}, stoppable(node_limits(1'000'000), word, 1), 3)
+              .lines.empty());
 }
 
 TEST_CASE("depth-only search completes without consulting a clock or node budget",

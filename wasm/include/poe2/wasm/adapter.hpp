@@ -1,6 +1,7 @@
 #ifndef POE2_WASM_ADAPTER_HPP
 #define POE2_WASM_ADAPTER_HPP
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -47,6 +48,7 @@ enum class AnalysisErrorCode : std::uint8_t {
   kUnsupportedBoardSize,
   kInvalidHandicap,
   kInvalidMaxNodes,
+  kInvalidStopId,
 };
 
 enum class AnalysisErrorField : std::uint8_t {
@@ -58,6 +60,7 @@ enum class AnalysisErrorField : std::uint8_t {
   kBoardSize,
   kHandicapHalfPoints,
   kMaxNodes,
+  kStopId,
 };
 
 // The search that analyzes the 7x7 board.
@@ -82,6 +85,9 @@ struct AnalysisRequest {
   // What Player 2 starts with, default_handicap_half_points() of the board when it is not given.
   // It shifts every evaluation and changes no move.
   std::optional<int> handicap_half_points;
+  // The 7x7 search runs while the analyzer's stop word holds this value, and once it does not,
+  // stops as when its time runs out (Analyzer::stop_word). The solved boards do not read it.
+  std::optional<std::int32_t> stop_id;
 };
 
 struct AnalysisError {
@@ -168,8 +174,12 @@ class Analyzer final {
   [[nodiscard]] const minimax::Net& net() const noexcept;
   // The search the analyzer was created with, whether or not it analyzes the 7x7 board.
   [[nodiscard]] SearchKind search_kind() const noexcept;
+  // The word a request's stop_id is compared with. The analyzer never writes it: whoever stops
+  // its analyses does, from another thread.
+  [[nodiscard]] std::atomic<std::int32_t>& stop_word() noexcept;
 
  private:
+  std::atomic<std::int32_t> stop_word_{0};
   SearchKind search_kind_ = SearchKind::kMinimax;
   std::shared_ptr<const minimax::Net> net_;
   std::optional<minimax::Search> search_;

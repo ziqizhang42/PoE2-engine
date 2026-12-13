@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Browser package
+
+- A 7x7 analysis can be stopped without ending its Worker. `engine.stopSignal` is one 32-bit integer in the engine's shared memory, and a request with `stopId` searches while that integer holds it; once another thread changes it, the search stops as when its time runs out, returns what it has, and the engine keeps its table or tree. The page stores a new value before each request it sends and another to stop, which needs a cross-origin isolated page to receive `stopSignal` from the Worker; on any page the Worker can stop its own analysis from `onProgress`. Measured in Node, a search returns 0.1 to 0.7 ms after the store, or once MCTS has finished pruning a full tree. Through 0.13.1 the only way to stop a search was to terminate its Worker, which loses the table or tree. A request without `stopId` searches as before, and `stopId` outside the 32-bit range returns the new error `invalid_stop_id` ([docs/wasm.md](docs/wasm.md#stopping-an-analysis)).
+
 ## 0.13.1 - 2026-12-12 · net run2/g000
 
 The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are minimax's searches. MCTS's random playouts run 1.4 to 1.7 times as many simulations a second, natively and in every browser, with the same results, which also recovers 0.13.0's MCTS loss in Node. At 100 ms a move on the balanced holdout book, natively on one thread, the faster MCTS scored 55.1% against 0.13.0's in its gate (430 games, 95% interval 50.0% to 60.6%) and 29.0% against minimax with the built-in net (200 games, 20.7% to 36.6%).

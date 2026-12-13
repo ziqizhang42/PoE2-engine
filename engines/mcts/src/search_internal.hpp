@@ -56,7 +56,8 @@ class Random final {
 
 class Budget final {
  public:
-  explicit Budget(const engine::EngineLimits& limits) noexcept : simulations_{limits.nodes} {
+  explicit Budget(const engine::EngineLimits& limits) noexcept
+      : simulations_{limits.nodes}, stop_{limits.stop} {
     if (limits.move_time.has_value()) {
       deadline_ = engine::deadline_after(Clock::now(), *limits.move_time);
     }
@@ -69,8 +70,7 @@ class Budget final {
     if (simulations_.has_value() && simulations >= *simulations_) {
       return true;
     }
-    return deadline_.has_value() && simulations % kSimulationsPerClockCheck == 0 &&
-           Clock::now() >= *deadline_;
+    return simulations % kSimulationsPerClockCheck == 0 && out_of_time();
   }
 
   // The most visits the root may have, or the most there can be without a simulation limit.
@@ -78,8 +78,9 @@ class Budget final {
     return simulations_.value_or(std::numeric_limits<std::uint64_t>::max());
   }
 
-  [[nodiscard]] bool past_deadline() const noexcept {
-    return deadline_.has_value() && Clock::now() >= *deadline_;
+  // Whether the time has run out or the search was stopped, which ends it the same way.
+  [[nodiscard]] bool out_of_time() const noexcept {
+    return stop_.requested() || (deadline_.has_value() && Clock::now() >= *deadline_);
   }
 
   [[nodiscard]] bool limits_depth() const noexcept { return depth_.has_value(); }
@@ -94,6 +95,7 @@ class Budget final {
 
  private:
   std::optional<std::uint64_t> simulations_;
+  engine::StopSignal stop_;
   std::optional<Clock::time_point> deadline_;
   std::optional<std::uint64_t> depth_;
 };

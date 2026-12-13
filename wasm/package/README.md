@@ -4,7 +4,7 @@ Browser WebAssembly package for the PoE2 engine: the 7x7 board by search (minima
 
 ## Use
 
-Call the synchronous analyzer from a module Worker, reuse one engine between completed searches, and terminate the Worker to cancel an active 7x7 search.
+Call the synchronous analyzer from a module Worker and reuse one engine between searches. To end a 7x7 search early, stop it through `engine.stopSignal` (below), which keeps the engine and what it has searched.
 
 ```ts
 import createEngine from "@poe2/engine-wasm";
@@ -30,6 +30,8 @@ const result = engine.analyze(
 `maxNodes`, an integer from 1 through `Number.MAX_SAFE_INTEGER`, stops the 7x7 search after that many positions. Such a search runs on one thread, so a new engine returns the same result for it every time and on any device: the limit for an opponent of fixed strength. Its time grows with `maxNodes`, about 0.2 s a million positions on one thread of a desktop browser, so it needs no `searchTimeMs`; given both, the first of `searchTimeMs`, `maxDepth`, and `maxNodes` reached stops the search.
 
 Successful responses contain ranked `lines`, `completedDepth`, cumulative `nodes`, and `exact`; failures contain a structured `error`. `lines` remains in engine preference order, so do not re-sort it numerically.
+
+`stopId`, a 32-bit integer, lets another thread stop a 7x7 analysis: it searches while `engine.stopSignal[0]`, one integer in the engine's shared memory, holds that value, and once the integer changes, it stops as when its time runs out and returns what it has. The Worker posts `engine.stopSignal` to the page once, which needs a cross-origin isolated page, as threads do; the page stores a new value with `Atomics.store` before each request, sends it as the request's `stopId`, and stores another to stop. A stop takes effect within a millisecond, or once MCTS has finished pruning a full tree. A request without `stopId` searches as before. See `docs/wasm.md` in the repository for an example.
 
 An engine keeps what it has searched for the requests that follow, so a later position of the same game is searched sooner. `engine.reset()` forgets it: the next request returns exactly what it would on a new engine. `engine.dispose()` frees the engine's memory and ends its threads' Workers; afterwards `analyze` returns `invalid_request` and `reset` throws. To change `threads` or `hashMb`, dispose of the engine and create another.
 

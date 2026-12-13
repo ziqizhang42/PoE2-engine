@@ -2,6 +2,7 @@
 #define POE2_ENGINE_HPP
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -14,10 +15,24 @@
 
 namespace poe2::engine {
 
+// Stops a search as its time running out would, once `word` no longer holds `runs_while`. The
+// word belongs to the caller, who changes it from another thread, in a browser the page's main
+// thread through the engine's shared memory. A search reads it where it would read its clock.
+struct StopSignal {
+  const std::atomic<std::int32_t>* word = nullptr;
+  std::int32_t runs_while = 0;
+
+  [[nodiscard]] bool given() const noexcept { return word != nullptr; }
+  [[nodiscard]] bool requested() const noexcept {
+    return word != nullptr && word->load(std::memory_order_relaxed) != runs_while;
+  }
+};
+
 struct EngineLimits {
   std::optional<int> depth;
   std::optional<std::chrono::milliseconds> move_time;
   std::optional<std::uint64_t> nodes;
+  StopSignal stop;
 };
 
 struct CompletedSearchIteration {

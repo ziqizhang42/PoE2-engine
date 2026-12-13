@@ -2,6 +2,7 @@
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -759,4 +760,93 @@ TEST_CASE("WASM adapter searches MCTS on the threads it was created with",
     REQUIRE(line.win_rate >= 0.0);
     REQUIRE(line.win_rate <= 1.0);
   }
+}
+
+namespace {
+
+[[nodiscard]] poe2::wasm::AnalyzerOptions search_on(poe2::wasm::SearchKind search, int threads) {
+  return poe2::wasm::AnalyzerOptions{.threads = threads, .search = search};
+}
+
+}  // namespace
+
+TEST_CASE("WASM adapter searches as before while the stop word holds a request's stopId",
+          "[wasm][adapter][stop]") {
+  for (const poe2::wasm::SearchKind search :
+       {poe2::wasm::SearchKind::kMinimax, poe2::wasm::SearchKind::kMcts}) {
+    const poe2::wasm::AnalysisRequest plain{
+        .moves = {"d4", "a1", "c4"}, .max_nodes = 20000, .multi_pv = 2};
+    poe2::wasm::AnalysisRequest signalled = plain;
+    signalled.stop_id = -5;
+    poe2::wasm::Analyzer analyzer{search_on(search, 1)};
+    analyzer.stop_word().store(-5);
+    REQUIRE(require_success(analyzer.analyze(signalled)) ==
+            require_success(poe2::wasm::Analyzer{search_on(search, 1)}.analyze(plain)));
+  }
+}
+
+TEST_CASE("WASM adapter stops a 7x7 analysis once the stop word leaves its stopId",
+          "[wasm][adapter][stop]") {
+  for (const poe2::wasm::SearchKind search :
+       {poe2::wasm::SearchKind::kMinimax, poe2::wasm::SearchKind::kMcts}) {
+    for (const int threads : {1, 4}) {
+      poe2::wasm::Analyzer analyzer{search_on(search, threads)};
+      analyzer.stop_word().store(5);
+      const poe2::wasm::AnalysisRequest request{
+          .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .multi_pv = 2, .stop_id = 5};
+      std::vector<poe2::wasm::AnalysisSuccess> reports;
+      const auto start = std::chrono::steady_clock::now();
+      const poe2::wasm::AnalysisSuccess stopped =
+          require_success(analyzer.analyze(request, [&](const poe2::wasm::AnalysisSuccess& report) {
+            reports.push_back(report);
+            analyzer.stop_word().store(6);
+          }));
+      REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds{10});
+      REQUIRE(stopped.completed_depth >= 1);
+      REQUIRE(stopped.lines.size() == 2);
+      REQUIRE_FALSE(stopped.exact);
+      require_aliases(stopped);
+      REQUIRE_FALSE(reports.empty());
+      if (search == poe2::wasm::SearchKind::kMinimax) {
+        REQUIRE(stopped.completed_depth == reports.front().completed_depth);
+      }
+
+      // The engine keeps working: the next analysis runs while the word holds its stopId.
+      poe2::wasm::AnalysisRequest next = request;
+      next.search_time_ms.reset();
+      next.max_nodes = 20000;
+      next.stop_id = 6;
+      const poe2::wasm::AnalysisSuccess finished = require_success(analyzer.analyze(next));
+      REQUIRE(finished.nodes >= 20000);
+      require_aliases(finished);
+    }
+  }
+}
+
+TEST_CASE("WASM adapter says when an analysis was stopped before it had a result",
+          "[wasm][adapter][stop]") {
+  const poe2::wasm::AnalysisRequest request{
+      .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .stop_id = 1};
+  poe2::wasm::Analyzer minimax;
+  minimax.stop_word().store(2);
+  const poe2::wasm::AnalysisError depthless =
+      require_error(minimax.analyze(request), poe2::wasm::AnalysisErrorCode::kSearchIncomplete);
+  REQUIRE(depthless.message == "the analysis was stopped before depth 1 completed");
+
+  poe2::wasm::Analyzer mcts{search_on(poe2::wasm::SearchKind::kMcts, 1)};
+  mcts.stop_word().store(2);
+  const poe2::wasm::AnalysisError unvisited =
+      require_error(mcts.analyze(request), poe2::wasm::AnalysisErrorCode::kSearchIncomplete);
+  REQUIRE(unvisited.message == "the search ended before it visited a move");
+}
+
+TEST_CASE("WASM adapter's solved boards ignore a request's stopId", "[wasm][adapter][stop]") {
+  poe2::wasm::Analyzer analyzer{
+      poe2::wasm::AnalyzerOptions{.full_board = false, .smallest_board = true}};
+  analyzer.stop_word().store(2);
+  const poe2::wasm::AnalysisRequest plain{
+      .moves = {"b2"}, .search_time_ms = 1, .multi_pv = 8, .board_size = 3};
+  poe2::wasm::AnalysisRequest signalled = plain;
+  signalled.stop_id = 1;
+  REQUIRE(require_success(analyzer.analyze(signalled)) == require_success(analyzer.analyze(plain)));
 }

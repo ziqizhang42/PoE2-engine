@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -51,6 +52,9 @@ class BrowserAnalyzer final {
   // Forgets what earlier analyses searched, as Analyzer::new_game() does. index.mjs calls it only
   // between analyses.
   void reset();
+  // Where the analyzer's stop word is in the engine's memory, which index.mjs shows as an
+  // Int32Array; 0 for an analyzer that could not load.
+  [[nodiscard]] std::uintptr_t stop_word_address();
 
  private:
   [[nodiscard]] std::shared_ptr<const minimax::Net> read_net(const val& net_bytes);
@@ -173,6 +177,15 @@ void BrowserAnalyzer::reset() {
   if (analyzer_.has_value()) {
     analyzer_->new_game();
   }
+}
+
+std::uintptr_t BrowserAnalyzer::stop_word_address() {
+  static_assert(sizeof(std::atomic<std::int32_t>) == sizeof(std::int32_t) &&
+                std::atomic<std::int32_t>::is_always_lock_free);
+  if (!analyzer_.has_value()) {
+    return 0;
+  }
+  return reinterpret_cast<std::uintptr_t>(&analyzer_->stop_word());
 }
 
 void set_versions(val& object) {
@@ -445,6 +458,17 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
     multi_pv = multi_pv_value->as<int>();
   }
 
+  std::optional<std::int32_t> stop_id;
+  if (const std::optional<val> stop_id_value = given(request_value, "stopId");
+      stop_id_value.has_value()) {
+    if (!is_integer_within(*stop_id_value, INT32_MIN, INT32_MAX)) {
+      return error_value(AnalysisErrorCode::kInvalidStopId,
+                         "stopId must be an integer from -2147483648 through 2147483647",
+                         AnalysisErrorField::kStopId);
+    }
+    stop_id = stop_id_value->as<std::int32_t>();
+  }
+
   AnalysisProgressSink progress;
   if (is_type(progress_callback, "function")) {
     progress = [callback = std::move(progress_callback)](const AnalysisSuccess& update) {
@@ -462,6 +486,7 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
           .multi_pv = multi_pv,
           .board_size = board_size,
           .handicap_half_points = handicap_half_points,
+          .stop_id = stop_id,
       },
       progress);
   if (const auto* success = std::get_if<AnalysisSuccess>(&response); success != nullptr) {
@@ -482,5 +507,6 @@ EMSCRIPTEN_BINDINGS(poe2_engine_wasm) {
       .function("memoryError", &poe2::wasm::BrowserAnalyzer::memory_error)
       .function("info", &poe2::wasm::BrowserAnalyzer::info)
       .function("analyze", &poe2::wasm::BrowserAnalyzer::analyze)
-      .function("reset", &poe2::wasm::BrowserAnalyzer::reset);
+      .function("reset", &poe2::wasm::BrowserAnalyzer::reset)
+      .function("stopWordAddress", &poe2::wasm::BrowserAnalyzer::stop_word_address);
 }

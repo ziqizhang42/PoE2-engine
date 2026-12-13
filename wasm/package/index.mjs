@@ -394,6 +394,8 @@ export default async function createEngine(options = {}) {
       : new TableLoadError("invalid_table", tableError);
   }
   const info = frozenInfo({ ...analyzer.info(), maxThreads: support.maxThreads });
+  // The memory never grows, so a view of it stays valid for as long as the engine lives.
+  const stopSignal = new Int32Array(memory.buffer, analyzer.stopWordAddress(), 1);
 
   // analyze is synchronous, so reset and dispose can only be called during an analysis from its
   // onProgress, and they wait for it to return: a JavaScript exception thrown there would leave the
@@ -418,6 +420,7 @@ export default async function createEngine(options = {}) {
 
   return Object.freeze({
     info,
+    stopSignal,
     analyze(request, options) {
       if (disposed()) {
         return {
