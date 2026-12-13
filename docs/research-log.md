@@ -21,10 +21,10 @@ get hot is the `Analyzer` constructor, which holds the transposition table's ini
 (inlined by Binaryen; a million iterations for 64 MiB). Since the threads commit added two error
 messages to the MCTS setup inlined into the same constructor, its compiled code is 400 bytes shorter
 (3,168 bytes against 3,568), so every minimax function lands 400 bytes earlier: the hottest loop
-starts 16 bytes past a 64-byte boundary instead of on one. Of 31 packages built since 0.12.0, every
-one that searched at 0.12.0's speed has the hot code at 0.12.0's offset and every slow one at
-0.13.0's, which is also why padding the data, aligning the tables, and adding empty functions
-changed nothing: none of them moves what Firefox compiles first. A build of 0.13.0 that changes only
+starts 16 bytes past a 64-byte boundary instead of on one. Of 31 packages built since 0.12.0, all
+but one put the hot code at one of these two offsets, the fast packages of the earlier bisection at
+0.12.0's and its slow ones at 0.13.0's. That is also why padding the data, aligning the tables, and
+adding empty functions changed nothing: none of them moves what Firefox compiles first. A build of 0.13.0 that changes only
 the constructor's compiled length (`[[gnu::noinline]]` on the table's resize and clear, which
 Binaryen inlines again; the same results) puts the code back at 0.12.0's offset and searched 1.0041
 times 0.13.0's positions (t +4.4, 32 sets). In Firefox 162 the offsets are different again and that
