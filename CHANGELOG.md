@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 - 2026-12-13 · net run2/g000
+
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are both searches: a request without `stopId` returns what 0.13.1 returned, as fast in Chromium 151, Firefox 153, WebKit 26.5, and Node 24. A 7x7 analysis can now be stopped without ending its Worker, and returns within a millisecond. The engine file is 35.6 KB larger (1,210 KB) and 1.4 KB smaller gzipped. Natively, at 100 ms a move on the balanced holdout book, MCTS with the change scored 51.3% against 0.13.1's in its gate (2,000 games, 95% interval 48.6% to 54.1%).
 
 ### Browser package
 
