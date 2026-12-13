@@ -4,6 +4,38 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-13: why does Firefox search minimax more slowly since 0.12.0?
+
+Because Firefox places minimax's compiled code 400 bytes earlier, and it costs about 0.5%, not 1%.
+In a Mozilla Firefox 153, 32 interleaved sessions of each package (a new engine for each 1 s search,
+9 rounds), one thread of 0.13.0's minimax searched 0.9946 times 0.12.0's positions a second (paired
+by set, sd 0.0064, t −4.8): 0.9931 after 10 stones and 0.9962 after `d4 c3`. 0.13.1's searched
+0.9942 (6 sets). A session's mean varies by 0.3 to 0.6%, which is why sets of three or four
+sessions put the loss anywhere from 0 to 1.5% and placed it at different commits.
+
+Both packages execute the same instructions per position (2,982.2 and 2,982.1, `perf stat` on the
+search thread); 0.13.0 takes 0.3% more cycles and 5% more op-cache misses. Firefox compiles a hot
+WebAssembly function with its optimizing compiler when it first gets hot and appends the code after
+that of the functions before it, 16-byte aligned and without random padding on Linux. The first to
+get hot is the `Analyzer` constructor, which holds the transposition table's initialization loop
+(inlined by Binaryen; a million iterations for 64 MiB). Since the threads commit added two error
+messages to the MCTS setup inlined into the same constructor, its compiled code is 400 bytes shorter
+(3,168 bytes against 3,568), so every minimax function lands 400 bytes earlier: the hottest loop
+starts 16 bytes past a 64-byte boundary instead of on one. Of 31 packages built since 0.12.0, every
+one that searched at 0.12.0's speed has the hot code at 0.12.0's offset and every slow one at
+0.13.0's, which is also why padding the data, aligning the tables, and adding empty functions
+changed nothing: none of them moves what Firefox compiles first. A build of 0.13.0 that changes only
+the constructor's compiled length (`[[gnu::noinline]]` on the table's resize and clear, which
+Binaryen inlines again; the same results) puts the code back at 0.12.0's offset and searched 1.0041
+times 0.13.0's positions (t +4.4, 32 sets). In Firefox 162 the offsets are different again and that
+build gains nothing; in Chromium, WebKit, and Node neither package differs from 0.12.0 beyond their
+noise (`build/perf-investigation/ff-minimax/REPORT.md`).
+
+Conclusion: the loss is code placement in one browser version, set by the size of whatever Firefox
+compiles first, and any change to the engine file can move it either way. A fix that lasts would take
+the table's initialization out of that first function: a loop Binaryen may not inline, or empty
+table entries that are all zero bytes so that a new table is one memory fill. Neither is built.
+
 ## 2026-12-12: how much faster are MCTS's random playouts on bitboards alone?
 
 About one and a half times, natively and in every browser, with the same results. A playout drew
