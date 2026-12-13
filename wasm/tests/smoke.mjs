@@ -201,6 +201,7 @@ assert.deepEqual(supportedSearches, ["minimax", "mcts"]);
 assert.equal(engine.info.search, "minimax");
 const mcts = await createEngine({ wasmUrl: wasmPath, search: "mcts" });
 assert.deepEqual([mcts.info.search, mcts.info.threads, mcts.info.hashMb], ["mcts", 1, 64]);
+assert.equal(mcts.info.evaluator, null);
 const mctsRequest = { moves: ["d4", "a1", "c4"], searchTimeMs: 600000, maxNodes: 20000, multiPv: 3 };
 const mctsUpdates = [];
 const mctsResult = mcts.analyze(mctsRequest, { onProgress: (update) => mctsUpdates.push(update) });
@@ -416,6 +417,55 @@ assert.deepEqual(
   },
 );
 layerEngine.dispose();
+
+// The evaluator of the engine before nets searches here exactly as in the native engine, which gave
+// these values (poe2_minimax --evaluator two-ply-closure, go depth 4; the native test "WASM adapter
+// analyzes with the two-ply closure, which reads no net" requires the same). It reads no net, so one
+// given with it is refused rather than ignored, as is any evaluator with MCTS.
+const { supportedEvaluators } = await import(pathToFileURL(loaderPath).href);
+assert.deepEqual(supportedEvaluators, ["pattern-gain", "two-ply-closure"]);
+assert(Object.isFrozen(supportedEvaluators));
+assert.equal(engine.info.evaluator, "pattern-gain");
+assert.equal((await createEngine({ wasmUrl: wasmPath, evaluator: "pattern-gain" })).info.evaluator, "pattern-gain");
+const closureEngine = await createEngine({ wasmUrl: wasmPath, evaluator: "two-ply-closure" });
+assert.equal(closureEngine.info.evaluator, "two-ply-closure");
+assert.deepEqual(closureEngine.info.net, engine.info.net);
+const closureResult = closureEngine.analyze({
+  moves: "d4 c3 e5 c5 d3 d5".split(" "),
+  searchTimeMs: 60000,
+  maxDepth: 4,
+});
+assert.deepEqual(
+  {
+    bestMove: closureResult.bestMove,
+    evaluationHalfPoints: closureResult.evaluationHalfPoints,
+    completedDepth: closureResult.completedDepth,
+    nodes: closureResult.nodes,
+    principalVariation: closureResult.principalVariation,
+  },
+  {
+    bestMove: "c4",
+    evaluationHalfPoints: -7,
+    completedDepth: 4,
+    nodes: 8418,
+    principalVariation: ["c4", "e4", "e3", "c6"],
+  },
+);
+closureEngine.dispose();
+for (const evaluator of ["two-ply", "static", "", null, 1]) {
+  await assert.rejects(createEngine({ wasmUrl: wasmPath, evaluator }), TypeError);
+}
+assert.equal(
+  (await createEngine({ wasmUrl: wasmPath, evaluator: "pattern-gain", net: defaultNet })).info.evaluator,
+  "pattern-gain",
+);
+for (const options of [
+  { evaluator: "two-ply-closure", net: defaultNet },
+  { evaluator: "two-ply-closure", search: "mcts" },
+  { evaluator: "pattern-gain", search: "mcts" },
+]) {
+  await assert.rejects(createEngine({ wasmUrl: wasmPath, ...options }), TypeError);
+}
 
 // Every net the package ships is the file its manifest describes, and searches here exactly as the
 // native engine searches with it, which gave the values in net_searches.txt (the native test "the

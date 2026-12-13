@@ -135,6 +135,26 @@ function requestedSearch(search) {
   return search;
 }
 
+export const supportedEvaluators = Object.freeze(["pattern-gain", "two-ply-closure"]);
+
+function requestedEvaluator(evaluator, search, net) {
+  if (evaluator === undefined) {
+    return search === "mcts" ? undefined : "pattern-gain";
+  }
+  if (!supportedEvaluators.includes(evaluator)) {
+    throw new TypeError(
+      `evaluator must be one of ${supportedEvaluators.map((name) => `"${name}"`).join(", ")}`,
+    );
+  }
+  if (search === "mcts") {
+    throw new TypeError('evaluator cannot be given with search "mcts", which judges by random playouts');
+  }
+  if (evaluator === "two-ply-closure" && net !== undefined) {
+    throw new TypeError('net cannot be given with evaluator "two-ply-closure", which reads no net');
+  }
+  return evaluator;
+}
+
 function isNode() {
   return Boolean(globalThis.process?.versions?.node) && globalThis.process?.type !== "renderer";
 }
@@ -373,6 +393,7 @@ export default async function createEngine(options = {}) {
   if (search === "mcts" && net !== undefined) {
     throw new TypeError('net cannot be given with search "mcts", which judges by random playouts');
   }
+  const evaluator = requestedEvaluator(options.evaluator, search, net);
   requireVectorInstructions();
   const support = threadSupport();
   const threads = boardSizes.includes(7) ? Math.min(askedThreads, support.maxThreads) : 1;
@@ -381,7 +402,15 @@ export default async function createEngine(options = {}) {
     loadModule(options, memory, threads - 1),
     boardSizes.includes(5) ? tableBytes(options.tableUrl ?? packagedTableUrl) : undefined,
   ]);
-  let analyzer = new module.BrowserAnalyzer({ boardSizes, net, table, hashMb, threads, search });
+  let analyzer = new module.BrowserAnalyzer({
+    boardSizes,
+    net,
+    table,
+    hashMb,
+    threads,
+    search,
+    evaluator,
+  });
   const netError = analyzer.netError();
   const tableError = analyzer.tableError();
   const memoryError = analyzer.memoryError();

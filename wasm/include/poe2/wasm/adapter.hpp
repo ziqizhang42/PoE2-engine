@@ -148,8 +148,12 @@ struct AnalyzerOptions {
   // The threads that search each 7x7 position, from 1 through minimax::kMaximumSearchThreads.
   // MCTS searches on one.
   int threads = 1;
-  // With MCTS, `hash_bytes` is the most its tree may take, and `net` is not read.
+  // With MCTS, `hash_bytes` is the most its tree may take, and `net` and `evaluator` are not
+  // read.
   SearchKind search = SearchKind::kMinimax;
+  // How minimax judges a 7x7 position at the end of a line: kPatternGain with `net`, or
+  // kTwoPlyClosure, the evaluator of the engine before nets, which reads no net.
+  minimax::Evaluator evaluator = minimax::Evaluator::kPatternGain;
 };
 
 class Analyzer final {
@@ -174,6 +178,8 @@ class Analyzer final {
   [[nodiscard]] const minimax::Net& net() const noexcept;
   // The search the analyzer was created with, whether or not it analyzes the 7x7 board.
   [[nodiscard]] SearchKind search_kind() const noexcept;
+  // The evaluator the analyzer was created with, which only minimax reads.
+  [[nodiscard]] minimax::Evaluator evaluator() const noexcept;
   // The word a request's stop_id is compared with. The analyzer never writes it: whoever stops
   // its analyses does, from another thread.
   [[nodiscard]] std::atomic<std::int32_t>& stop_word() noexcept;
@@ -181,6 +187,7 @@ class Analyzer final {
  private:
   std::atomic<std::int32_t> stop_word_{0};
   SearchKind search_kind_ = SearchKind::kMinimax;
+  minimax::Evaluator evaluator_ = minimax::Evaluator::kPatternGain;
   std::shared_ptr<const minimax::Net> net_;
   std::optional<minimax::Search> search_;
   std::optional<mcts::Search> mcts_;

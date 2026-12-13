@@ -512,6 +512,36 @@ TEST_CASE("WASM adapter analyzes with a given net or the built-in one", "[wasm][
           expected.evaluation_half_points);
 }
 
+TEST_CASE("WASM adapter analyzes with the two-ply closure, which reads no net",
+          "[wasm][adapter][net]") {
+  const poe2::wasm::AnalysisRequest request{
+      .moves = {"d4", "c3", "e5", "c5", "d3", "d5"}, .search_time_ms = 60000, .max_depth = 4};
+  REQUIRE(poe2::wasm::Analyzer{}.evaluator() == poe2::minimax::Evaluator::kPatternGain);
+  poe2::wasm::Analyzer analyzer{
+      poe2::wasm::AnalyzerOptions{.evaluator = poe2::minimax::Evaluator::kTwoPlyClosure}};
+  REQUIRE(analyzer.evaluator() == poe2::minimax::Evaluator::kTwoPlyClosure);
+  REQUIRE(&analyzer.net() == poe2::minimax::default_net().get());
+  const poe2::wasm::AnalysisSuccess result = require_success(analyzer.analyze(request));
+  // `poe2_minimax --evaluator two-ply-closure` gives these, and smoke.mjs requires them of the
+  // browser package.
+  REQUIRE(result.best_move == "c4");
+  REQUIRE(result.evaluation_half_points == -7);
+  REQUIRE(result.nodes == 8418);
+  REQUIRE(result.completed_depth == 4);
+  REQUIRE(result.principal_variation == std::vector<std::string>{"c4", "e4", "e3", "c6"});
+
+  poe2::minimax::PatternGainParameters shifted = poe2::minimax::default_net()->parameters();
+  for (std::int32_t& intercept : shifted.intercept) {
+    intercept += 3200;
+  }
+  poe2::wasm::Analyzer with_net{poe2::wasm::AnalyzerOptions{
+      .net = poe2::minimax::parse_net(poe2::minimax::serialize_net(
+          poe2::minimax::default_net()->design(), {{"name", "test/shifted"}}, shifted)),
+      .evaluator = poe2::minimax::Evaluator::kTwoPlyClosure,
+  }};
+  REQUIRE(require_success(with_net.analyze(request)) == result);
+}
+
 TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS when asked", "[wasm][adapter][mcts]") {
   poe2::wasm::Analyzer analyzer{
       poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}};

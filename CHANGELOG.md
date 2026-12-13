@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Browser package
+
+- `createEngine({ evaluator: "two-ply-closure" })` analyzes the 7x7 board with minimax judging positions without a net: by the exact result of the next two placements, scored by the board alone, as the v0.1 engine did and as the native engine's `--evaluator two-ply-closure` does, with which its analyses agree. `evaluator` is `"pattern-gain"` by default, with the net, as through 0.15.0; `supportedEvaluators` lists both, and `engine.info.evaluator` reports the one given, or `null` with MCTS. `net` given with `"two-ply-closure"`, and any `evaluator` with `search: "mcts"`, is a `TypeError`. `run1/g000`, the first net, scored 91.7% against the v0.1 engine, and each later net beat the one before it ([docs/wasm.md](docs/wasm.md#without-a-net)).
+
 ### Training
 
 - `poe2-train handoff --apply` also adds the net it installs to the browser package: its row at the top of `wasm/nets.csv`, from its row in `models/index.csv`, and its search in `wasm/tests/net_searches.txt`, from `poe2_minimax` built at the current commit in `build/by-commit/`. It refuses, before changing anything, a net that did not win its gate against the net at the top of the list, which keeps the list strongest first. Through 0.15.0 both lines were added by hand ([docs/training-workflow.md](docs/training-workflow.md#candidate-handoff)).

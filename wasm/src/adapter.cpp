@@ -406,7 +406,7 @@ Analyzer::Analyzer(std::size_t hash_bytes, std::shared_ptr<const minimax::Net> n
     : Analyzer(AnalyzerOptions{.hash_bytes = hash_bytes, .net = std::move(net)}) {}
 
 Analyzer::Analyzer(AnalyzerOptions options)
-    : search_kind_{options.search}, net_(std::move(options.net)) {
+    : search_kind_{options.search}, evaluator_{options.evaluator}, net_(std::move(options.net)) {
   if (options.full_board && options.search == SearchKind::kMcts) {
     mcts_.emplace(
         mcts::SearchOptions{.tree_bytes = options.hash_bytes, .threads = options.threads});
@@ -414,7 +414,7 @@ Analyzer::Analyzer(AnalyzerOptions options)
     search_.emplace(minimax::SearchOptions{
         .hash_bytes = options.hash_bytes,
         .use_symmetry = true,
-        .evaluator = minimax::Evaluator::kPatternGain,
+        .evaluator = evaluator_,
         .net = net_,
         .threads = options.threads,
     });
@@ -545,6 +545,8 @@ std::size_t Analyzer::hash_storage_bytes() const noexcept {
 }
 
 SearchKind Analyzer::search_kind() const noexcept { return search_kind_; }
+
+minimax::Evaluator Analyzer::evaluator() const noexcept { return evaluator_; }
 
 std::atomic<std::int32_t>& Analyzer::stop_word() noexcept { return stop_word_; }
 

@@ -121,7 +121,7 @@ const engine = await createEngine({ wasmUrl, net });
 console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256: "…", design: "pattern-gain-v1" }
 ```
 
-`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, its table's `hashMb`, its `threads`, `maxThreads`, and its 7x7 `search`.
+`net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, its table's `hashMb`, its `threads`, `maxThreads`, its 7x7 `search`, and minimax's `evaluator`.
 
 The package ships the minimax nets a site may offer as `nets/<run>-<generation>.poe2net` and lists them in `nets`, strongest first: each won its gate against the next.
 
@@ -135,6 +135,8 @@ console.log(engine.info.net.sha256 === chosen.sha256); // true
 ```
 
 They are `run2/g000` (built in, `pattern-gain-v2`), `run1/g002`, `run1/g001`, and `run1/g000` (`pattern-gain-v1`). An entry gives the net's `name`, `id`, and `sha256` as `engine.info.net` reports them once it is loaded, its `design`, its `file`, whether it is `builtIn`, and the `gate` it won: its `scorePercent` against `against` over `games` games at 100 ms a move from the opening book `book`. Scores from different books cannot be compared. The `id` of `run1/g000` and `run1/g001` is not the start of their `sha256`, so compare a loaded net by `sha256`. Each net searches exactly as the native engine does with `--net` and the same file.
+
+Minimax can also judge positions without a net, as the v0.1 engine did: `createEngine({ evaluator: "two-ply-closure" })` scores the exact result of the next two placements by the board alone, as the native engine's `--evaluator two-ply-closure` does. `run1/g000`, the first net, scored 91.7% against the v0.1 engine, and each later net beat the one before it. `evaluator` is `"pattern-gain"` (the default, with the net) or `"two-ply-closure"`, listed in `supportedEvaluators`; anything else is a `TypeError`, as are `net` given with `"two-ply-closure"` and any `evaluator` with `search: "mcts"`. `engine.info.evaluator` reports it, or `null` with MCTS.
 
 ## MCTS
 

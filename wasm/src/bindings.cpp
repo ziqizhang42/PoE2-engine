@@ -39,9 +39,10 @@ class BrowserAnalyzer final {
  public:
   // `options` holds `boardSizes`, an array of the board sizes to analyze, and optionally `net`
   // and `table` (the 5x5 board's), each a Uint8Array holding a file, `hashMb`, the size in MiB of
-  // the 7x7 table or tree, `threads`, the threads that search each 7x7 position, and `search`,
-  // "minimax" or "mcts". A file the engine cannot use, or tables the memory cannot hold, leave the
-  // analyzer unable to analyze and the reason in net_error(), table_error(), or memory_error().
+  // the 7x7 table or tree, `threads`, the threads that search each 7x7 position, `search`,
+  // "minimax" or "mcts", and `evaluator`, "pattern-gain" or "two-ply-closure". A file the engine
+  // cannot use, or tables the memory cannot hold, leave the analyzer unable to analyze and the
+  // reason in net_error(), table_error(), or memory_error().
   explicit BrowserAnalyzer(const val& options);
 
   [[nodiscard]] std::string net_error() const { return net_error_; }
@@ -115,6 +116,11 @@ BrowserAnalyzer::BrowserAnalyzer(const val& options) {
   if (!options["search"].isUndefined() &&
       options["search"].as<std::string>() == search_kind_name(SearchKind::kMcts)) {
     analyzer_options.search = SearchKind::kMcts;
+  }
+  if (!options["evaluator"].isUndefined() &&
+      options["evaluator"].as<std::string>() ==
+          minimax::evaluator_name(minimax::Evaluator::kTwoPlyClosure)) {
+    analyzer_options.evaluator = minimax::Evaluator::kTwoPlyClosure;
   }
   if (!options["net"].isUndefined()) {
     analyzer_options.net = read_net(options["net"]);
@@ -220,6 +226,10 @@ val BrowserAnalyzer::info() const {
                                      minimax::kMebibyte));
     response.set("threads", analyzer_->threads());
     response.set("search", std::string{search_kind_name(analyzer_->search_kind())});
+    response.set("evaluator",
+                 analyzer_->search_kind() == SearchKind::kMcts
+                     ? val::null()
+                     : val{std::string{minimax::evaluator_name(analyzer_->evaluator())}});
   }
   return response;
 }

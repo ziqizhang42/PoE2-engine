@@ -237,7 +237,10 @@ export interface EngineInfo {
   readonly apiVersion: 1;
   /** Net designs this engine can load. */
   readonly designs: readonly string[];
-  /** The net the engine analyzes with: the built-in net unless `net` was given. */
+  /**
+   * The net the engine analyzes with: the built-in net unless `net` was given. An engine that reads
+   * no net, with MCTS or the `"two-ply-closure"` evaluator, names the built-in net it holds.
+   */
   readonly net: NetInfo;
   /** The board sizes this engine was created with, in increasing order. */
   readonly boardSizes: readonly BoardSize[];
@@ -255,6 +258,8 @@ export interface EngineInfo {
   readonly maxThreads: number;
   /** The search that analyzes the 7x7 board, as `createEngine` was given it. */
   readonly search: Search;
+  /** Minimax's evaluator, as `createEngine` was given it; null with MCTS, which has none. */
+  readonly evaluator: Evaluator | null;
 }
 
 export interface Engine {
@@ -299,8 +304,9 @@ export interface CreateEngineOptions {
    */
   readonly scriptUrl?: string | URL;
   /**
-   * The bytes of a net file to analyze with instead of the built-in net. MCTS reads no net, so it
-   * cannot be given with `search: "mcts"`.
+   * The bytes of a net file to analyze with instead of the built-in net. MCTS and the
+   * `"two-ply-closure"` evaluator read no net, so it cannot be given with `search: "mcts"` or
+   * `evaluator: "two-ply-closure"`.
    */
   readonly net?: ArrayBuffer | ArrayBufferView;
   /**
@@ -330,6 +336,13 @@ export interface CreateEngineOptions {
    * analyzed exactly either way.
    */
   readonly search?: Search;
+  /**
+   * How minimax judges a 7x7 position at the end of a line: `"pattern-gain"`, the default, with
+   * the net, or `"two-ply-closure"`, the evaluator of the engine before nets (v0.1), which reads no
+   * net: the exact result of the next two placements, scored by the board. It cannot be given
+   * with `search: "mcts"`.
+   */
+  readonly evaluator?: Evaluator;
 }
 
 /** The searches an engine can analyze the 7x7 board with. */
@@ -337,6 +350,12 @@ export type Search = "minimax" | "mcts";
 
 /** `["minimax", "mcts"]`. */
 export const supportedSearches: readonly Search[];
+
+/** The evaluators minimax can judge a 7x7 position with. */
+export type Evaluator = "pattern-gain" | "two-ply-closure";
+
+/** `["pattern-gain", "two-ply-closure"]`. */
+export const supportedEvaluators: readonly Evaluator[];
 
 /** Why an engine created here would search on one thread. */
 export type NoThreadsCode =
