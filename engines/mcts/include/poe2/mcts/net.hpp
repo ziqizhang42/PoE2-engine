@@ -98,6 +98,16 @@ struct NetOutput {
   friend bool operator==(const NetOutput&, const NetOutput&) = default;
 };
 
+// Compact evaluation output for a PUCT leaf: the value logit and, when requested, the legal moves
+// in ascending square order with their priors. Only the first `move_count` entries of `moves`
+// and `priors` are populated.
+struct LeafEvaluation {
+  std::int32_t value_logit = 0;
+  std::size_t move_count = 0;
+  std::array<std::uint8_t, kCellCount> moves;
+  std::array<float, kCellCount> priors;
+};
+
 class MctsNet final {
  public:
   MctsNet(std::string sha256, minimax::NetMetadata metadata, const MctsNetParameters& parameters);
@@ -124,10 +134,28 @@ class MctsNet final {
   void evaluate(std::span<const Position> positions, std::span<NetOutput> outputs,
                 int handicap_half_points = kPlayerTwoHandicapHalfPoints) const;
 
+  // Evaluates one position from its bitboards alone. When `with_policy` is true, populates
+  // `out.moves` and `out.priors` in ascending square order.
+  void evaluate_leaf(Bitboard player_one, Bitboard player_two, Player side_to_move, int ply,
+                     int handicap_half_points, bool with_policy,
+                     LeafEvaluation& out) const noexcept;
+
  private:
+  struct LineWeightPair {
+    std::int16_t lower = 0;
+    std::int16_t upper = 0;
+  };
+
+  struct PrecomputedTables {
+    std::array<std::array<std::int16_t, kCellCount>, kPhaseCount> square_class{};
+    std::array<std::array<LineWeightPair, kLinePatternCount>, kLineKnots.size() - 1> line{};
+    std::array<std::array<std::int32_t, kGainSummaryCount>, kValuePlyCount> gain{};
+  };
+
   std::string sha256_;
   minimax::NetMetadata metadata_;
   MctsNetParameters parameters_;
+  PrecomputedTables tables_;
 };
 
 // The orbit of each pattern a scoring line can hold, numbered as minimax's pattern-gain numbers

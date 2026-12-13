@@ -145,6 +145,8 @@ struct PuctNode {
   std::uint64_t move_children_draws = 0;
 
   static constexpr unsigned kChildCountShift = 8;
+  static constexpr std::uint64_t kChildCountMask = 0x7FU;
+  static constexpr std::uint64_t kChildrenSortedBit = std::uint64_t{1} << 15;
   static constexpr unsigned kDrawShift = 16;
   static constexpr std::uint64_t kOneDraw = std::uint64_t{1} << kDrawShift;
 
@@ -152,8 +154,12 @@ struct PuctNode {
     return static_cast<int>(move_children_draws & 0xFFU);
   }
   [[nodiscard]] std::uint32_t child_count() const noexcept {
-    return static_cast<std::uint32_t>((move_children_draws >> kChildCountShift) & 0xFFU);
+    return static_cast<std::uint32_t>((move_children_draws >> kChildCountShift) & kChildCountMask);
   }
+  [[nodiscard]] bool children_sorted() const noexcept {
+    return (move_children_draws & kChildrenSortedBit) != 0;
+  }
+  void set_children_sorted() noexcept { move_children_draws |= kChildrenSortedBit; }
   [[nodiscard]] std::uint64_t draws() const noexcept { return move_children_draws >> kDrawShift; }
 
   // For a node without children.

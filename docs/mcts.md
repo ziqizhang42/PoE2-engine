@@ -385,14 +385,20 @@ against the one before: [mcts-training.md](mcts-training.md).
 
 ## Speed
 
-On the development machine the release build runs 0.61 to 0.83 million simulations a second on
-one thread with playouts. With the net it runs 0.23 to 0.34 million from the empty board,
-depending on the seed, 0.30 million after `d4 c3`, and 0.88 million after 16 moves (searches of
-one second; 2026-12-09). A playout from the empty board is 49 moves; the net judges a position
+With its built-in net, PUCT runs 0.97 million simulations a second on one thread after `d4 c3`
+and 1.02 million after 10 stones, and UCB1 with random playouts 1.45 and 1.40 million (the release
+build on the development machine, searches of one second, 64 MiB tree, 2026-12-13; 0.17.0 ran
+0.52, 0.54, 1.00, and 1.00 million, with the same results at a fixed number of simulations). Four
+threads with the net run 1.66 and 1.81 million ([research log](research-log.md), 2026-12-13).
+
+Earlier, on 2026-12-09, the release build ran 0.61 to 0.83 million simulations a second on one
+thread with playouts. With minimax's net as its value it ran 0.23 to 0.34 million from the empty
+board, depending on the seed, 0.30 million after `d4 c3`, and 0.88 million after 16 moves
+(searches of one second). A playout from the empty board is 49 moves; the net judges a position
 with one evaluation, as at a minimax leaf, so its speed depends on how deep the tree grows. With
-`c` at 0.5 the tree of an early position grows deep (principal variations of 26 to 34 moves
-after one second), and each simulation compares the moves of every node on its way down; with
-`c` at √2 the net runs 0.72 to 0.92 million in the same searches.
+`c` at 0.5 the tree of an early position grows deep (principal variations of 26 to 34 moves after
+one second), and each simulation compares the moves of every node on its way down; with `c` at √2
+the net runs 0.72 to 0.92 million in the same searches.
 
 ## Matches
 

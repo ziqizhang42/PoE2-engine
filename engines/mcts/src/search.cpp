@@ -19,6 +19,12 @@
 #include <utility>
 #include <vector>
 
+#if defined(__AVX2__) || defined(__SSE2__)
+#include <immintrin.h>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 #include "poe2/mcts/net.hpp"
 #include "poe2/minimax/evaluation.hpp"
 #include "search_internal.hpp"
@@ -66,24 +72,25 @@ struct Outcome {
 // the full board is scored once at the end. The generator is kept in a local while the moves are
 // drawn: the square indices are bytes, which may alias anything, so the compiler would otherwise
 // store and reload the generator at every move.
-[[nodiscard]] Score play_out(const Position& position, Random& random) noexcept {
-  std::array<std::uint8_t, kCellCount> squares{};
+[[nodiscard]] Score play_out(Bitboard player_one_bits, Bitboard player_two_bits,
+                             Player side_to_move, Random& random) noexcept {
+  std::array<std::uint8_t, kCellCount> squares;
   std::uint32_t count = 0;
-  for (Bitboard empty = position.legal_moves(); empty != 0; empty &= empty - 1) {
+  for (Bitboard empty = kBoardMask & ~(player_one_bits | player_two_bits); empty != 0;
+       empty &= empty - 1) {
     squares[count] = static_cast<std::uint8_t>(std::countr_zero(empty));
     ++count;
   }
 
   Random local_random = random;
-  Bitboard movers = position.board().bits(position.side_to_move());
+  Bitboard movers = side_to_move == Player::kOne ? player_one_bits : player_two_bits;
   for (std::uint32_t played = 0; played < count; ++played) {
     std::swap(squares[played], squares[played + local_random.below(count - played)]);
     movers |= Bitboard{(played & 1U) ^ 1U} << squares[played];
   }
   random = local_random;
 
-  const Bitboard player_one =
-      position.side_to_move() == Player::kOne ? movers : kBoardMask & ~movers;
+  const Bitboard player_one = side_to_move == Player::kOne ? movers : kBoardMask & ~movers;
   return 2 * (score_of_pieces(player_one) - score_of_pieces(kBoardMask & ~player_one)) -
          kPlayerTwoHandicapHalfPoints;
 }
@@ -136,28 +143,55 @@ class TreeSearch final {
   void finish_on_threads() { best_child_ = most_visited_child(0); }
 
   // Returns whether the simulation made another move the most visited at the root.
+#ifdef __EMSCRIPTEN__
+  [[gnu::noinline]]
+#endif
   bool run_simulation() {
     if (nodes_.size() >= capacity_ && can_make_room_) {
       make_room();
     }
-    Position position = root_;
-    std::array<std::uint32_t, kCellCount + 1> path{};
+    std::array<std::uint32_t, kCellCount + 1> path;
     std::size_t length = 0;
     std::uint32_t node = 0;
     path[length++] = node;
 
-    MoveUndo undo;
-    while (nodes_[node].untried_moves == 0 && nodes_[node].first_child != kNoNode) {
-      node = select_child(node);
-      position.make_move_unchecked(nodes_[node].move_index(), undo);
-      path[length++] = node;
-    }
-    if (nodes_[node].untried_moves != 0 && nodes_.size() < capacity_) {
-      node = expand(node, position);
-      path[length++] = node;
+    Outcome outcome;
+    if (options_.value == Value::kPlayout || options_.mcts_net != nullptr) {
+      std::array<Bitboard, 2> bits{root_.board().bits(Player::kOne),
+                                   root_.board().bits(Player::kTwo)};
+      int mover = player_index(root_.side_to_move());
+      int ply = root_.ply();
+      while (nodes_[node].untried_moves == 0 && nodes_[node].first_child != kNoNode) {
+        node = select_child(node);
+        bits[static_cast<std::size_t>(mover)] |= Bitboard{1} << nodes_[node].move_index();
+        mover ^= 1;
+        ++ply;
+        path[length++] = node;
+      }
+      if (nodes_[node].untried_moves != 0 && nodes_.size() < capacity_) {
+        node = expand_bits(node, bits, mover, ply);
+        path[length++] = node;
+      }
+      const Player side = mover == 0 ? Player::kOne : Player::kTwo;
+      outcome =
+          options_.value == Value::kPlayout
+              ? outcome_of_final_margin(play_out(bits[0], bits[1], side, random_) + handicap_shift_)
+              : judge_by_mcts_net(bits[0], bits[1], side, ply);
+    } else {
+      Position position = root_;
+      MoveUndo undo;
+      while (nodes_[node].untried_moves == 0 && nodes_[node].first_child != kNoNode) {
+        node = select_child(node);
+        position.make_move_unchecked(nodes_[node].move_index(), undo);
+        path[length++] = node;
+      }
+      if (nodes_[node].untried_moves != 0 && nodes_.size() < capacity_) {
+        node = expand(node, position);
+        path[length++] = node;
+      }
+      outcome = judge_by_minimax_net(position);
     }
 
-    const Outcome outcome = judge(position, random_);
     lowest_margin_ = std::min(lowest_margin_, outcome.margin);
     highest_margin_ = std::max(highest_margin_, outcome.margin);
     back_up(std::span{path}.first(length), outcome);
@@ -215,45 +249,84 @@ class TreeSearch final {
 
   // One simulation among threads, or false once the root has the visits the budget allows
   // (OnThreads).
+#ifdef __EMSCRIPTEN__
+  [[gnu::noinline]]
+#endif
   bool simulate_on_threads(Worker& worker, std::uint64_t limit) {
     const std::atomic_ref<std::uint64_t> root_visits{nodes_[0].visits};
     if (root_visits.fetch_add(1, std::memory_order_relaxed) >= limit) {
       root_visits.fetch_sub(1, std::memory_order_relaxed);
       return false;
     }
-    Position position = root_;
-    std::array<std::uint32_t, kCellCount + 1> path{};
+    std::array<std::uint32_t, kCellCount + 1> path;
     std::size_t length = 0;
     std::uint32_t node = 0;
     path[length++] = node;
 
-    MoveUndo undo;
-    while (true) {
-      Bitboard untried = load(nodes_[node].untried_moves);
-      if (untried != 0) {
-        const Expansion expansion = expand_on_threads(node, untried, position, worker.random);
-        if (expansion.child != kNoNode) {
-          path[length++] = expansion.child;
+    Outcome outcome;
+    if (options_.value == Value::kPlayout || options_.mcts_net != nullptr) {
+      std::array<Bitboard, 2> bits{root_.board().bits(Player::kOne),
+                                   root_.board().bits(Player::kTwo)};
+      int mover = player_index(root_.side_to_move());
+      int ply = root_.ply();
+      while (true) {
+        const Bitboard untried = load(nodes_[node].untried_moves);
+        if (untried != 0) {
+          const Expansion expansion =
+              expand_bits_on_threads(node, untried, bits, mover, ply, worker.random);
+          if (expansion.child != kNoNode) {
+            path[length++] = expansion.child;
+            break;
+          }
+          if (expansion.no_room) {
+            break;
+          }
+        }
+        const std::uint32_t first = std::atomic_ref<std::uint32_t>{nodes_[node].first_child}.load(
+            std::memory_order_acquire);
+        if (first == kNoNode) {
           break;
         }
-        if (expansion.no_room) {
+        node = select_child_on_threads(node, first);
+        std::atomic_ref<std::uint64_t>{nodes_[node].visits}.fetch_add(1, std::memory_order_relaxed);
+        bits[static_cast<std::size_t>(mover)] |= Bitboard{1} << shared_move_index(node);
+        mover ^= 1;
+        ++ply;
+        path[length++] = node;
+      }
+      const Player side = mover == 0 ? Player::kOne : Player::kTwo;
+      outcome = options_.value == Value::kPlayout
+                    ? outcome_of_final_margin(play_out(bits[0], bits[1], side, worker.random) +
+                                              handicap_shift_)
+                    : judge_by_mcts_net(bits[0], bits[1], side, ply);
+    } else {
+      Position position = root_;
+      MoveUndo undo;
+      while (true) {
+        const Bitboard untried = load(nodes_[node].untried_moves);
+        if (untried != 0) {
+          const Expansion expansion = expand_on_threads(node, untried, position, worker.random);
+          if (expansion.child != kNoNode) {
+            path[length++] = expansion.child;
+            break;
+          }
+          if (expansion.no_room) {
+            break;
+          }
+        }
+        const std::uint32_t first = std::atomic_ref<std::uint32_t>{nodes_[node].first_child}.load(
+            std::memory_order_acquire);
+        if (first == kNoNode) {
           break;
         }
+        node = select_child_on_threads(node, first);
+        std::atomic_ref<std::uint64_t>{nodes_[node].visits}.fetch_add(1, std::memory_order_relaxed);
+        position.make_move_unchecked(shared_move_index(node), undo);
+        path[length++] = node;
       }
-      // Every move of the node has been taken, perhaps by other threads, so choose among the
-      // children added so far.
-      const std::uint32_t first =
-          std::atomic_ref<std::uint32_t>{nodes_[node].first_child}.load(std::memory_order_acquire);
-      if (first == kNoNode) {
-        break;
-      }
-      node = select_child_on_threads(node, first);
-      std::atomic_ref<std::uint64_t>{nodes_[node].visits}.fetch_add(1, std::memory_order_relaxed);
-      position.make_move_unchecked(shared_move_index(node), undo);
-      path[length++] = node;
+      outcome = judge_by_minimax_net(position);
     }
 
-    const Outcome outcome = judge(position, worker.random);
     note_margin_on_threads(outcome.margin);
     back_up_on_threads(std::span{path}.first(length), outcome);
     worker.count(length - 1);
@@ -264,6 +337,41 @@ class TreeSearch final {
     std::uint32_t child = kNoNode;
     bool no_room = false;
   };
+
+  Expansion expand_bits_on_threads(std::uint32_t parent, Bitboard untried,
+                                   std::array<Bitboard, 2>& bits, int& mover, int& ply,
+                                   Random& random) {
+    const std::atomic_ref<Bitboard> moves{nodes_[parent].untried_moves};
+    while (untried != 0) {
+      const int move_index = random_square(untried, random);
+      const Bitboard move = Bitboard{1} << move_index;
+      if (!moves.compare_exchange_weak(untried, untried & ~move, std::memory_order_relaxed)) {
+        continue;
+      }
+      const std::uint32_t child = nodes_.claim();
+      if (child == kNoNode) {
+        moves.fetch_or(move, std::memory_order_relaxed);
+        full_.store(true, std::memory_order_relaxed);
+        return Expansion{.no_room = true};
+      }
+      bits[static_cast<std::size_t>(mover)] |= move;
+      mover ^= 1;
+      ++ply;
+      nodes_.write(child, TreeNode{
+                              .untried_moves = kBoardMask & ~(bits[0] | bits[1]),
+                              .visits = 1,
+                              .move_and_draws = static_cast<std::uint64_t>(move_index),
+                          });
+      const std::atomic_ref<std::uint32_t> first{nodes_[parent].first_child};
+      std::uint32_t next = first.load(std::memory_order_acquire);
+      do {
+        nodes_[child].next_sibling = next;
+      } while (!first.compare_exchange_weak(next, child, std::memory_order_release,
+                                            std::memory_order_acquire));
+      return Expansion{.child = child};
+    }
+    return {};
+  }
 
   // Claims one of the node's untried moves, adds its child, with the simulation's visit, and
   // makes the move in the position. No child when other threads took every move first, or when
@@ -303,23 +411,191 @@ class TreeSearch final {
     return {};
   }
 
+  template <bool Atomic>
+  [[nodiscard]] std::uint64_t node_visits(const TreeNode& node) const noexcept {
+    if constexpr (Atomic) {
+      return load(node.visits);
+    } else {
+      return node.visits;
+    }
+  }
+
+  template <bool Atomic>
+  [[nodiscard]] double node_win_sum(const TreeNode& node) const noexcept {
+    if constexpr (Atomic) {
+      return load(node.win_sum);
+    } else {
+      return node.win_sum;
+    }
+  }
+
+  template <bool Atomic>
+  [[nodiscard]] std::uint32_t select_win_child(std::uint32_t first,
+                                               double log_visits) const noexcept {
+    const double exploration = options_.exploration;
+    std::uint32_t best = first;
+    double best_value = -std::numeric_limits<double>::infinity();
+    std::uint32_t child = first;
+
+    // NOLINTBEGIN(portability-simd-intrinsics): scalar tail covers other architectures.
+#if defined(__AVX2__)
+    const __m256d v_log = _mm256_set1_pd(log_visits);
+    const __m256d v_expl = _mm256_set1_pd(exploration);
+    __m256d v_best = _mm256_set1_pd(best_value);
+    while (child != kNoNode) {
+      const std::uint32_t c0 = child;
+      const std::uint32_t c1 = nodes_[c0].next_sibling;
+      if (c1 == kNoNode) {
+        break;
+      }
+      const std::uint32_t c2 = nodes_[c1].next_sibling;
+      if (c2 == kNoNode) {
+        break;
+      }
+      const std::uint32_t c3 = nodes_[c2].next_sibling;
+      if (c3 == kNoNode) {
+        break;
+      }
+      child = nodes_[c3].next_sibling;
+      const TreeNode& n0 = nodes_[c0];
+      const TreeNode& n1 = nodes_[c1];
+      const TreeNode& n2 = nodes_[c2];
+      const TreeNode& n3 = nodes_[c3];
+      const __m256d v_visits =
+          _mm256_set_pd(static_cast<double>(static_cast<std::int64_t>(node_visits<Atomic>(n3))),
+                        static_cast<double>(static_cast<std::int64_t>(node_visits<Atomic>(n2))),
+                        static_cast<double>(static_cast<std::int64_t>(node_visits<Atomic>(n1))),
+                        static_cast<double>(static_cast<std::int64_t>(node_visits<Atomic>(n0))));
+      const __m256d v_win = _mm256_set_pd(node_win_sum<Atomic>(n3), node_win_sum<Atomic>(n2),
+                                          node_win_sum<Atomic>(n1), node_win_sum<Atomic>(n0));
+      const __m256d v_mean = _mm256_div_pd(v_win, v_visits);
+      const __m256d v_ucb = _mm256_mul_pd(v_expl, _mm256_sqrt_pd(_mm256_div_pd(v_log, v_visits)));
+      const __m256d v_val = _mm256_add_pd(v_mean, v_ucb);
+      const int mask = _mm256_movemask_pd(_mm256_cmp_pd(v_val, v_best, _CMP_GT_OQ));
+      if (mask != 0) {
+        alignas(32) std::array<double, 4> vals{};
+        _mm256_store_pd(vals.data(), v_val);
+        const std::array<std::uint32_t, 4> ids{c0, c1, c2, c3};
+        for (int lane = 0; lane < 4; ++lane) {
+          if ((mask & (1 << lane)) != 0) {
+            const double val = vals[static_cast<std::size_t>(lane)];
+            if (val > best_value) {
+              best = ids[static_cast<std::size_t>(lane)];
+              best_value = val;
+            }
+          }
+        }
+        v_best = _mm256_set1_pd(best_value);
+      }
+    }
+#elif defined(__wasm_simd128__)
+    const v128_t v_log = wasm_f64x2_splat(log_visits);
+    const v128_t v_expl = wasm_f64x2_splat(exploration);
+    v128_t v_best = wasm_f64x2_splat(best_value);
+    while (child != kNoNode) {
+      const std::uint32_t c0 = child;
+      const std::uint32_t c1 = nodes_[c0].next_sibling;
+      if (c1 == kNoNode) {
+        break;
+      }
+      child = nodes_[c1].next_sibling;
+      const TreeNode& n0 = nodes_[c0];
+      const TreeNode& n1 = nodes_[c1];
+      const v128_t v_visits =
+          wasm_f64x2_make(static_cast<double>(static_cast<std::int64_t>(node_visits<Atomic>(n0))),
+                          static_cast<double>(static_cast<std::int64_t>(node_visits<Atomic>(n1))));
+      const v128_t v_win = wasm_f64x2_make(node_win_sum<Atomic>(n0), node_win_sum<Atomic>(n1));
+      const v128_t v_mean = wasm_f64x2_div(v_win, v_visits);
+      const v128_t v_ucb = wasm_f64x2_mul(v_expl, wasm_f64x2_sqrt(wasm_f64x2_div(v_log, v_visits)));
+      const v128_t v_val = wasm_f64x2_add(v_mean, v_ucb);
+      const int mask = wasm_i64x2_bitmask(wasm_f64x2_gt(v_val, v_best));
+      if (mask != 0) {
+        if ((mask & 1) != 0) {
+          const double val = wasm_f64x2_extract_lane(v_val, 0);
+          if (val > best_value) {
+            best = c0;
+            best_value = val;
+          }
+        }
+        if ((mask & 2) != 0) {
+          const double val = wasm_f64x2_extract_lane(v_val, 1);
+          if (val > best_value) {
+            best = c1;
+            best_value = val;
+          }
+        }
+        v_best = wasm_f64x2_splat(best_value);
+      }
+    }
+#elif defined(__SSE2__)
+    const __m128d v_log = _mm_set1_pd(log_visits);
+    const __m128d v_expl = _mm_set1_pd(exploration);
+    __m128d v_best = _mm_set1_pd(best_value);
+    while (child != kNoNode) {
+      const std::uint32_t c0 = child;
+      const std::uint32_t c1 = nodes_[c0].next_sibling;
+      if (c1 == kNoNode) {
+        break;
+      }
+      child = nodes_[c1].next_sibling;
+      const TreeNode& n0 = nodes_[c0];
+      const TreeNode& n1 = nodes_[c1];
+      const __m128d v_visits =
+          _mm_set_pd(static_cast<double>(static_cast<std::int64_t>(node_visits<Atomic>(n1))),
+                     static_cast<double>(static_cast<std::int64_t>(node_visits<Atomic>(n0))));
+      const __m128d v_win = _mm_set_pd(node_win_sum<Atomic>(n1), node_win_sum<Atomic>(n0));
+      const __m128d v_mean = _mm_div_pd(v_win, v_visits);
+      const __m128d v_ucb = _mm_mul_pd(v_expl, _mm_sqrt_pd(_mm_div_pd(v_log, v_visits)));
+      const __m128d v_val = _mm_add_pd(v_mean, v_ucb);
+      const int mask = _mm_movemask_pd(_mm_cmpgt_pd(v_val, v_best));
+      if (mask != 0) {
+        alignas(16) std::array<double, 2> vals{};
+        _mm_store_pd(vals.data(), v_val);
+        if ((mask & 1) != 0 && vals[0] > best_value) {
+          best = c0;
+          best_value = vals[0];
+        }
+        if ((mask & 2) != 0 && vals[1] > best_value) {
+          best = c1;
+          best_value = vals[1];
+        }
+        v_best = _mm_set1_pd(best_value);
+      }
+    }
+#endif
+    // NOLINTEND(portability-simd-intrinsics)
+
+    for (; child != kNoNode; child = nodes_[child].next_sibling) {
+      const TreeNode& node = nodes_[child];
+      const auto visits = static_cast<double>(static_cast<std::int64_t>(node_visits<Atomic>(node)));
+      const double value =
+          (node_win_sum<Atomic>(node) / visits) + (exploration * std::sqrt(log_visits / visits));
+      if (value > best_value) {
+        best = child;
+        best_value = value;
+      }
+    }
+    return best;
+  }
+
   [[nodiscard]] std::uint32_t select_child_on_threads(std::uint32_t parent,
                                                       std::uint32_t first) const noexcept {
-    const double log_visits = std::log(static_cast<double>(load(nodes_[parent].visits)));
+    const double log_visits =
+        std::log(static_cast<double>(static_cast<std::int64_t>(load(nodes_[parent].visits))));
+    if (options_.objective == Objective::kWin) [[likely]] {
+      return select_win_child<true>(first, log_visits);
+    }
     const double margin_scale = std::max(
         static_cast<double>(load(highest_margin_)) - static_cast<double>(load(lowest_margin_)),
         1.0);
-    std::uint32_t best = kNoNode;
-    double best_value = 0.0;
-    // A published node's next sibling never changes while threads search.
+    std::uint32_t best = first;
+    double best_value = -std::numeric_limits<double>::infinity();
     for (std::uint32_t child = first; child != kNoNode; child = nodes_[child].next_sibling) {
       TreeNode& node = nodes_[child];
-      const auto visits = static_cast<double>(load(node.visits));
-      const double mean = options_.objective == Objective::kWin
-                              ? load(node.win_sum) / visits
-                              : static_cast<double>(load(node.margin_sum)) / visits / margin_scale;
+      const auto visits = static_cast<double>(static_cast<std::int64_t>(load(node.visits)));
+      const double mean = static_cast<double>(load(node.margin_sum)) / visits / margin_scale;
       const double value = mean + (options_.exploration * std::sqrt(log_visits / visits));
-      if (best == kNoNode || value > best_value) {
+      if (value > best_value) {
         best = child;
         best_value = value;
       }
@@ -461,9 +737,12 @@ class TreeSearch final {
     const auto size = static_cast<std::uint32_t>(nodes_.size());
     detail::ChildrenByVisits children_by_visits{};
     for (std::uint32_t parent = 1; parent < size; ++parent) {
+      std::uint32_t child = nodes_[parent].first_child;
+      if (child == kNoNode) {
+        continue;
+      }
       std::uint64_t children = 0;
-      for (std::uint32_t child = nodes_[parent].first_child; child != kNoNode;
-           child = nodes_[child].next_sibling) {
+      for (; child != kNoNode; child = nodes_[child].next_sibling) {
         ++children;
       }
       children_by_visits[static_cast<std::size_t>(std::bit_width(nodes_[parent].visits))] +=
@@ -490,24 +769,28 @@ class TreeSearch final {
 
     // A node moves down only over removed nodes, all before it, and its children lie after it, so
     // they are still in place when it is moved.
-    for (std::uint32_t index = 0; index < size; ++index) {
-      if (!kept.kept(index)) {
-        continue;
-      }
-      TreeNode node = nodes_[index];
-      if (index != 0 && node.visits < threshold) {
-        for (std::uint32_t child = node.first_child; child != kNoNode;
-             child = nodes_[child].next_sibling) {
-          node.untried_moves |= Bitboard{1} << nodes_[child].move_index();
+    std::uint32_t dest = 0;
+    for (std::size_t word_index = 0; word_index < kept.word_count(); ++word_index) {
+      std::uint64_t mask = kept.word(word_index);
+      const auto base = static_cast<std::uint32_t>(word_index * 64);
+      while (mask != 0) {
+        const std::uint32_t index = base + static_cast<std::uint32_t>(std::countr_zero(mask));
+        mask &= mask - 1;
+        TreeNode node = nodes_[index];
+        if (index != 0 && node.visits < threshold) {
+          for (std::uint32_t child = node.first_child; child != kNoNode;
+               child = nodes_[child].next_sibling) {
+            node.untried_moves |= Bitboard{1} << nodes_[child].move_index();
+          }
+          node.first_child = kNoNode;
+        } else if (node.first_child != kNoNode) {
+          node.first_child = kept.new_index(node.first_child);
         }
-        node.first_child = kNoNode;
-      } else if (node.first_child != kNoNode) {
-        node.first_child = kept.new_index(node.first_child);
+        if (node.next_sibling != kNoNode) {
+          node.next_sibling = kept.new_index(node.next_sibling);
+        }
+        nodes_[dest++] = node;
       }
-      if (node.next_sibling != kNoNode) {
-        node.next_sibling = kept.new_index(node.next_sibling);
-      }
-      nodes_[kept.new_index(index)] = node;
     }
     nodes_.shrink(kept.size());
     if (best_child_ != kNoNode) {
@@ -552,15 +835,7 @@ class TreeSearch final {
     return static_cast<double>(margin) / kMarginUnitsPerHalfPoint;
   }
 
-  [[nodiscard]] Outcome judge(const Position& position, Random& random) const {
-    if (options_.value == Value::kPlayout) {
-      return outcome_of_final_margin(play_out(position, random) + handicap_shift_);
-    }
-
-    if (options_.mcts_net != nullptr) {
-      return judge_by_mcts_net(position);
-    }
-
+  [[nodiscard]] Outcome judge_by_minimax_net(const Position& position) const {
     const Bitboard legal_moves = position.legal_moves();
     const int empty_squares = std::popcount(legal_moves);
     const Score shift =
@@ -581,35 +856,41 @@ class TreeSearch final {
 
   // As PUCT judges: a full board by its result, any other position by the net's value. The net
   // gives no margin, which the win objective does not read.
-  [[nodiscard]] Outcome judge_by_mcts_net(const Position& position) const {
-    if (position.legal_moves() == 0) {
-      const Score margin = final_margin(position, handicap_half_points_);
+  [[nodiscard]] Outcome judge_by_mcts_net(Bitboard player_one, Bitboard player_two,
+                                          Player side_to_move, int ply) const {
+    if (ply == kCellCount) {
+      const Score margin =
+          (2 * (score_of_pieces(player_one) - score_of_pieces(player_two))) - handicap_half_points_;
       return Outcome{.win = win_value(margin), .margin = 0, .draw = margin == 0};
     }
-    NetOutput output;
-    options_.mcts_net->evaluate(std::span{&position, 1}, std::span{&output, 1},
-                                handicap_half_points_);
-    const double win = value_win_chance(output.value_logit);
-    return Outcome{.win = position.side_to_move() == Player::kOne ? win : 1.0 - win, .margin = 0};
+    LeafEvaluation eval;
+    options_.mcts_net->evaluate_leaf(player_one, player_two, side_to_move, ply,
+                                     handicap_half_points_, false, eval);
+    const double win = value_win_chance(eval.value_logit);
+    return Outcome{.win = side_to_move == Player::kOne ? win : 1.0 - win, .margin = 0};
   }
 
   [[nodiscard]] std::uint32_t select_child(std::uint32_t parent) const noexcept {
-    const double log_visits = std::log(static_cast<double>(nodes_[parent].visits));
+    const double log_visits =
+        std::log(static_cast<double>(static_cast<std::int64_t>(nodes_[parent].visits)));
+    if (options_.objective == Objective::kWin) [[likely]] {
+      return select_win_child<false>(nodes_[parent].first_child, log_visits);
+    }
     // Margins are divided by the range of final margins seen so far, so that the means of a
     // node's children span at most 1, as win rates do. Bringing them into [0, 1] would also add
     // an offset, the same for every child, which does not change the choice.
     const double margin_scale =
         std::max(static_cast<double>(highest_margin_) - static_cast<double>(lowest_margin_), 1.0);
 
-    std::uint32_t best = kNoNode;
-    double best_value = 0.0;
+    std::uint32_t best = nodes_[parent].first_child;
+    double best_value = -std::numeric_limits<double>::infinity();
     for (std::uint32_t child = nodes_[parent].first_child; child != kNoNode;
          child = nodes_[child].next_sibling) {
       const TreeNode& node = nodes_[child];
-      const double value =
-          mean(node, margin_scale) +
-          options_.exploration * std::sqrt(log_visits / static_cast<double>(node.visits));
-      if (best == kNoNode || value > best_value) {
+      const auto visits = static_cast<double>(static_cast<std::int64_t>(node.visits));
+      const double mean = static_cast<double>(node.margin_sum) / visits / margin_scale;
+      const double value = mean + (options_.exploration * std::sqrt(log_visits / visits));
+      if (value > best_value) {
         best = child;
         best_value = value;
       }
@@ -617,12 +898,23 @@ class TreeSearch final {
     return best;
   }
 
-  [[nodiscard]] double mean(const TreeNode& node, double margin_scale) const noexcept {
-    const auto visits = static_cast<double>(node.visits);
-    if (options_.objective == Objective::kWin) {
-      return node.win_sum / visits;
-    }
-    return static_cast<double>(node.margin_sum) / visits / margin_scale;
+  [[nodiscard]] std::uint32_t expand_bits(std::uint32_t parent, std::array<Bitboard, 2>& bits,
+                                          int& mover, int& ply) {
+    const int move_index = random_square(nodes_[parent].untried_moves, random_);
+    const Bitboard move = Bitboard{1} << move_index;
+    nodes_[parent].untried_moves &= ~move;
+
+    bits[static_cast<std::size_t>(mover)] |= move;
+    mover ^= 1;
+    ++ply;
+    const auto child = static_cast<std::uint32_t>(nodes_.size());
+    nodes_.push_back(TreeNode{
+        .untried_moves = kBoardMask & ~(bits[0] | bits[1]),
+        .next_sibling = nodes_[parent].first_child,
+        .move_and_draws = static_cast<std::uint64_t>(move_index),
+    });
+    nodes_[parent].first_child = child;
+    return child;
   }
 
   [[nodiscard]] std::uint32_t expand(std::uint32_t parent, Position& position) {
@@ -806,8 +1098,10 @@ std::size_t Search::tree_storage_bytes() const noexcept {
          (options_.selection == Selection::kPuct ? sizeof(PuctNode) : sizeof(TreeNode));
 }
 
-SearchResult Search::search(const Position& position, const engine::EngineLimits& limits,
-                            int handicap_half_points, const ProgressSink& progress) {
+[[gnu::noinline]] SearchResult Search::search(const Position& position,
+                                              const engine::EngineLimits& limits,
+                                              int handicap_half_points,
+                                              const ProgressSink& progress) {
   if (options_.mcts_net != nullptr &&
       std::abs(handicap_half_points) > kLargestNetHandicapHalfPoints) {
     throw std::invalid_argument{"an MCTS net searches with a handicap of at most " +

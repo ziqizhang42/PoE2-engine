@@ -19,6 +19,12 @@
 #include <utility>
 #include <vector>
 
+#if defined(__AVX2__) || defined(__SSE2__)
+#include <immintrin.h>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 #include "poe2/mcts/built_in_net_bytes.hpp"
 #include "poe2/minimax/net_container.hpp"
 #include "poe2/symmetry.hpp"
@@ -226,81 +232,305 @@ consteval std::array<std::uint16_t, kLinePatternCount> make_line_pattern_orbits(
 constexpr auto kLinePatternOrbits = make_line_pattern_orbits();
 static_assert(std::ranges::max(kLinePatternOrbits) + 1 == kLinePatternOrbitCount);
 
-// What a stone on a square adds to the pattern number of each line through it: its place value
-// along the line, times 1 for the side to move and 2 for the opponent. A square on fewer than
-// four lines has entries of place 0, which add nothing.
-struct LinePlace {
-  std::uint16_t place = 0;
-  std::uint8_t line = 0;
-};
+constexpr std::size_t kLineMaskCount = std::size_t{1} << kBoardSize;
 
-consteval std::array<std::array<LinePlace, 4>, kCellCount> make_square_line_places() {
-  std::array<std::array<LinePlace, 4>, kCellCount> places{};
-  std::array<std::size_t, kCellCount> counts{};
-  for (std::size_t line = 0; line < kScoringLines.size(); ++line) {
+// Maps a 7-bit occupancy mask on a line to its base-3 pattern contribution (digit 1 per set bit).
+consteval std::array<std::uint16_t, kLineMaskCount> make_bits_to_ternary() {
+  std::array<std::uint16_t, kLineMaskCount> table{};
+  for (std::size_t mask = 0; mask < kLineMaskCount; ++mask) {
+    std::uint16_t value = 0;
     std::uint16_t place = 1;
-    for (std::uint8_t offset = 0; offset < kScoringLines[line].length; ++offset) {
-      const std::uint8_t cell = kScoringLines[line].cells[offset];
-      places[cell][counts[cell]++] =
-          LinePlace{.place = place, .line = static_cast<std::uint8_t>(line)};
+    for (int bit = 0; bit < kBoardSize; ++bit) {
+      if ((mask & (std::size_t{1} << bit)) != 0) {
+        value = static_cast<std::uint16_t>(value + place);
+      }
       place = static_cast<std::uint16_t>(place * 3);
     }
+    table[mask] = value;
   }
-  return places;
+  return table;
 }
 
-constexpr auto kSquareLinePlaces = make_square_line_places();
+constexpr auto kBitsToTernary = make_bits_to_ternary();
 
-[[nodiscard]] std::array<std::uint16_t, kScoringLineCount> line_orbits(
-    const Position& position) noexcept {
-  std::array<std::uint16_t, kScoringLineCount> patterns{};
-  for (std::size_t line = 0; line < kScoringLines.size(); ++line) {
-    patterns[line] = kFirstPatterns[kScoringLines[line].length];
-  }
-  const Player player = position.side_to_move();
-  for (const auto [stones, digit] : {std::pair{position.board().bits(player), 1},
-                                     std::pair{position.board().bits(opponent(player)), 2}}) {
-    for (Bitboard squares = stones; squares != 0; squares &= squares - 1) {
-      for (const LinePlace& entry :
-           kSquareLinePlaces[static_cast<std::size_t>(std::countr_zero(squares))]) {
-        patterns[entry.line] =
-            static_cast<std::uint16_t>(patterns[entry.line] + (digit * entry.place));
+// For an empty cell at `offset` on a line with player occupancy mask `mask` (bit `offset` = 0):
+// `gain` is the score added along this line assuming no adjacent length-1 piece was a singleton,
+// and `unit_neighbors` marks any adjacent length-1 piece (at most 2 bits) whose singleton point
+// is lost if that piece was not already in another line.
+struct LineGainEntry {
+  std::uint8_t gain = 0;
+  std::uint8_t unit_neighbors = 0;
+};
+
+consteval std::array<std::array<LineGainEntry, kLineMaskCount>, kBoardSize> make_line_gain_table() {
+  std::array<std::array<LineGainEntry, kLineMaskCount>, kBoardSize> table{};
+  for (int offset = 0; offset < kBoardSize; ++offset) {
+    for (std::size_t mask = 0; mask < kLineMaskCount; ++mask) {
+      if ((mask & (std::size_t{1} << offset)) != 0) {
+        continue;
       }
+      int left = 0;
+      while (offset - 1 - left >= 0 && (mask & (std::size_t{1} << (offset - 1 - left))) != 0) {
+        ++left;
+      }
+      int right = 0;
+      while (offset + 1 + right < kBoardSize &&
+             (mask & (std::size_t{1} << (offset + 1 + right))) != 0) {
+        ++right;
+      }
+      if (left + right == 0) {
+        continue;
+      }
+      const int new_score = 1 << (left + right);
+      const int old_left = left >= 2 ? (1 << (left - 1)) : 0;
+      const int old_right = right >= 2 ? (1 << (right - 1)) : 0;
+      unsigned units = 0;
+      if (left == 1) {
+        units |= 1U << (offset - 1);
+      }
+      if (right == 1) {
+        units |= 1U << (offset + 1);
+      }
+      table[static_cast<std::size_t>(offset)][mask] = LineGainEntry{
+          .gain = static_cast<std::uint8_t>(new_score - old_left - old_right),
+          .unit_neighbors = static_cast<std::uint8_t>(units),
+      };
     }
   }
-  for (std::uint16_t& pattern : patterns) {
-    pattern = kLinePatternOrbits[pattern];
-  }
-  return patterns;
+  return table;
 }
 
-constexpr std::array<Score, 4> kGainThresholds{{2, 4, 8, 16}};
+constexpr auto kLineGainTable = make_line_gain_table();
+
+constexpr Bitboard kFirstColumn = []() consteval {
+  Bitboard column = 0;
+  for (int row = 0; row < kBoardSize; ++row) {
+    column |= Bitboard{1} << (row * kBoardSize);
+  }
+  return column;
+}();
+constexpr Bitboard kNotFirstColumn = kBoardMask & ~kFirstColumn;
+constexpr Bitboard kNotLastColumn = kBoardMask & ~(kFirstColumn << (kBoardSize - 1));
+
+// Collision-free magic multipliers that gather strided bits along columns (stride 7), main
+// diagonals (stride 8), and up-to-6-cell anti-diagonals (stride 6) into the high bits of a word.
+constexpr Bitboard kColMagic = 0x0208208208200000ULL;
+constexpr Bitboard kMainDiagMagic = 0x0204081020408000ULL;
+constexpr Bitboard kAntiDiagMagic6 = 0x0421084200000000ULL;
+
+consteval std::array<Bitboard, kBoardSize + 1> make_stride_masks(int stride) {
+  std::array<Bitboard, kBoardSize + 1> masks{};
+  for (int len = 1; len <= kBoardSize; ++len) {
+    Bitboard mask = 0;
+    for (int i = 0; i < len; ++i) {
+      mask |= Bitboard{1} << (i * stride);
+    }
+    masks[static_cast<std::size_t>(len)] = mask;
+  }
+  return masks;
+}
+
+constexpr auto kMainDiagMasks = make_stride_masks(kBoardSize + 1);
+constexpr auto kAntiDiagMasks = make_stride_masks(kBoardSize - 1);
+
+struct BitDirection {
+  int shift = 0;
+  Bitboard forward_mask = 0;
+  Bitboard backward_mask = 0;
+
+  [[nodiscard]] constexpr Bitboard forward(Bitboard squares) const noexcept {
+    return (squares << shift) & forward_mask;
+  }
+  [[nodiscard]] constexpr Bitboard backward(Bitboard squares) const noexcept {
+    return (squares >> shift) & backward_mask;
+  }
+};
+
+constexpr std::array<BitDirection, 4> kBitDirections{{
+    {.shift = 1, .forward_mask = kNotFirstColumn, .backward_mask = kNotLastColumn},
+    {.shift = kBoardSize, .forward_mask = kBoardMask, .backward_mask = kBoardMask},
+    {.shift = kBoardSize + 1, .forward_mask = kNotFirstColumn, .backward_mask = kNotLastColumn},
+    {.shift = kBoardSize - 1, .forward_mask = kNotLastColumn, .backward_mask = kNotFirstColumn},
+}};
+
+struct PiecesScore {
+  Score total = 0;
+  Bitboard singletons = 0;
+};
+
+[[nodiscard]] inline PiecesScore score_and_singletons(Bitboard pieces) noexcept {
+  Score total = 0;
+  Bitboard pieces_in_lines = 0;
+  for (const BitDirection& direction : kBitDirections) {
+    const Bitboard before_next = pieces & direction.backward(pieces);
+    const Bitboard ends = pieces & ~before_next;
+    Bitboard windows = pieces & direction.forward(pieces);
+    pieces_in_lines |= windows | before_next;
+    total += 2 * std::popcount(windows & ends);
+    windows = pieces & direction.forward(windows);
+    for (Score weight = 2; windows != 0; weight *= 2) {
+      total += weight * std::popcount(windows & ends);
+      windows = pieces & direction.forward(windows);
+    }
+  }
+  const Bitboard singletons = pieces & ~pieces_in_lines;
+  return PiecesScore{.total = total + std::popcount(singletons), .singletons = singletons};
+}
+
+[[nodiscard]] inline unsigned extract_row(Bitboard bits, int row) noexcept {
+  return static_cast<unsigned>((bits >> (row * kBoardSize)) & 0x7FU);
+}
+
+[[nodiscard]] inline unsigned extract_col(Bitboard bits, int col) noexcept {
+  return static_cast<unsigned>((((bits >> col) & kFirstColumn) * kColMagic) >> 57U);
+}
+
+[[nodiscard]] inline unsigned extract_main_diag(Bitboard bits, int start, int length) noexcept {
+  return static_cast<unsigned>(
+      (((bits >> start) & kMainDiagMasks[static_cast<std::size_t>(length)]) * kMainDiagMagic) >>
+      57U);
+}
+
+[[nodiscard]] inline unsigned extract_anti_diag6(Bitboard bits, int start, int length) noexcept {
+  return static_cast<unsigned>(
+      (((bits >> start) & kAntiDiagMasks[static_cast<std::size_t>(length)]) * kAntiDiagMagic6) >>
+      58U);
+}
+
+[[nodiscard]] inline unsigned extract_anti_diag7(Bitboard bits) noexcept {
+  return extract_anti_diag6(bits, 6, 6) | static_cast<unsigned>(((bits >> 42U) & 1U) << 6U);
+}
 
 // One player's gains over the legal moves, as the summaries read them.
 struct RankedGains {
-  // The four largest gains, largest first, and 0 for ranks beyond the legal moves.
   std::array<Score, 4> top{};
   Bitboard best_moves = 0;
-  // The number of moves that gain each threshold or more.
-  std::array<std::int64_t, kGainThresholds.size()> reaching{};
+  std::array<std::int64_t, 4> reaching{};
+};
 
-  void add(Score gain, Bitboard move) noexcept {
-    if (gain > top[0]) {
-      best_moves = move;
-    } else if (gain == top[0]) {
-      best_moves |= move;
-    }
-    Score sinking = gain;
-    for (Score& rank : top) {
-      const Score larger = std::max(rank, sinking);
-      sinking = std::min(rank, sinking);
-      rank = larger;
-    }
-    for (std::size_t threshold = 0; threshold < kGainThresholds.size(); ++threshold) {
-      reaching[threshold] += gain >= kGainThresholds[threshold] ? 1 : 0;
+// Computes the 4 threshold bitmasks (gains >= 2, 4, 8, 16) over the 64-byte zero-padded gain
+// array (bytes 49..63 and occupied squares are always 0).
+[[nodiscard]] inline std::array<Bitboard, 4> threshold_masks(
+    const std::array<std::uint8_t, 64>& gains) noexcept {
+  std::array<Bitboard, 4> masks{};
+  // NOLINTBEGIN(portability-simd-intrinsics): scalar fallback covers other architectures.
+#if defined(__AVX2__)
+  const __m256i v0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(gains.data()));
+  const __m256i v1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(gains.data() + 32));
+  const auto ge_mask = [&](std::uint8_t threshold) noexcept -> Bitboard {
+    const __m256i t = _mm256_set1_epi8(static_cast<char>(threshold));
+    const auto lo = static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_max_epu8(v0, t), v0)));
+    const auto hi = static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_max_epu8(v1, t), v1)));
+    return static_cast<Bitboard>(lo) | (static_cast<Bitboard>(hi) << 32U);
+  };
+  masks[0] = ge_mask(2);
+  masks[1] = ge_mask(4);
+  masks[2] = ge_mask(8);
+  masks[3] = ge_mask(16);
+#elif defined(__wasm_simd128__)
+  const v128_t v0 = wasm_v128_load(gains.data());
+  const v128_t v1 = wasm_v128_load(gains.data() + 16);
+  const v128_t v2 = wasm_v128_load(gains.data() + 32);
+  const v128_t v3 = wasm_v128_load(gains.data() + 48);
+  const auto ge_mask = [&](std::uint8_t threshold) noexcept -> Bitboard {
+    const v128_t t = wasm_u8x16_splat(threshold);
+    const auto m0 = static_cast<std::uint64_t>(wasm_i8x16_bitmask(wasm_u8x16_ge(v0, t)));
+    const auto m1 = static_cast<std::uint64_t>(wasm_i8x16_bitmask(wasm_u8x16_ge(v1, t)));
+    const auto m2 = static_cast<std::uint64_t>(wasm_i8x16_bitmask(wasm_u8x16_ge(v2, t)));
+    const auto m3 = static_cast<std::uint64_t>(wasm_i8x16_bitmask(wasm_u8x16_ge(v3, t)));
+    return m0 | (m1 << 16U) | (m2 << 32U) | (m3 << 48U);
+  };
+  masks[0] = ge_mask(2);
+  masks[1] = ge_mask(4);
+  masks[2] = ge_mask(8);
+  masks[3] = ge_mask(16);
+#elif defined(__SSE2__)
+  const __m128i v0 = _mm_load_si128(reinterpret_cast<const __m128i*>(gains.data()));
+  const __m128i v1 = _mm_load_si128(reinterpret_cast<const __m128i*>(gains.data() + 16));
+  const __m128i v2 = _mm_load_si128(reinterpret_cast<const __m128i*>(gains.data() + 32));
+  const __m128i v3 = _mm_load_si128(reinterpret_cast<const __m128i*>(gains.data() + 48));
+  const auto ge_mask = [&](std::uint8_t threshold) noexcept -> Bitboard {
+    const __m128i t = _mm_set1_epi8(static_cast<char>(threshold));
+    const auto m0 =
+        static_cast<std::uint64_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_max_epu8(v0, t), v0)));
+    const auto m1 =
+        static_cast<std::uint64_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_max_epu8(v1, t), v1)));
+    const auto m2 =
+        static_cast<std::uint64_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_max_epu8(v2, t), v2)));
+    const auto m3 =
+        static_cast<std::uint64_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_max_epu8(v3, t), v3)));
+    return m0 | (m1 << 16U) | (m2 << 32U) | (m3 << 48U);
+  };
+  masks[0] = ge_mask(2);
+  masks[1] = ge_mask(4);
+  masks[2] = ge_mask(8);
+  masks[3] = ge_mask(16);
+#else
+  for (int sq = 0; sq < kCellCount; ++sq) {
+    const std::uint8_t g = gains[static_cast<std::size_t>(sq)];
+    if (g >= 2) {
+      const Bitboard bit = Bitboard{1} << sq;
+      masks[0] |= bit;
+      if (g >= 4) {
+        masks[1] |= bit;
+      }
+      if (g >= 8) {
+        masks[2] |= bit;
+      }
+      if (g >= 16) {
+        masks[3] |= bit;
+      }
     }
   }
-};
+#endif
+  // NOLINTEND(portability-simd-intrinsics)
+  return masks;
+}
+
+// Ranks one player's gains from the 64-byte zero-padded gain array: only squares in the highest
+// threshold mask with at least 4 candidates (or all squares with gain >= 2) need scanning.
+[[nodiscard]] inline RankedGains rank_gains_simd(const std::array<std::uint8_t, 64>& gains,
+                                                 Bitboard legal_moves, int legal_count) noexcept {
+  const std::array<Bitboard, 4> masks = threshold_masks(gains);
+  RankedGains ranked;
+  for (std::size_t t = 0; t < 4; ++t) {
+    ranked.reaching[t] = std::popcount(masks[t]);
+  }
+  Bitboard candidates = masks[0];
+  if (ranked.reaching[3] >= 4) {
+    candidates = masks[3];
+  } else if (ranked.reaching[2] >= 4) {
+    candidates = masks[2];
+  } else if (ranked.reaching[1] >= 4) {
+    candidates = masks[1];
+  }
+
+  if (candidates == 0) {
+    ranked.best_moves = legal_moves;
+  } else {
+    for (Bitboard sqs = candidates; sqs != 0; sqs &= sqs - 1) {
+      const int sq = std::countr_zero(sqs);
+      const Bitboard move = Bitboard{1} << sq;
+      const Score gain = gains[static_cast<std::size_t>(sq)];
+      ranked.best_moves = (gain > ranked.top[0] ? Bitboard{0} : ranked.best_moves) |
+                          (gain >= ranked.top[0] ? move : Bitboard{0});
+      Score sinking = gain;
+      for (Score& rank : ranked.top) {
+        const Score larger = std::max(rank, sinking);
+        sinking = std::min(rank, sinking);
+        rank = larger;
+      }
+    }
+  }
+  const int filled = static_cast<int>(ranked.reaching[0]);
+  const int ranked_count = std::min(legal_count, 4);
+  for (int rank = filled; rank < ranked_count; ++rank) {
+    ranked.top[static_cast<std::size_t>(rank)] = 1;
+  }
+  return ranked;
+}
 
 // How much the two-ply closure's choice (the move that gains the most for the side to move, less
 // the opponent's best reply after it) takes from the opponent's best reply. Only taking the
@@ -322,34 +552,6 @@ struct RankedGains {
   const Score taking_best_reply = own_gain_at_best_reply - opponent.top[1];
   const Score taking_elsewhere = best_elsewhere - opponent.top[0];
   return taking_best_reply > taking_elsewhere ? denial : 0;
-}
-
-// The 19 summaries in the order of their weights: the side to move's four largest gains, the
-// opponent's, the number of moves that gain each threshold or more for the side to move, then
-// for the opponent, whether a move is best for both, whether the opponent's best move is
-// unique, and the closure's denial.
-[[nodiscard]] std::array<std::int64_t, kGainSummaryCount> gain_summaries(
-    const RankedGains& own, const RankedGains& opponent, Bitboard legal_moves,
-    Score own_gain_at_best_reply) noexcept {
-  std::array<std::int64_t, kGainSummaryCount> summaries{};
-  std::size_t next = 0;
-  for (const Score gain : own.top) {
-    summaries[next++] = gain;
-  }
-  for (const Score gain : opponent.top) {
-    summaries[next++] = gain;
-  }
-  for (const std::int64_t count : own.reaching) {
-    summaries[next++] = count;
-  }
-  for (const std::int64_t count : opponent.reaching) {
-    summaries[next++] = count;
-  }
-  summaries[next++] = (own.best_moves & opponent.best_moves) != 0 ? 1 : 0;
-  summaries[next++] = std::has_single_bit(opponent.best_moves) ? 1 : 0;
-  summaries[next++] = denied_reply(own, opponent, legal_moves, own_gain_at_best_reply);
-  assert(next == summaries.size());
-  return summaries;
 }
 
 // The knots around a ply, and the ply's distance to each.
@@ -382,83 +584,200 @@ template <std::size_t KnotCount>
   return negative ? -rounded : rounded;
 }
 
-// mcts-v1's addition to the value logit. Each part sums its inputs times the weights of the two
-// knots around the ply, each weight scaled by the ply's distance to the other knot, and divides
-// the sum by the knots' distance once, as minimax's pattern-gain does.
-[[nodiscard]] std::int64_t pattern_value(
-    const Position& position, const std::array<std::int64_t, kGainSummaryCount>& summaries,
-    const ValuePatternParameters& weights) noexcept {
-  const int ply = position.ply();
-  const Bracket lines = bracket(kLineKnots, ply);
-  const std::size_t lower_line = lines.lower * kLinePatternOrbitCount;
-  const std::size_t upper_line = lower_line + kLinePatternOrbitCount;
-  std::int64_t line_sum = 0;
-  for (const std::uint16_t orbit : line_orbits(position)) {
-    line_sum += (lines.to_upper * weights.line[lower_line + orbit]) +
-                (lines.from_lower * weights.line[upper_line + orbit]);
-  }
+// Exact lookup table of std::exp(-delta / kLogitScale) for delta in [0, kExpNegTableSize),
+// initialized once with std::exp so every entry matches it bit-for-bit on this platform.
+constexpr std::size_t kExpNegTableSize = 4096;
 
-  const Bracket gains = bracket(kGainKnots, ply);
-  const std::size_t lower_gain = gains.lower * kGainSummaryCount;
-  const std::size_t upper_gain = lower_gain + kGainSummaryCount;
-  std::int64_t gain_sum = 0;
-  for (std::size_t summary = 0; summary < summaries.size(); ++summary) {
-    gain_sum += summaries[summary] * ((gains.to_upper * weights.gain[lower_gain + summary]) +
-                                      (gains.from_lower * weights.gain[upper_gain + summary]));
-  }
-  return rounded_divide(line_sum, lines.span) + rounded_divide(gain_sum, gains.span);
+[[nodiscard]] const std::array<double, kExpNegTableSize>& exp_neg_table() noexcept {
+  static const std::array<double, kExpNegTableSize> table = [] {
+    std::array<double, kExpNegTableSize> values{};
+    for (std::size_t delta = 0; delta < kExpNegTableSize; ++delta) {
+      values[delta] = std::exp(-static_cast<double>(delta) / kLogitScale);
+    }
+    return values;
+  }();
+  return table;
 }
 
-// mcts-v0's evaluation, and with ValuePatterns mcts-v1's, which also ranks the gains it computes
-// for the policy and adds the value patterns' weights.
-template <bool ValuePatterns>
-[[nodiscard]] NetOutput evaluate_one(const Position& position, int handicap_half_points,
-                                     const MctsNetParameters& parameters,
-                                     const ValuePatternParameters* value_patterns) noexcept {
-  const Bitboard legal_moves = position.legal_moves();
-  assert(legal_moves != 0);
-  const int ply = position.ply();
-  const std::size_t phase = phase_of_ply(ply);
-  const bool player_one = position.side_to_move() == Player::kOne;
+[[nodiscard]] inline double exp_neg_logit(std::int64_t delta) noexcept {
+  if (delta >= 0 && delta < static_cast<std::int64_t>(kExpNegTableSize)) [[likely]] {
+    return exp_neg_table()[static_cast<std::size_t>(delta)];
+  }
+  return std::exp(-static_cast<double>(delta) / kLogitScale);
+}
 
-  NetOutput output;
-  [[maybe_unused]] RankedGains own_ranked;
-  [[maybe_unused]] RankedGains opponent_ranked;
-  [[maybe_unused]] std::array<Score, kCellCount> own_gains;
-  for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
-    const int square = std::countr_zero(squares);
-    const ScoreByPlayer gains = position.score_gains_unchecked(square);
-    const Score own = player_one ? gains.player_one : gains.player_two;
-    const Score opponent = player_one ? gains.player_two : gains.player_one;
-    output.policy_logits[static_cast<std::size_t>(square)] =
-        parameters.square_class[(phase * kSquareClassCount) +
-                                kSquareClasses[static_cast<std::size_t>(square)]] +
-        (parameters.own_gain[phase] * own) + (parameters.opponent_gain[phase] * opponent);
-    if constexpr (ValuePatterns) {
-      const Bitboard move = Bitboard{1} << square;
-      own_ranked.add(own, move);
-      opponent_ranked.add(opponent, move);
-      own_gains[static_cast<std::size_t>(square)] = own;
+// Accumulates directional gains for empty cells in `adj` adjacent to `stones_line` along a line.
+inline void accumulate_line_gains(unsigned stones_line, unsigned adj, unsigned singletons_line,
+                                  int start, int stride,
+                                  std::array<std::uint8_t, 64>& gains) noexcept {
+  while (adj != 0) {
+    const int offset = std::countr_zero(adj);
+    adj &= adj - 1U;
+    const LineGainEntry entry = kLineGainTable[static_cast<std::size_t>(offset)][stones_line];
+    const int lost_singletons = std::popcount(singletons_line & entry.unit_neighbors);
+    const std::size_t cell = static_cast<std::size_t>(start) +
+                             (static_cast<std::size_t>(offset) * static_cast<std::size_t>(stride));
+    gains[cell] = static_cast<std::uint8_t>(gains[cell] + entry.gain - lost_singletons);
+  }
+}
+
+struct LineSums {
+  std::int32_t lo = 0;
+  std::int32_t hi = 0;
+};
+
+template <bool ValuePatterns, bool NeedGains, typename LineWeights>
+[[nodiscard, gnu::always_inline]] inline LineSums scan_all_lines(
+    Bitboard own, Bitboard opp, Bitboard own_singletons, Bitboard opp_singletons,
+    const LineWeights* line_weights, std::array<std::uint8_t, 64>& own_gains,
+    std::array<std::uint8_t, 64>& opp_gains) noexcept {
+  LineSums sums;
+  const Bitboard occupied = own | opp;
+
+  const auto process = [&]<typename Extract>(int start, int stride, int length,
+                                             Bitboard occ_line_nonzero,
+                                             Extract&& extract) noexcept {
+    if (occ_line_nonzero == 0) {
+      if constexpr (ValuePatterns) {
+        const auto pair = (*line_weights)[kFirstPatterns[static_cast<std::size_t>(length)]];
+        sums.lo += pair.lower;
+        sums.hi += pair.upper;
+      }
+      return;
     }
+    const unsigned m_own = extract(own);
+    const unsigned m_opp = extract(opp);
+    if constexpr (ValuePatterns) {
+      const std::size_t pattern = kFirstPatterns[static_cast<std::size_t>(length)] +
+                                  kBitsToTernary[m_own] + (2U * kBitsToTernary[m_opp]);
+      const auto pair = (*line_weights)[pattern];
+      sums.lo += pair.lower;
+      sums.hi += pair.upper;
+    }
+    if constexpr (NeedGains) {
+      const unsigned empty_line = ((1U << length) - 1U) & ~(m_own | m_opp);
+      if (empty_line != 0) {
+        if (const unsigned adj = ((m_own << 1U) | (m_own >> 1U)) & empty_line; adj != 0) {
+          accumulate_line_gains(m_own, adj, extract(own_singletons), start, stride, own_gains);
+        }
+        if (const unsigned adj = ((m_opp << 1U) | (m_opp >> 1U)) & empty_line; adj != 0) {
+          accumulate_line_gains(m_opp, adj, extract(opp_singletons), start, stride, opp_gains);
+        }
+      }
+    }
+  };
+
+  for (int row = 0; row < kBoardSize; ++row) {
+    const Bitboard occ = (occupied >> (row * kBoardSize)) & 0x7FU;
+    process(row * kBoardSize, 1, kBoardSize, occ,
+            [row](Bitboard b) noexcept { return extract_row(b, row); });
   }
+  for (int col = 0; col < kBoardSize; ++col) {
+    const Bitboard occ = (occupied >> col) & kFirstColumn;
+    process(col, kBoardSize, kBoardSize, occ,
+            [col](Bitboard b) noexcept { return extract_col(b, col); });
+  }
+  for (int start = 0; start < kBoardSize - 1; ++start) {
+    const int length = kBoardSize - start;
+    const Bitboard occ = (occupied >> start) & kMainDiagMasks[static_cast<std::size_t>(length)];
+    process(start, kBoardSize + 1, length, occ,
+            [start, length](Bitboard b) noexcept { return extract_main_diag(b, start, length); });
+  }
+  for (int row = 1; row < kBoardSize - 1; ++row) {
+    const int start = row * kBoardSize;
+    const int length = kBoardSize - row;
+    const Bitboard occ = (occupied >> start) & kMainDiagMasks[static_cast<std::size_t>(length)];
+    process(start, kBoardSize + 1, length, occ,
+            [start, length](Bitboard b) noexcept { return extract_main_diag(b, start, length); });
+  }
+  {
+    const Bitboard occ =
+        ((occupied >> (kBoardSize - 1)) & kAntiDiagMasks[6]) | ((occupied >> 42U) & 1U);
+    process(kBoardSize - 1, kBoardSize - 1, kBoardSize, occ,
+            [](Bitboard b) noexcept { return extract_anti_diag7(b); });
+  }
+  for (int start = 1; start < kBoardSize - 1; ++start) {
+    const int cell = kBoardSize - 1 - start;
+    const int length = kBoardSize - start;
+    const Bitboard occ = (occupied >> cell) & kAntiDiagMasks[static_cast<std::size_t>(length)];
+    process(cell, kBoardSize - 1, length, occ,
+            [cell, length](Bitboard b) noexcept { return extract_anti_diag6(b, cell, length); });
+  }
+  for (int row = 1; row < kBoardSize - 1; ++row) {
+    const int cell = (row * kBoardSize) + (kBoardSize - 1);
+    const int length = kBoardSize - row;
+    const Bitboard occ = (occupied >> cell) & kAntiDiagMasks[static_cast<std::size_t>(length)];
+    process(cell, kBoardSize - 1, length, occ,
+            [cell, length](Bitboard b) noexcept { return extract_anti_diag6(b, cell, length); });
+  }
+  return sums;
+}
+
+template <bool ValuePatterns>
+[[nodiscard, gnu::always_inline]] inline std::int32_t compute_value_logit(
+    int ply, Score margin, const MctsNetParameters& parameters, const Bracket& line_bracket,
+    std::int32_t line_sum_lo, std::int32_t line_sum_hi, const RankedGains& own_ranked,
+    const RankedGains& opponent_ranked, Bitboard legal_moves, Score own_gain_at_best_reply,
+    const std::array<std::int32_t, kGainSummaryCount>* gain_weights) noexcept {
   const auto value_ply = static_cast<std::size_t>(ply);
+  std::int64_t value = parameters.value_intercept[value_ply] +
+                       (std::int64_t{parameters.value_slope[value_ply]} * margin);
   if constexpr (ValuePatterns) {
-    const Score own_gain_at_best_reply =
-        own_gains[static_cast<std::size_t>(std::countr_zero(opponent_ranked.best_moves))];
-    const std::int64_t value = parameters.value_intercept[value_ply] +
-                               (std::int64_t{parameters.value_slope[value_ply]} *
-                                side_to_move_margin(position, handicap_half_points)) +
-                               pattern_value(position,
-                                             gain_summaries(own_ranked, opponent_ranked,
-                                                            legal_moves, own_gain_at_best_reply),
-                                             *value_patterns);
-    output.value_logit = static_cast<std::int32_t>(value);
-  } else {
-    output.value_logit =
-        parameters.value_intercept[value_ply] +
-        (parameters.value_slope[value_ply] * side_to_move_margin(position, handicap_half_points));
+    const std::int64_t line_sum =
+        (line_bracket.to_upper * line_sum_lo) + (line_bracket.from_lower * line_sum_hi);
+    const auto& gw = *gain_weights;
+    std::int64_t gain_sum = 0;
+    for (std::size_t i = 0; i < 4; ++i) {
+      gain_sum += std::int64_t{own_ranked.top[i]} * gw[i];
+      gain_sum += std::int64_t{opponent_ranked.top[i]} * gw[4 + i];
+      gain_sum += own_ranked.reaching[i] * gw[8 + i];
+      gain_sum += opponent_ranked.reaching[i] * gw[12 + i];
+    }
+    if ((own_ranked.best_moves & opponent_ranked.best_moves) != 0) {
+      gain_sum += gw[16];
+    }
+    if (std::has_single_bit(opponent_ranked.best_moves)) {
+      gain_sum += gw[17];
+    }
+    gain_sum +=
+        denied_reply(own_ranked, opponent_ranked, legal_moves, own_gain_at_best_reply) * gw[18];
+    const Bracket gains_bracket = bracket(kGainKnots, ply);
+    value +=
+        rounded_divide(line_sum, line_bracket.span) + rounded_divide(gain_sum, gains_bracket.span);
   }
-  return output;
+  return static_cast<std::int32_t>(value);
+}
+
+inline void normalize_priors(const std::array<double, kCellCount>& weights, std::size_t move_count,
+                             double total, std::array<float, kCellCount>& priors) noexcept {
+  std::size_t i = 0;
+  // NOLINTBEGIN(portability-simd-intrinsics): scalar tail covers other architectures.
+#if defined(__AVX2__)
+  const __m256d v_total = _mm256_set1_pd(total);
+  for (; i + 4 <= move_count; i += 4) {
+    const __m256d w = _mm256_loadu_pd(&weights[i]);
+    const __m128 p = _mm256_cvtpd_ps(_mm256_div_pd(w, v_total));
+    _mm_storeu_ps(&priors[i], p);
+  }
+#elif defined(__wasm_simd128__)
+  const v128_t v_total = wasm_f64x2_splat(total);
+  for (; i + 2 <= move_count; i += 2) {
+    const v128_t w = wasm_v128_load(&weights[i]);
+    const v128_t p = wasm_f32x4_demote_f64x2_zero(wasm_f64x2_div(w, v_total));
+    wasm_v128_store64_lane(&priors[i], p, 0);
+  }
+#elif defined(__SSE2__)
+  const __m128d v_total = _mm_set1_pd(total);
+  for (; i + 2 <= move_count; i += 2) {
+    const __m128d w = _mm_loadu_pd(&weights[i]);
+    const __m128 p = _mm_cvtpd_ps(_mm_div_pd(w, v_total));
+    _mm_storel_pi(reinterpret_cast<__m64*>(&priors[i]), p);
+  }
+#endif
+  // NOLINTEND(portability-simd-intrinsics)
+  for (; i < move_count; ++i) {
+    priors[i] = static_cast<float>(weights[i] / total);
+  }
 }
 
 }  // namespace
@@ -473,7 +792,37 @@ MctsNet::MctsNet(std::string sha256, minimax::NetMetadata metadata,
                  const MctsNetParameters& parameters)
     : sha256_(std::move(sha256)),
       metadata_(std::move(metadata)),
-      parameters_(checked_contents(parameters)) {}
+      parameters_(checked_contents(parameters)) {
+  for (std::size_t phase = 0; phase < kPhaseCount; ++phase) {
+    for (std::size_t sq = 0; sq < kCellCount; ++sq) {
+      tables_.square_class[phase][sq] =
+          parameters_.square_class[(phase * kSquareClassCount) + kSquareClasses[sq]];
+    }
+  }
+  if (parameters_.value_patterns.has_value()) {
+    const ValuePatternParameters& vp = *parameters_.value_patterns;
+    for (std::size_t seg = 0; seg < kLineKnots.size() - 1; ++seg) {
+      const std::size_t lo_base = seg * kLinePatternOrbitCount;
+      const std::size_t hi_base = lo_base + kLinePatternOrbitCount;
+      for (std::size_t pattern = 0; pattern < kLinePatternCount; ++pattern) {
+        const std::uint16_t orbit = kLinePatternOrbits[pattern];
+        tables_.line[seg][pattern] = LineWeightPair{
+            .lower = vp.line[lo_base + orbit],
+            .upper = vp.line[hi_base + orbit],
+        };
+      }
+    }
+    for (int ply = 0; ply < static_cast<int>(kValuePlyCount); ++ply) {
+      const Bracket gains = bracket(kGainKnots, ply);
+      const std::size_t lo_base = gains.lower * kGainSummaryCount;
+      const std::size_t hi_base = lo_base + kGainSummaryCount;
+      for (std::size_t s = 0; s < kGainSummaryCount; ++s) {
+        tables_.gain[static_cast<std::size_t>(ply)][s] = static_cast<std::int32_t>(
+            (gains.to_upper * vp.gain[lo_base + s]) + (gains.from_lower * vp.gain[hi_base + s]));
+      }
+    }
+  }
+}
 
 std::string_view MctsNet::name() const noexcept { return metadata_value("name"); }
 
@@ -487,17 +836,161 @@ void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput>
                        int handicap_half_points) const {
   assert(positions.size() == outputs.size());
   assert(std::abs(handicap_half_points) <= kLargestNetHandicapHalfPoints);
-  if (const std::optional<ValuePatternParameters>& patterns = parameters_.value_patterns;
-      patterns.has_value()) {
-    for (std::size_t index = 0; index < positions.size(); ++index) {
-      outputs[index] =
-          evaluate_one<true>(positions[index], handicap_half_points, parameters_, &*patterns);
+  const bool value_patterns = parameters_.value_patterns.has_value();
+  for (std::size_t index = 0; index < positions.size(); ++index) {
+    const Position& position = positions[index];
+    const Bitboard legal_moves = position.legal_moves();
+    assert(legal_moves != 0);
+    const int ply = position.ply();
+    const std::size_t phase = phase_of_ply(ply);
+    const Player stm = position.side_to_move();
+    const Bitboard own = position.board().bits(stm);
+    const Bitboard opp = position.board().bits(opponent(stm));
+    const Score margin = side_to_move_margin(position, handicap_half_points);
+
+    NetOutput output;
+    const auto& sq_class = tables_.square_class[phase];
+    const Score own_w = parameters_.own_gain[phase];
+    const Score opp_w = parameters_.opponent_gain[phase];
+    const bool is_p1 = stm == Player::kOne;
+    if (value_patterns) {
+      const Bracket lines = bracket(kLineKnots, ply);
+      alignas(32) std::array<std::uint8_t, 64> own_gains{};
+      alignas(32) std::array<std::uint8_t, 64> opp_gains{};
+      const LineSums sums = scan_all_lines<true, false>(own, opp, 0, 0, &tables_.line[lines.lower],
+                                                        own_gains, opp_gains);
+      for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
+        const int square = std::countr_zero(squares);
+        const auto sq = static_cast<std::size_t>(square);
+        const ScoreByPlayer gains = position.score_gains_unchecked(square);
+        const Score own_g = is_p1 ? gains.player_one : gains.player_two;
+        const Score opp_g = is_p1 ? gains.player_two : gains.player_one;
+        own_gains[sq] = static_cast<std::uint8_t>(own_g);
+        opp_gains[sq] = static_cast<std::uint8_t>(opp_g);
+        output.policy_logits[sq] = sq_class[sq] + (own_w * own_g) + (opp_w * opp_g);
+      }
+      const int legal_count = kCellCount - ply;
+      const RankedGains own_ranked = rank_gains_simd(own_gains, legal_moves, legal_count);
+      const RankedGains opponent_ranked = rank_gains_simd(opp_gains, legal_moves, legal_count);
+      const auto opp_best_sq =
+          static_cast<std::size_t>(std::countr_zero(opponent_ranked.best_moves));
+      output.value_logit = compute_value_logit<true>(
+          ply, margin, parameters_, lines, sums.lo, sums.hi, own_ranked, opponent_ranked,
+          legal_moves, own_gains[opp_best_sq], &tables_.gain[static_cast<std::size_t>(ply)]);
+    } else {
+      for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
+        const int square = std::countr_zero(squares);
+        const auto sq = static_cast<std::size_t>(square);
+        const ScoreByPlayer gains = position.score_gains_unchecked(square);
+        const Score own_g = is_p1 ? gains.player_one : gains.player_two;
+        const Score opp_g = is_p1 ? gains.player_two : gains.player_one;
+        output.policy_logits[sq] = sq_class[sq] + (own_w * own_g) + (opp_w * opp_g);
+      }
+      output.value_logit =
+          compute_value_logit<false>(ply, margin, parameters_, Bracket{}, 0, 0, RankedGains{},
+                                     RankedGains{}, legal_moves, 0, nullptr);
     }
+    outputs[index] = output;
+  }
+}
+
+namespace {
+
+template <bool ValuePatterns, bool WithPolicy, typename Tables>
+inline void evaluate_leaf_impl(Bitboard player_one, Bitboard player_two, Player side_to_move,
+                               int ply, int handicap_half_points,
+                               const MctsNetParameters& parameters, const Tables& tables,
+                               LeafEvaluation& out) noexcept {
+  const Bitboard legal_moves = kBoardMask & ~(player_one | player_two);
+  assert(legal_moves != 0);
+  const bool is_p1 = side_to_move == Player::kOne;
+  const Bitboard own = is_p1 ? player_one : player_two;
+  const Bitboard opp = is_p1 ? player_two : player_one;
+  const PiecesScore own_s = score_and_singletons(own);
+  const PiecesScore opp_s = score_and_singletons(opp);
+  const Score margin =
+      (2 * (own_s.total - opp_s.total)) + (is_p1 ? -handicap_half_points : handicap_half_points);
+
+  if constexpr (!ValuePatterns && !WithPolicy) {
+    out.value_logit =
+        compute_value_logit<false>(ply, margin, parameters, Bracket{}, 0, 0, RankedGains{},
+                                   RankedGains{}, legal_moves, 0, nullptr);
+    out.move_count = 0;
+    return;
+  }
+
+  const Bracket lines = ValuePatterns ? bracket(kLineKnots, ply) : Bracket{};
+  alignas(32) std::array<std::uint8_t, 64> own_gains{};
+  alignas(32) std::array<std::uint8_t, 64> opp_gains{};
+  const LineSums sums = scan_all_lines<ValuePatterns, true>(
+      own, opp, own_s.singletons, opp_s.singletons,
+      ValuePatterns ? &tables.line[lines.lower] : nullptr, own_gains, opp_gains);
+
+  std::size_t move_count = 0;
+  if constexpr (WithPolicy) {
+    const std::size_t phase = phase_of_ply(ply);
+    const auto& sq_class = tables.square_class[phase];
+    const Score own_w = parameters.own_gain[phase];
+    const Score opp_w = parameters.opponent_gain[phase];
+    std::array<std::int32_t, kCellCount> logits;
+    std::int32_t highest = std::numeric_limits<std::int32_t>::min();
+    for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
+      const int square = std::countr_zero(squares);
+      const auto sq = static_cast<std::size_t>(square);
+      const Score own_g = own_gains[sq] == 0 ? 1 : own_gains[sq];
+      const Score opp_g = opp_gains[sq] == 0 ? 1 : opp_gains[sq];
+      const std::int32_t logit = sq_class[sq] + (own_w * own_g) + (opp_w * opp_g);
+      out.moves[move_count] = static_cast<std::uint8_t>(square);
+      logits[move_count] = logit;
+      highest = std::max(highest, logit);
+      ++move_count;
+    }
+    std::array<double, kCellCount> weights;
+    double total = 0.0;
+    for (std::size_t i = 0; i < move_count; ++i) {
+      const double w = exp_neg_logit(std::int64_t{highest} - std::int64_t{logits[i]});
+      weights[i] = w;
+      total += w;
+    }
+    normalize_priors(weights, move_count, total, out.priors);
+  }
+  out.move_count = move_count;
+
+  if constexpr (ValuePatterns) {
+    const int legal_count = kCellCount - ply;
+    const RankedGains own_ranked = rank_gains_simd(own_gains, legal_moves, legal_count);
+    const RankedGains opponent_ranked = rank_gains_simd(opp_gains, legal_moves, legal_count);
+    const auto opp_best_sq = static_cast<std::size_t>(std::countr_zero(opponent_ranked.best_moves));
+    const Score own_at_best = own_gains[opp_best_sq] == 0 ? 1 : own_gains[opp_best_sq];
+    out.value_logit = compute_value_logit<true>(
+        ply, margin, parameters, lines, sums.lo, sums.hi, own_ranked, opponent_ranked, legal_moves,
+        own_at_best, &tables.gain[static_cast<std::size_t>(ply)]);
   } else {
-    for (std::size_t index = 0; index < positions.size(); ++index) {
-      outputs[index] =
-          evaluate_one<false>(positions[index], handicap_half_points, parameters_, nullptr);
+    out.value_logit =
+        compute_value_logit<false>(ply, margin, parameters, Bracket{}, 0, 0, RankedGains{},
+                                   RankedGains{}, legal_moves, 0, nullptr);
+  }
+}
+
+}  // namespace
+
+void MctsNet::evaluate_leaf(Bitboard player_one, Bitboard player_two, Player side_to_move, int ply,
+                            int handicap_half_points, bool with_policy,
+                            LeafEvaluation& out) const noexcept {
+  if (parameters_.value_patterns.has_value()) {
+    if (with_policy) [[likely]] {
+      evaluate_leaf_impl<true, true>(player_one, player_two, side_to_move, ply,
+                                     handicap_half_points, parameters_, tables_, out);
+    } else {
+      evaluate_leaf_impl<true, false>(player_one, player_two, side_to_move, ply,
+                                      handicap_half_points, parameters_, tables_, out);
     }
+  } else if (with_policy) {
+    evaluate_leaf_impl<false, true>(player_one, player_two, side_to_move, ply, handicap_half_points,
+                                    parameters_, tables_, out);
+  } else {
+    evaluate_leaf_impl<false, false>(player_one, player_two, side_to_move, ply,
+                                     handicap_half_points, parameters_, tables_, out);
   }
 }
 
@@ -521,7 +1014,7 @@ std::array<float, kCellCount> policy_priors(const NetOutput& output,
   for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
     const auto square = static_cast<std::size_t>(std::countr_zero(squares));
     weights[square] =
-        std::exp(static_cast<double>(output.policy_logits[square] - highest) / kLogitScale);
+        exp_neg_logit(std::int64_t{highest} - std::int64_t{output.policy_logits[square]});
     total += weights[square];
   }
 
@@ -534,7 +1027,7 @@ std::array<float, kCellCount> policy_priors(const NetOutput& output,
 }
 
 double value_win_chance(std::int32_t value_logit) noexcept {
-  return 1.0 / (1.0 + std::exp(-static_cast<double>(value_logit) / kLogitScale));
+  return 1.0 / (1.0 + exp_neg_logit(std::int64_t{value_logit}));
 }
 
 std::span<const std::string_view> supported_mcts_net_designs() noexcept {

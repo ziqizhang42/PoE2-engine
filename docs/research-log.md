@@ -4,6 +4,35 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-13: where did MCTS spend its time, and how much faster can it search with the same results?
+
+Profiled natively on 0.17.0 (`perf record`, one thread, 64 MiB tree, searches of 1 s), PUCT with its net spent 58% of its time choosing children, comparing every child of each node on its way down with scalar divisions, the unvisited ones too; 12 to 17% making moves in a copy of the position; 11 to 12% in the net; 4 to 7% pruning; and 2 to 3% in `exp`. UCB1 with random playouts spent 73% choosing children, each square root a library call because it may set `errno`, and about 7% each playing out and making moves. In WebAssembly there was one more cause. Link-time optimization and Binaryen had inlined both searches into `Analyzer::analyze`, one function of 214 KB (the next largest is 18 KB), which browsers run unoptimized for much of a search on a new engine: Node's first search of a new engine ran 0.337M simulations a second, 0.420M once optimized, and 0.320M with its baseline compiler alone. The harness creates a new engine for every search, as a site does for its first analysis.
+
+These changes were kept, each only once searches with a fixed number of simulations returned what they returned before:
+
+- PUCT adds a position's children unsorted, with the one of highest prior first, and the next selection there takes it at once. The selection after that sorts the rest by prior once, which a bit of the node records, and from then on a selection stops at the first unvisited child, since no later unvisited child can score higher. A child whose `c × prior` is at most 2e-6 does not stop it: values that small could round to a tie between different priors, which the full scan breaks by square. Sorting every node's children when they are added cost more than it saved (0.59M a second against 0.67M), because most nodes are visited once or never.
+- Both searches go down the tree on the players' bitboards instead of making moves in a position, and the net judges a leaf from the bitboards, with tables of each line's patterns and gains computed when the net loads and a table of the 4,096 smallest `exp` terms computed by `std::exp` itself.
+- Choosing a child compares four children at a time with AVX2 natively (two with SSE2 where there is no AVX2, as in the debug build) and two in WebAssembly, with the scalar code's operations in its order, so every value is the same double. `-fno-math-errno` makes a square root one instruction.
+- Pruning marks a node's children as a range of bits and compacts the tree by scanning words.
+- In WebAssembly the search loops call one simulation through a volatile function pointer, which Binaryen cannot inline (`[[gnu::noinline]]` alone was ignored), so the function that runs most stays small and is optimized within milliseconds. Calling batches of 16 simulations delayed that (Node's first search 0.631M against 0.694M).
+- Comparing children eight at a time with AVX-512 was slower on this machine's Zen 4 (PUCT 0.68M against 0.95M) and was dropped.
+
+The results stayed the same. 614 native searches from `holdout-v2` openings in 10 settings, and 108 late-game positions of 16 to 48 stones in 9 settings (PUCT at three `c`, a 1 MiB tree, the `mcts-v0` net, UCB1 with playouts for the win and the margin, with MCTS's net, and with minimax's), each on new and on continued trees, returned line for line what 0.17.0's `poe2_mcts` returns, in the release build and in the debug build. The package returned exactly what 0.17.0's returns in 5,128 analyses: all 4,006 `holdout-v2` openings and `d4 c3`, the late positions on new and continued trees, handicaps from 0 to 200 half-points, a 1 MiB tree, random playouts, and minimax.
+
+Simulations a second on one thread, medians of 9 searches of 1,000 ms (11 in Chromium and WebKit, two sessions of 9 in Firefox), each on a new engine, in parentheses against 0.17.0 in the same runs:
+
+| | net, `d4 c3` | net, 10 stones | playouts, `d4 c3` | playouts, 10 stones |
+|---|---:|---:|---:|---:|
+| native release build | 0.97M (1.88) | 1.02M (1.90) | 1.45M (1.45) | 1.40M (1.39) |
+| Node 24 | 0.71M (1.67) | 0.75M (1.68) | 1.34M (1.41) | 1.34M (1.40) |
+| Chromium 151 | 0.69M (1.82) | 0.73M (1.87) | 1.30M (1.43) | 1.32M (1.43) |
+| Firefox 153 (Mozilla) | 0.70M (2.08) | 0.73M (2.09) | 1.29M (1.42) | 1.31M (1.43) |
+| WebKit 26.5 | 0.68M (2.09) | 0.72M (2.18) | 1.31M (1.58) | 1.33M (1.66) |
+
+The browsers now run the net's search at 0.70 to 0.73 of native speed, where 0.17.0's ran at 0.62 to 0.74, and random playouts at 0.89 to 0.92. Four native threads with the net ran 1.66M after `d4 c3` and 1.81M after 10 stones (medians of 10, 256 MiB tree), 1.26 and 1.25 times 0.17.0's: the threads gained less than one thread did, so four now run 1.7 times one thread's simulations, where they ran 2.5 times.
+
+Minimax's code did not change, but it is in the same engine file. In Chromium and in Firefox 153 and 162 it searched as fast as with 0.17.0 (0.995 to 1.007). In WebKit after `d4 c3` it searched 0.988 to 0.999 of 0.17.0's positions in 8 comparisons of 11 and 21 rounds, and after 10 stones 0.994 to 1.003. In Node, one package a process under `perf stat` (8 pairs of 20 million positions at each of three positions), it searched 0.991 to 0.998 of 0.17.0's positions, running the same number of instructions to four digits in 0.3 to 0.6% more cycles. The engine file's static data grew by 864 bytes, which moves every address of the memory after it. The same instructions taking more cycles fits a change in where the data lies, but that is not shown.
+
 ## 2026-12-13: does 0.17.0's package search as fast as 0.16.0's?
 
 Yes, minimax and random playouts, which return what 0.16.0 returned. One thread of minimax, 0.17.0's

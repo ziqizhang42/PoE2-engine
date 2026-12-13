@@ -104,6 +104,18 @@ class Budget final {
   std::optional<std::uint64_t> depth_;
 };
 
+#ifdef __EMSCRIPTEN__
+// One simulation, which the search loops below call through a volatile function pointer in
+// WebAssembly. Binaryen inlines a function with one caller whatever its attributes, and inlined
+// into Analyzer::analyze the search made one function of over 200 KB, which browsers optimize
+// only after much of a search: on a new engine Node ran half as many simulations. A small
+// function called many times is optimized within milliseconds.
+template <typename Tree>
+[[gnu::noinline]] bool run_one_simulation_indirect(Tree& tree) {
+  return tree.run_simulation();
+}
+#endif
+
 // Runs the tree's simulations until the budget, which counts the root's visits, is spent or its
 // depth is reached, reporting to the sink as ProgressSink describes, and returns the tree's
 // result. A reused tree already has a best move, so it is reported after the first simulation,
@@ -112,11 +124,18 @@ class Budget final {
 template <typename Tree>
 [[nodiscard]] SearchResult run_search(Tree& tree, const Budget& budget,
                                       const ProgressSink& progress) {
+#ifdef __EMSCRIPTEN__
+  bool (*volatile step)(Tree&) = &run_one_simulation_indirect<Tree>;
+#endif
   Clock::time_point last_report = Clock::now();
   bool report_reused = tree.reused_visits() > 0;
   while (!budget.exhausted(tree.reused_visits() + tree.simulations()) &&
          !budget.deep_enough(tree.depth_sum(), tree.simulations())) {
+#ifdef __EMSCRIPTEN__
+    const bool best_move_changed = step(tree);
+#else
     const bool best_move_changed = tree.run_simulation();
+#endif
     if (!progress) {
       continue;
     }
@@ -215,6 +234,9 @@ class OnThreads final {
     // when a report or a pruning throws.
     const Release release{*this};
     Worker& own = *workers.front();
+#ifdef __EMSCRIPTEN__
+    bool (*volatile step)(Tree&, Worker&, std::uint64_t) = &simulate_step;
+#endif
     Clock::time_point last_report = Clock::now();
     bool report_reused = tree_.reused_visits() > 0;
     for (std::uint64_t simulations = 0;; ++simulations) {
@@ -225,9 +247,15 @@ class OnThreads final {
           (budget.out_of_time() || deep_enough(budget, workers))) {
         break;
       }
+#ifdef __EMSCRIPTEN__
+      if (!step(tree_, own, limit)) {
+        break;
+      }
+#else
       if (!tree_.simulate_on_threads(own, limit)) {
         break;
       }
+#endif
       if (!progress) {
         continue;
       }
@@ -250,6 +278,12 @@ class OnThreads final {
   }
 
  private:
+#ifdef __EMSCRIPTEN__
+  [[gnu::noinline]] static bool simulate_step(Tree& tree, Worker& worker, std::uint64_t limit) {
+    return tree.simulate_on_threads(worker, limit);
+  }
+#endif
+
   struct Release {
     explicit Release(OnThreads& owner) noexcept : threads{owner} {}
     Release(const Release&) = delete;
@@ -387,6 +421,18 @@ class KeptNodes final {
 
   void keep(std::uint32_t node) noexcept { words_[node / 64] |= bit(node); }
 
+  // Marks [first, first + count) as kept; requires 0 < count <= 64.
+  void keep_range(std::uint32_t first, std::uint32_t count) noexcept {
+    const std::size_t word_index = first / 64;
+    const unsigned offset = first % 64;
+    const std::uint64_t mask =
+        count == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << count) - std::uint64_t{1};
+    words_[word_index] |= mask << offset;
+    if (offset + count > 64) {
+      words_[word_index + 1] |= mask >> (64 - offset);
+    }
+  }
+
   // Counts the kept nodes, after the last keep() and before the first new_index().
   void count() noexcept {
     std::uint32_t total = 0;
@@ -400,6 +446,9 @@ class KeptNodes final {
   [[nodiscard]] bool kept(std::uint32_t node) const noexcept {
     return (words_[node / 64] & bit(node)) != 0;
   }
+
+  [[nodiscard]] std::size_t word_count() const noexcept { return words_.size(); }
+  [[nodiscard]] std::uint64_t word(std::size_t index) const noexcept { return words_[index]; }
 
   [[nodiscard]] std::uint32_t new_index(std::uint32_t node) const noexcept {
     return counts_[node / 64] +

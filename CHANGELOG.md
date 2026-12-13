@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### MCTS engine
+
+- MCTS searches faster, with the same results at a fixed number of simulations: natively on one thread, PUCT with the built-in net runs 1.9 times 0.17.0's simulations a second (0.97 million after `d4 c3`), UCB1 with random playouts 1.4 times (1.45 million), and four threads with the net 1.25 times. It goes down the tree on the board's bits, judges a leaf by the net from them, orders a node's children by prior only when the node is reached again, and compares children with vector instructions ([research log](docs/research-log.md)).
+
+### Browser package
+
+- MCTS runs 1.7 to 2.2 times 0.17.0's simulations a second with its net and 1.4 to 1.7 times with random playouts, and returns what 0.17.0 returned at the same `maxNodes`: one thread with the net runs 0.68 to 0.75 million in Chromium 151, Firefox 153, WebKit 26.5, and Node 24, where 0.17.0 ran 0.32 to 0.44 million. Most of the browsers' gain came from keeping the search's loop out of one very large function, which they optimized only late in a search ([docs/wasm.md](docs/wasm.md#mcts)).
+
 ## 0.17.0 - 2026-12-13 · net run2/g000 · mcts net mcts2/g000
 
 The built-in minimax net is unchanged: `run2/g000` (`167376a49b9f`), and so is minimax: a request without `search: "mcts"` returns what 0.16.0 returned, as fast in Chromium 151, Firefox 153 and 162, WebKit 26.5, and Node 24 ([research log](docs/research-log.md)). MCTS now has a built-in net of its own, `mcts2/g000` (`d88c80ac0089`), the first net of MCTS's training pipeline, and searches by PUCT with it by default, natively and in the browser package, on threads too. At 100 ms a move on the balanced holdout book, natively on one thread, this release's MCTS scored 71.0% against 0.16.0's over 2,000 games (95% interval 68.2% to 73.9%, an estimated +192 normalized Elo), and 56.0% against minimax with its built-in net over 200 games (48.6% to 63.9%), where random playouts have scored under 30%. In the browser package one thread runs 0.33 to 0.39 million of its simulations a second, about 0.4 of what random playouts run; those remain an option and return what 0.16.0's MCTS returned, as fast.
