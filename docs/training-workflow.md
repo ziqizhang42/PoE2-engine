@@ -577,7 +577,14 @@ uv run --frozen poe2-train handoff --config "$CONFIG" "$ITERATION"
 uv run --frozen poe2-train handoff --config "$CONFIG" "$ITERATION" --apply
 ```
 
-Apply requires a promotable candidate, a completed engine gate whose decision is `accept_alt`, a committed ledger row and archive from gate promotion, a clean worktree, and the run lock. It copies the archived net file over `engines/minimax/nets/default.poe2net` and raises the last number of the project version in `CMakeLists.txt` (for example 0.3.0 to 0.3.1), each atomically and touching nothing else; the preview shows both versions. A candidate validated before nets were files, such as `run1/g001`, installs the net archived for it, converted from its header. Review and commit both files, and add a changelog line naming the new version and its built-in net ([nets.md](nets.md#the-built-in-net)). If the command is cut short, restore both files with Git and rerun it.
+Apply requires a promotable candidate, a completed engine gate whose decision is `accept_alt`, a committed ledger row and archive from gate promotion, a clean worktree, and the run lock. It copies the archived net file over `engines/minimax/nets/default.poe2net` and raises the last number of the project version in `CMakeLists.txt` (for example 0.3.0 to 0.3.1); the preview shows both versions. A candidate validated before nets were files, such as `run1/g001`, installs the net archived for it, converted from its header.
+
+It also adds the net to the browser package's nets ([wasm.md](wasm.md#nets)), each part only where it is missing:
+
+- its row at the top of `wasm/nets.csv`, made from the net and its row in `models/index.csv`. The list is strongest first, each net right after the one it beat in its gate, so apply refuses, before changing anything, a net whose gate was not won against the net at the top (or was played against an engine build). The preview names that problem as `package_problem`; change the list by hand and commit it, and apply then finds the net listed.
+- its search in `wasm/tests/net_searches.txt`, the line the test "the browser package's nets search in it as natively" requires. That is a new engine's search of the file's position with the net, so apply first builds `poe2_minimax` at the current commit with the run's preset, in `build/by-commit/<build-id>/<preset>`, the tree `make git-build` makes, which takes a few minutes unless it is already built. Its commands are logged under the run folder in `logs/handoff-<iteration>/`. Installing the net changes no search that names its net, so the line holds after the install. The preview shows whether the line is recorded (`package_search_recorded`) and builds nothing.
+
+Each file is written atomically, and no other tracked file is touched. Review and commit them, and add a changelog line naming the new version and its built-in net ([nets.md](nets.md#the-built-in-net)); `make check` then checks the new row and search against the net. If the command is cut short, restore the four files with Git and rerun it.
 
 ## Lower-level references
 

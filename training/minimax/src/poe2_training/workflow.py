@@ -43,10 +43,23 @@ from .shared import (
 from .net_file import (
     FILE_SUFFIX,
     TWO_PLY_CLOSURE_TEACHER,
+    NetFile,
     NetFileError,
     decode_net,
     net_from_header,
     read_net,
+)
+from .packaged_nets import (
+    NET_SEARCHES_PATH,
+    PACKAGED_NETS_PATH,
+    PackagedNetsError,
+    net_search_moves,
+    packaged_nets,
+    packaged_row,
+    recorded_net_search,
+    search_net,
+    with_net_search,
+    with_packaged_row,
 )
 from .workflow_adapters import (
     CANDIDATE_NET,
@@ -1987,14 +2000,7 @@ class WorkflowRunner:
         }, create, authenticate)
 
     def _engine_build_id(self) -> str:
-        """Return the build ID of this run's commit, as make git-build names it."""
-        completed = subprocess.run(["git", "rev-list", "--count", self.commit],
-                                   cwd=self.config.repository, capture_output=True, text=True,
-                                   check=False)
-        if completed.returncode != 0 or not completed.stdout.strip().isdigit():
-            raise WorkflowError(f"could not count commits up to {self.commit}: "
-                                f"{completed.stderr.strip()}")
-        return engine_build_id(int(completed.stdout), self.commit)
+        return _commit_build_id(self.config, self.commit)
 
     def _ensure_tools(self, stage: str, attempt: int) -> tuple[Path, list[CommandResult]]:
         """Build the engine and inference tool in the run's shared build at this commit."""
@@ -2242,12 +2248,108 @@ def run_workflow(config: WorkflowConfig, *, iteration_name: str | None = None,
     return not_started
 
 
+def _commit_build_id(config: WorkflowConfig, commit: str) -> str:
+    """Return the build ID of a commit, as make git-build names it."""
+    completed = subprocess.run(["git", "rev-list", "--count", commit],
+                               cwd=config.repository, capture_output=True, text=True,
+                               check=False)
+    if completed.returncode != 0 or not completed.stdout.strip().isdigit():
+        raise WorkflowError(f"could not count commits up to {commit}: "
+                            f"{completed.stderr.strip()}")
+    return engine_build_id(int(completed.stdout), commit)
+
+
 def handoff_candidate(config: WorkflowConfig, iteration_name: str, *, apply: bool = False) -> dict[str, Any]:
     """Preview or deliberately install one recorded gate winner as the built-in net."""
     if apply:
-        with _recovered_run_lock(config):
-            return _handoff_candidate(config, iteration_name, apply=True)
+        with _recovered_run_lock(config) as (descriptor, _):
+            return _handoff_candidate(config, iteration_name, apply=True,
+                                      lock_descriptors=(descriptor,))
     return _handoff_candidate(config, iteration_name, apply=False)
+
+
+def _read_tracked_text(config: WorkflowConfig, relative: Path) -> str:
+    path = config.repository / relative
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise WorkflowError(f"could not read {path}: {error}") from error
+
+
+def _model_index_gate_row(config: WorkflowConfig, run_id: str) -> dict[str, str] | None:
+    path = config.repository / MODEL_INDEX_PATH
+    if not path.is_file():
+        return None
+    try:
+        with path.open(newline="", encoding="utf-8") as source:
+            return next((row for row in csv.DictReader(source)
+                         if row.get("gate_run_id") == run_id), None)
+    except (OSError, csv.Error) as error:
+        raise WorkflowError(f"could not read {path}: {error}") from error
+
+
+def _package_plan(config: WorkflowConfig, net: NetFile,
+                  gate: dict[str, Any] | None) -> dict[str, Any]:
+    """Return what handoff adds to the browser package's list of nets and of their searches.
+
+    The installed net must be listed, as every built-in net is, and have its search recorded.
+    """
+    listed = _read_tracked_text(config, PACKAGED_NETS_PATH)
+    searches = _read_tracked_text(config, NET_SEARCHES_PATH)
+    plan: dict[str, Any] = {"row": None, "problem": None,
+                            "search_recorded": recorded_net_search(searches, net.name) is not None}
+    try:
+        if any(row["sha256"] == net.sha256 for row in packaged_nets(listed)):
+            return plan
+        index_row = None if gate is None else _model_index_gate_row(config, gate["run_id"])
+        if index_row is None:
+            plan["problem"] = (f"{MODEL_INDEX_PATH} has no row for the gate of {net.name}; run "
+                               "promote-gate --apply and commit its result")
+            return plan
+        plan["row"] = packaged_row(net, index_row)
+        # Refuses a row that would not keep the list strongest first.
+        with_packaged_row(listed, plan["row"])
+    except PackagedNetsError as error:
+        plan["problem"] = str(error)
+    return plan
+
+
+def _handoff_log_paths(config: WorkflowConfig, iteration_name: str,
+                       operations: Sequence[str]) -> dict[str, tuple[Path, Path]]:
+    """Return a new log and metrics path for each command of one handoff."""
+    directory = config.output_directory / "logs" / f"handoff-{iteration_name}"
+    attempt = 1
+    while any((directory / f"attempt-{attempt:03d}-{operation}.log").exists()
+              for operation in operations):
+        attempt += 1
+    return {operation: (directory / f"attempt-{attempt:03d}-{operation}.log",
+                        directory / f"attempt-{attempt:03d}-{operation}.resource.json")
+            for operation in operations}
+
+
+def _engine_at_commit(config: WorkflowConfig, commit: str, iteration_name: str,
+                      lock_descriptors: tuple[int, ...]) -> Path:
+    """Build poe2_minimax at a commit in the tree make git-build uses, and return it."""
+    build = (config.repository / "build" / "by-commit" / _commit_build_id(config, commit) /
+             config.build_preset)
+    commands = CommandRunner(config.repository)
+    commands.lock_descriptors = lock_descriptors
+    unlimited = commands.limit_memory()
+    if unlimited is not None:
+        print(unlimited, file=sys.stderr)
+    paths = _handoff_log_paths(config, iteration_name, ("configure", "build"))
+    for operation, command in (
+            ("configure", ["cmake", "--preset", config.build_preset, "-B", str(build)]),
+            ("build", ["cmake", "--build", str(build), "--target", "poe2_minimax"])):
+        log, metrics = paths[operation]
+        with _interruptions_as_keyboard():
+            commands.run(command, log_path=log, metrics_path=metrics,
+                         output_callback=lambda line, _elapsed: print(
+                             line, end="", file=sys.stderr, flush=True))
+    engine = build / "engines" / "minimax" / "poe2_minimax"
+    if not engine.is_file():
+        raise WorkflowError(f"the build did not produce {engine}")
+    return engine
 
 
 def _next_patch_version(project: bytes) -> tuple[str, str, bytes]:
@@ -2261,8 +2363,8 @@ def _next_patch_version(project: bytes) -> tuple[str, str, bytes]:
                                 project[match.end(4):])
 
 
-def _handoff_candidate(config: WorkflowConfig, iteration_name: str, *,
-                       apply: bool) -> dict[str, Any]:
+def _handoff_candidate(config: WorkflowConfig, iteration_name: str, *, apply: bool,
+                       lock_descriptors: tuple[int, ...] = ()) -> dict[str, Any]:
     config = resolve_trained_models(config)
     iteration = config.iteration(iteration_name)
     candidate = authenticate_candidate(config, iteration)
@@ -2280,6 +2382,7 @@ def _handoff_candidate(config: WorkflowConfig, iteration_name: str, *,
             if iteration.engine_gate is not None and
             _path_state(iteration.gate_directory) == "complete" else None)
     different = tracked_digest != net.sha256
+    package = _package_plan(config, net, gate)
     preview = {
         "iteration": iteration_name, "promotable": candidate["promotable"],
         "net_name": net.name, "net_id": net.net_id, "net_sha256": net.sha256,
@@ -2289,6 +2392,9 @@ def _handoff_candidate(config: WorkflowConfig, iteration_name: str, *,
         "project_version": version, "installed_project_version": (
             next_version if different else version),
         "different": different, "applied": False,
+        "package_row": package["row"], "package_problem": package["problem"],
+        "package_search_recorded": package["search_recorded"],
+        "package_row_added": False, "package_search_added": None,
     }
     if not apply:
         return preview
@@ -2308,19 +2414,41 @@ def _handoff_candidate(config: WorkflowConfig, iteration_name: str, *,
         raise WorkflowError(
             f"record the gate first: run promote-gate --apply for {iteration_name}, then "
             "commit its ledger row and archived model")
-    require_clean_committed(config)
-    if different:
-        # A release that changes only the built-in net bumps only the patch version, so every
-        # engine version names one default net.
+    commit = require_clean_committed(config)
+    if package["problem"] is not None:
+        raise WorkflowError(package["problem"])
+    searches = _read_tracked_text(config, NET_SEARCHES_PATH)
+    search = None
+    if not package["search_recorded"]:
+        # The search is the engine's at this commit; installing the net as the built-in one
+        # changes no search that names its net.
+        engine = _engine_at_commit(config, commit, iteration_name, lock_descriptors)
         try:
-            contents = archive.net_path.read_bytes()
-            if contents != archive.net:
-                raise WorkflowError(f"archived net changed during handoff: {archive.net_path}")
+            search = search_net(engine, archive.net_path, net.name, net_search_moves(searches))
+        except PackagedNetsError as error:
+            raise WorkflowError(str(error)) from error
+    try:
+        contents = archive.net_path.read_bytes()
+        if contents != archive.net:
+            raise WorkflowError(f"archived net changed during handoff: {archive.net_path}")
+        if different:
+            # A release that changes only the built-in net bumps only the patch version, so
+            # every engine version names one default net.
             atomic_write_bytes(project_path, bumped_project, replace=True)
             atomic_write_bytes(target, contents, replace=True)
-        except OSError as error:
-            raise WorkflowError(f"could not install net {net.name} at {target}: {error}") from error
-        preview["applied"] = True
+            preview["applied"] = True
+        if package["row"] is not None:
+            listed = with_packaged_row(_read_tracked_text(config, PACKAGED_NETS_PATH),
+                                       package["row"])
+            atomic_write_bytes(config.repository / PACKAGED_NETS_PATH, listed.encode(),
+                               replace=True)
+            preview["package_row_added"] = True
+        if search is not None:
+            atomic_write_bytes(config.repository / NET_SEARCHES_PATH,
+                               with_net_search(searches, search).encode(), replace=True)
+            preview["package_search_added"] = search
+    except OSError as error:
+        raise WorkflowError(f"could not install net {net.name}: {error}") from error
     return preview
 
 

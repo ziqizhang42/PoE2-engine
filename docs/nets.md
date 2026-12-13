@@ -56,9 +56,9 @@ bumps the patch number, and release notes name the engine version and its built-
 
 The browser package also ships the nets listed in `wasm/nets.csv` as files, strongest first,
 each with the gate it won ([wasm.md](wasm.md#nets)). The test "the browser package's nets match
-their records" requires exactly one of them to be the built-in net, so after an install add the
-new net's row at the top, from its row in `models/index.csv`, and its search to
-`wasm/tests/net_searches.txt`, which the test that follows it prints when it is missing.
+their records" requires exactly one of them to be the built-in net, so `handoff --apply` adds the
+net it installs at the top of the list, from its row in `models/index.csv`, and its search to
+`wasm/tests/net_searches.txt`, which the test that follows it compares with the adapter's.
 
 ## Names and IDs
 

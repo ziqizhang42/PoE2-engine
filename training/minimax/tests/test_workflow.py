@@ -20,6 +20,7 @@ from unittest import mock
 
 from fixture import (REFERENCE_NET, archive_net, net_bytes, moved_repository,
                      repository_temporary_directory, write_feature_fixture)
+from test_packaged_nets import fake_engine
 from test_workflow_generations import V02
 from poe2_training.pattern_suites import pattern_suite
 from poe2_training.shared import (
@@ -40,6 +41,7 @@ from poe2_training.workflow import (
     WorkflowError,
     _comparison_models,
     _dependency_order,
+    _engine_at_commit,
     _migrate_comparison_index,
     _verified_ledger_row,
     check_model_lineage,
@@ -112,6 +114,11 @@ from poe2_training.workflow_ui import (
 
 
 REPOSITORY = Path(__file__).resolve().parents[3]
+PACKAGED_NETS = (
+    "# The nets.\n"
+    "name,id,design,sha256,gate_against,gate_games,gate_score_percent,gate_book\n"
+    "fixture-base,aaa,pattern-gain-v1,bbb,v0.1,84,91.7,holdout\n")
+NET_SEARCHES = "# The searches.\nd4 c3 e5\n# net, best move, ...\nfixture-base c4 9 100 c4 e4\n"
 
 
 def _managed_config(root: Path, *, extra: str = "", trajectories: int = 4) -> str:
@@ -1172,7 +1179,12 @@ class WorkflowPromotionTest(unittest.TestCase):
         })
 
     def _isolated_repository(self, name: str, *, ledger_header: list[str] | None = None,
-                             tracked_net: bytes | None = None):
+                             tracked_net: bytes | None = None, listed_top: str = "fixture-base"):
+        """Make a repository of its own; with a tracked net, it also lists the package's nets.
+
+        The fixture gates were played against the build fixture-base, so a list whose top net
+        has that name can take their candidate.
+        """
         repository = self.root / name
         repository.mkdir()
         (repository / ".gitignore").write_text("eval/results.csv.lock\n", encoding="utf-8")
@@ -1187,11 +1199,26 @@ class WorkflowPromotionTest(unittest.TestCase):
             path.write_bytes(tracked_net)
             (repository / "CMakeLists.txt").write_text(
                 "project(\n  PoE2\n  VERSION 0.3.0\n  LANGUAGES CXX\n)\n", encoding="utf-8")
+            (repository / "wasm" / "tests").mkdir(parents=True)
+            (repository / "wasm" / "nets.csv").write_text(
+                PACKAGED_NETS.replace("fixture-base", listed_top), encoding="utf-8")
+            (repository / "wasm" / "tests" / "net_searches.txt").write_text(
+                NET_SEARCHES.replace("fixture-base", listed_top), encoding="utf-8")
         config_path = repository / "promotion.toml"
         config_path.write_bytes(self.config.contents)
         subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
         self._commit_all(repository, "fixture")
         return repository, replace(self.config, repository=repository, path=config_path)
+
+    @staticmethod
+    def _index_book_as_the_repository_own(repository: Path) -> None:
+        """Name the gate's book in models/index.csv as a repository names its own books.
+
+        The fixture gates' book lies outside an isolated repository, which names it absolutely.
+        """
+        index = repository / "models" / "index.csv"
+        index.write_text(index.read_text(encoding="utf-8").replace(
+            f"{REPOSITORY / 'eval' / 'openings'}/", "eval/openings/"), encoding="utf-8")
 
     @staticmethod
     def _commit_all(repository: Path, message: str) -> None:
@@ -1807,9 +1834,11 @@ class WorkflowPromotionTest(unittest.TestCase):
         promote_gate(isolated, "candidate", apply=True)
         with self.assertRaisesRegex(WorkflowError, "clean committed worktree"):
             handoff_candidate(isolated, "candidate", apply=True)
+        self._index_book_as_the_repository_own(repository)
         self._commit_all(repository, "record gate")
 
         candidate_net = candidate_net_path(self.iteration).read_bytes()
+        net = decode_net(candidate_net)
         preview = handoff_candidate(isolated, "candidate")
         self.assertTrue(preview["different"])
         self.assertTrue(preview["archived"])
@@ -1817,21 +1846,87 @@ class WorkflowPromotionTest(unittest.TestCase):
                          ("promotion-test/candidate", hashlib.sha256(candidate_net).hexdigest()))
         self.assertEqual((preview["project_version"], preview["installed_project_version"]),
                          ("0.3.0", "0.3.1"))
+        row = {"name": "promotion-test/candidate", "id": net.net_id, "design": net.design,
+               "sha256": net.sha256, "gate_against": "fixture-base", "gate_games": "2",
+               "gate_score_percent": "100.0", "gate_book": "holdout-v2"}
+        self.assertEqual((preview["package_row"], preview["package_problem"],
+                          preview["package_search_recorded"]), (row, None, False))
         self.assertEqual(tracked.read_bytes(), REFERENCE_NET.read_bytes())
-        result = handoff_candidate(isolated, "candidate", apply=True)
+        engine = fake_engine(self.root, "info depth 4 score 7 nodes 123 pv b2 c3\nbestmove b2\n")
+        with mock.patch("poe2_training.workflow._engine_at_commit",
+                        return_value=engine) as built:
+            result = handoff_candidate(isolated, "candidate", apply=True)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        self.assertEqual(built.call_args.args[1:3], (head, "candidate"))
         self.assertTrue(result["applied"])
+        self.assertTrue(result["package_row_added"])
+        self.assertEqual(result["package_search_added"], "promotion-test/candidate b2 -7 123 b2 c3")
         self.assertEqual(tracked.read_bytes(), candidate_net)
         self.assertIn(b"VERSION 0.3.1\n", (repository / "CMakeLists.txt").read_bytes())
+        self.assertEqual((repository / "wasm" / "nets.csv").read_text(encoding="utf-8"),
+                         PACKAGED_NETS.replace("fixture-base,", ",".join(row.values()) +
+                                               "\nfixture-base,"))
+        self.assertEqual(
+            (repository / "wasm" / "tests" / "net_searches.txt").read_text(encoding="utf-8"),
+            NET_SEARCHES.replace("fixture-base c4", "promotion-test/candidate b2 -7 123 b2 c3\n"
+                                                    "fixture-base c4"))
         status = subprocess.run(
             ["git", "status", "--short"], cwd=repository,
             check=True, capture_output=True, text=True).stdout.splitlines()
-        self.assertEqual(status, [" M CMakeLists.txt", " M engines/minimax/nets/default.poe2net"])
+        self.assertEqual(status, [" M CMakeLists.txt", " M engines/minimax/nets/default.poe2net",
+                                  " M wasm/nets.csv", " M wasm/tests/net_searches.txt"])
         self._commit_all(repository, "install the candidate")
 
-        again = handoff_candidate(isolated, "candidate", apply=True)
+        with mock.patch("poe2_training.workflow._engine_at_commit") as built:
+            again = handoff_candidate(isolated, "candidate", apply=True)
+        built.assert_not_called()
         self.assertFalse(again["different"])
         self.assertFalse(again["applied"])
         self.assertEqual(again["installed_project_version"], "0.3.1")
+        self.assertEqual((again["package_row"], again["package_row_added"],
+                          again["package_search_recorded"], again["package_search_added"]),
+                         (None, False, True, None))
+
+    def test_handoff_keeps_the_package_nets_strongest_first(self) -> None:
+        self._candidate()
+        ledger_header, _ = self._gate()
+        repository, isolated = self._isolated_repository(
+            "unlisted-handoff-repository", ledger_header=ledger_header,
+            tracked_net=REFERENCE_NET.read_bytes(), listed_top="run9/g000")
+        promote_gate(isolated, "candidate", apply=True)
+        self._index_book_as_the_repository_own(repository)
+        self._commit_all(repository, "record gate")
+
+        preview = handoff_candidate(isolated, "candidate")
+        self.assertRegex(preview["package_problem"],
+                         "must have beaten run9/g000.*against fixture-base")
+        with mock.patch("poe2_training.workflow._engine_at_commit") as built, \
+                self.assertRaisesRegex(WorkflowError, "must have beaten run9/g000"):
+            handoff_candidate(isolated, "candidate", apply=True)
+        built.assert_not_called()
+        status = subprocess.run(["git", "status", "--short"], cwd=repository,
+                                check=True, capture_output=True, text=True).stdout
+        self.assertEqual(status, "")
+
+    def test_handoff_builds_the_engine_where_make_git_build_does(self) -> None:
+        self._candidate()
+        self._gate()
+        commit = "3" * 40
+        with mock.patch("poe2_training.workflow._commit_build_id",
+                        return_value="000009-333333333333"), \
+                mock.patch.object(CommandRunner, "limit_memory", return_value=None), \
+                mock.patch.object(CommandRunner, "run") as run, \
+                self.assertRaisesRegex(WorkflowError, "did not produce"):
+            _engine_at_commit(self.config, commit, "candidate", (7,))
+        preset = self.config.build_preset
+        build = self.config.repository / "build/by-commit/000009-333333333333" / preset
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ["cmake", "--preset", preset, "-B", str(build)],
+            ["cmake", "--build", str(build), "--target", "poe2_minimax"]])
+        logs = self.config.output_directory / "logs" / "handoff-candidate"
+        self.assertEqual(run.call_args_list[1].kwargs["log_path"],
+                         logs / "attempt-001-build.log")
 
     def test_handoff_installs_a_winner_validated_before_nets_were_files_as_its_net(self) -> None:
         self._candidate(legacy=True)
@@ -1840,17 +1935,24 @@ class WorkflowPromotionTest(unittest.TestCase):
             "legacy-handoff-repository", ledger_header=ledger_header,
             tracked_net=REFERENCE_NET.read_bytes())
         promote_gate(isolated, "candidate", apply=True)
+        self._index_book_as_the_repository_own(repository)
         self._commit_all(repository, "record gate")
         header = self.iteration.candidate_directory / "frozen_pattern_gain_model.hpp"
         model_id = f"candidate-sha256-{sha256_file(header)}"
         archived = (repository / "models" / f"{model_id}.poe2net").read_bytes()
 
-        result = handoff_candidate(isolated, "candidate", apply=True)
+        engine = fake_engine(self.root, "info depth 4 score 7 nodes 123 pv b2 c3\nbestmove b2\n")
+        with mock.patch("poe2_training.workflow._engine_at_commit", return_value=engine):
+            result = handoff_candidate(isolated, "candidate", apply=True)
         self.assertTrue(result["applied"])
         self.assertEqual(result["net_id"], model_id[17:29])
         installed = repository / "engines/minimax/nets/default.poe2net"
         self.assertEqual(installed.read_bytes(), archived)
         self.assertEqual(decode_net(archived).metadata["header_sha256"], model_id[17:])
+        # The package lists it by the ID its records give it, beside its file's hash.
+        self.assertEqual((result["package_row"]["id"], result["package_row"]["sha256"]),
+                         (model_id[17:29], hashlib.sha256(archived).hexdigest()))
+        self.assertTrue(result["package_row_added"])
 
     def test_promotion_archives_the_model_and_its_metrics(self) -> None:
         self._candidate()
