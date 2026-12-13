@@ -31,6 +31,7 @@ from .shared import (
     sha256_file,
 )
 from .workflow import (
+    PROJECT_FILE,
     Blocked,
     WorkflowError,
     WorkflowRunner,
@@ -38,7 +39,9 @@ from .workflow import (
     _evaluator_run,
     _games_and_score,
     _interruptions_as_keyboard,
+    _master_ledger_has_run,
     _master_ledger_path,
+    _next_patch_version,
     _path_state,
     _preview_ledger_row,
     _run_artifacts,
@@ -67,6 +70,12 @@ from .workflow_state import RunState, StateError, now_utc
 ENGINE = "mcts"
 MCTS_BINARY = "mcts/poe2_mcts"
 PLAYOUTS = "playouts"
+# How a gate plays the playouts parent: poe2_mcts searches with its built-in net by default.
+PLAYOUTS_ENGINE_ARGUMENTS = "--selection ucb1 --value playout"
+# Gates recorded while random playouts were still poe2_mcts's default, which passed it no
+# arguments; their records keep that.
+_PLAYOUTS_GATES_WITHOUT_ARGUMENTS = frozenset({("mcts1", "g000"), ("mcts2", "g000")})
+BUILT_IN_NET_PATH = Path("engines/mcts/nets/default.poe2net")
 GATE_KIND = "mcts-training-gate"
 CANDIDATE_SCHEMA = "poe2-mcts-candidate"
 GATE_SCHEMA = "poe2-mcts-engine-gate"
@@ -313,8 +322,14 @@ _GATE_KEYS = {"opening_book", "games", "workers", "timeout_ms", "go_movetime_ms"
               "sequential_beta"}
 
 
+def _playouts_engine_arguments(run: str, generation: str) -> str:
+    if (run, generation) in _PLAYOUTS_GATES_WITHOUT_ARGUMENTS:
+        return ""
+    return PLAYOUTS_ENGINE_ARGUMENTS
+
+
 def _gate(repository: Path, table: dict[str, Any], search: SearchSettings, parent: str,
-          field_name: str) -> MatchConfig:
+          field_name: str, playouts_arguments: str) -> MatchConfig:
     unknown = sorted(set(table) - _GATE_KEYS)
     _require(not unknown, f"{field_name} has unknown keys: {', '.join(unknown)}")
     values: dict[str, Any] = {}
@@ -339,7 +354,8 @@ def _gate(repository: Path, table: dict[str, Any], search: SearchSettings, paren
         repository, Path("eval/openings/holdout-v2.txt"), f"{field_name}.opening_book"))
     arguments = _engine_arguments(search)
     return MatchConfig(new_engine=MCTS_BINARY, base_engine=MCTS_BINARY, new_engine_args=arguments,
-                       base_engine_args="" if parent == PLAYOUTS else arguments, **values)
+                       base_engine_args=playouts_arguments if parent == PLAYOUTS else arguments,
+                       **values)
 
 
 def load_mcts_config(path: Path | str) -> MctsConfig:
@@ -426,7 +442,7 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  candidate.search_nodes > 1 and candidate.benchmark_iterations > 0,
                  f"{label}.candidate_validation is out of range")
         gate = _gate(repository, _merged(defaults, table, "engine_gate"), search, parent,
-                     f"{label}.engine_gate")
+                     f"{label}.engine_gate", _playouts_engine_arguments(name, generation_name))
         _require(gate.games % 2 == 0, f"{label}.engine_gate.games must be even")
         generations.append(Generation(
             name=generation_name, parent=parent, seed=seed, selfplay=selfplay, search=search,
@@ -1113,21 +1129,31 @@ def _archive_record(config: MctsConfig, generation: Generation, candidate: dict[
     return (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
 
 
-def promote_gate(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, Any]:
-    """Preview or record one MCTS gate: ledger row, archived net and record, and index row."""
-    generation = config.generation(name)
-    teacher = None if generation.taught_by_playouts else (
+def _teacher_net(config: MctsConfig, generation: Generation) -> Path | None:
+    return None if generation.taught_by_playouts else (
         config.generation(generation.parent).net_path)
-    if teacher is not None:
-        parent_id = f"candidate-sha256-{sha256_file(teacher)}"
-        _require((config.repository / MODEL_ARCHIVE_DIRECTORY / f"{parent_id}.json").is_file(),
-                 f"promote {generation.parent} first: {name} uses its net")
+
+
+def _authenticated_gate(config: MctsConfig, generation: Generation,
+                        teacher: Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Authenticate a generation's stages again, and return its candidate and its gate."""
     corpus = authenticate_corpus(config, generation,
                                  None if teacher is None else sha256_file(teacher))
     features = authenticate_features(generation, corpus["manifest_sha256"])
     training = authenticate_training(generation, features)
     candidate = authenticate_candidate(config, generation, training)
-    gate = authenticate_gate(config, generation, candidate, teacher)
+    return candidate, authenticate_gate(config, generation, candidate, teacher)
+
+
+def promote_gate(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, Any]:
+    """Preview or record one MCTS gate: ledger row, archived net and record, and index row."""
+    generation = config.generation(name)
+    teacher = _teacher_net(config, generation)
+    if teacher is not None:
+        parent_id = f"candidate-sha256-{sha256_file(teacher)}"
+        _require((config.repository / MODEL_ARCHIVE_DIRECTORY / f"{parent_id}.json").is_file(),
+                 f"promote {generation.parent} first: {name} uses its net")
+    candidate, gate = _authenticated_gate(config, generation, teacher)
     saved = _verified_ledger_row(config, gate, generation.gate,  # type: ignore[arg-type]
                                  kind=GATE_KIND, new_id=gate["new_id"], label="MCTS gate")
     directory = config.repository / MODEL_ARCHIVE_DIRECTORY
@@ -1174,6 +1200,79 @@ def promote_gate(config: MctsConfig, name: str, *, apply: bool = False) -> dict[
         _append_ledger_row(config, saved, record_first)  # type: ignore[arg-type]
     preview["applied"] = True
     return preview
+
+
+def handoff_refusal(*, decision: str, recorded: bool, installed_sha256: str | None,
+                    candidate_sha256: str, beaten_sha256: str | None) -> str | None:
+    """Return why a generation's net may not become the built-in net, or None.
+
+    Only a recorded gate winner is installed, and only over the net its gate beat, so each
+    built-in net won a gate against the one before it.
+    """
+    if decision != "accept_alt":
+        return f"its gate decided {decision}; only a gate winner can become the built-in net"
+    if not recorded:
+        return "record its gate first: run promote-gate --apply and commit what it writes"
+    if installed_sha256 not in {None, candidate_sha256, beaten_sha256}:
+        return (f"its gate did not play the built-in net ({installed_sha256[:12]}); only a net "
+                "that beat the built-in net can replace it")
+    return None
+
+
+def handoff(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, Any]:
+    """Preview or install one recorded gate winner as poe2_mcts's built-in net."""
+    generation = config.generation(name)
+    teacher = _teacher_net(config, generation)
+    candidate, gate = _authenticated_gate(config, generation, teacher)
+    directory = config.repository / MODEL_ARCHIVE_DIRECTORY
+    archived_net = directory / f"{candidate['model_id']}{FILE_SUFFIX}"
+    archived_record = directory / f"{candidate['model_id']}.json"
+    net_bytes = generation.net_path.read_bytes()
+    recorded = (archived_net.is_file() and archived_net.read_bytes() == net_bytes and
+                archived_record.is_file() and
+                _index_has_gate(config.repository / INDEX_PATH, gate["run_id"]) and
+                _master_ledger_has_run(config, gate["run_id"]))  # type: ignore[arg-type]
+    target = config.repository / BUILT_IN_NET_PATH
+    installed = sha256_file(target) if target.is_file() else None
+    project_path = config.repository / PROJECT_FILE
+    project = project_path.read_bytes()
+    version, next_version, bumped_project = _next_patch_version(project)
+    different = installed != candidate["net_sha256"]
+    refusal = handoff_refusal(
+        decision=gate["sequential_decision"], recorded=recorded, installed_sha256=installed,
+        candidate_sha256=candidate["net_sha256"],
+        beaten_sha256=None if teacher is None else sha256_file(teacher))
+    preview = {
+        "generation": name, "net_name": net_name(config, generation),
+        "net_id": candidate["net_id"], "net_sha256": candidate["net_sha256"],
+        "archived_net": str(archived_net), "recorded": recorded,
+        "gate_decision": gate["sequential_decision"], "base": generation.parent,
+        "tracked_net": str(target), "tracked_sha256": installed, "different": different,
+        "project_version": version,
+        "installed_project_version": next_version if different else version,
+        "refusal": refusal, "applied": False,
+    }
+    if not apply:
+        return preview
+    _require(refusal is None, f"{net_name(config, generation)} cannot be installed: {refusal}")
+    require_clean_committed(config)  # type: ignore[arg-type]
+    if not different:
+        return preview
+    with run_lock(config):  # type: ignore[arg-type]
+        _require(archived_net.read_bytes() == net_bytes,
+                 f"archived net changed during handoff: {archived_net}")
+        # A release that changes only a built-in net bumps only the patch version, so every
+        # engine version names one built-in net of each engine.
+        atomic_write_bytes(project_path, bumped_project, replace=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(target, net_bytes, replace=True)
+    preview["applied"] = True
+    return preview
+
+
+def _index_has_gate(path: Path, run_id: str) -> bool:
+    key = INDEX_HEADER.index("gate_run_id")
+    return any(row[key] == run_id for row in _index_rows(path))
 
 
 def _index_rows(path: Path) -> list[list[str]]:

@@ -70,11 +70,11 @@ class MctsRecipeTest(MctsRecipeFixture):
         for name in ("pilot.toml", "run1.toml", "run2.toml"):
             self.assertFalse(is_mcts_recipe(RECIPES / name), name)
 
-    def test_gates_play_the_parent_and_playouts_is_plain_mcts(self) -> None:
+    def test_gates_play_the_parent_and_playouts_by_its_settings(self) -> None:
         config = self.chain()
         first, second = config.generations
         self.assertEqual(first.gate.new_engine_args, "--selection puct --value net --puct 1.5")
-        self.assertEqual(first.gate.base_engine_args, "")
+        self.assertEqual(first.gate.base_engine_args, "--selection ucb1 --value playout")
         self.assertEqual(second.gate.base_engine_args, second.gate.new_engine_args)
         self.assertEqual(first.gate.workers, 6)
         self.assertEqual(first.gate.opening_book, REPOSITORY / "eval/openings/holdout-v2.txt")
@@ -94,10 +94,20 @@ class MctsRecipeTest(MctsRecipeFixture):
         first, second = config.generations
         self.assertEqual(first.gate.new_engine_args,
                          "--selection ucb1 --value net --exploration 0.25")
-        self.assertEqual(first.gate.base_engine_args, "")
+        self.assertEqual(first.gate.base_engine_args, "--selection ucb1 --value playout")
         self.assertEqual(engine_arguments(second, Path("parent.poe2net")), [
             "--selection", "ucb1", "--value", "net", "--exploration", "0.25", "--net",
             "parent.poe2net", "--tree-mb", "64"])
+
+    def test_gates_recorded_while_playouts_was_the_default_keep_no_arguments(self) -> None:
+        for recipe in ("mcts1.toml", "mcts2.toml"):
+            config = load_mcts_config(RECIPES / recipe)
+            self.assertEqual(config.generation("g000").gate.base_engine_args, "", recipe)
+        named = self.chain(CHAIN.replace('name = "fixture"', 'name = "mcts2"') +
+                           '\n[[generations]]\nname = "g009"\nparent = "playouts"\nseed = 9\n')
+        self.assertEqual(named.generation("g000").gate.base_engine_args, "")
+        self.assertEqual(named.generation("g009").gate.base_engine_args,
+                         "--selection ucb1 --value playout")
 
     def test_recipe_errors_are_refused(self) -> None:
         cases = {
@@ -172,6 +182,29 @@ class MctsChainTest(MctsRecipeFixture):
         config = self.chain()
         self.write_gate(config.generation("g000").gate_directory, "accept_alt")
         self.assertEqual(blocked_generations(config), {})
+
+
+class MctsHandoffTest(unittest.TestCase):
+    def refusal(self, **changes: object) -> str | None:
+        values: dict[str, object] = {
+            "decision": "accept_alt", "recorded": True, "installed_sha256": None,
+            "candidate_sha256": "c" * 64, "beaten_sha256": None}
+        values.update(changes)
+        return mcts_workflow.handoff_refusal(**values)  # type: ignore[arg-type]
+
+    def test_a_recorded_winner_of_its_gate_is_installed(self) -> None:
+        self.assertIsNone(self.refusal())
+        self.assertIsNone(self.refusal(installed_sha256="b" * 64, beaten_sha256="b" * 64))
+        self.assertIsNone(self.refusal(installed_sha256="c" * 64))
+
+    def test_a_loser_an_unrecorded_gate_and_a_net_that_did_not_play_the_built_in_are_refused(
+            self) -> None:
+        self.assertIn("accept_null", self.refusal(decision="accept_null") or "")
+        self.assertIn("promote-gate", self.refusal(recorded=False) or "")
+        self.assertIn("did not play the built-in net",
+                      self.refusal(installed_sha256="b" * 64) or "")
+        self.assertIn("did not play the built-in net",
+                      self.refusal(installed_sha256="b" * 64, beaten_sha256="a" * 64) or "")
 
 
 class MctsIndexTest(MctsRecipeFixture):

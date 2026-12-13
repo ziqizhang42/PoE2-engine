@@ -142,10 +142,14 @@ def _main_mcts(arguments: argparse.Namespace) -> None:
     elif arguments.command == "promote-gate":
         result = mcts_workflow.promote_gate(config, arguments.name, apply=arguments.apply)
         print(json.dumps(result, indent=2, sort_keys=True))
+    elif arguments.command == "handoff":
+        result = mcts_workflow.handoff(config, arguments.name, apply=arguments.apply)
+        print(json.dumps(result, indent=2, sort_keys=True))
     else:
         raise mcts_workflow.MctsWorkflowError(
             f"an MCTS recipe has no {arguments.command} command: it runs its generations in "
-            "order with run, and records each gate with promote-gate")
+            "order with run, records each gate with promote-gate, and installs a gate winner "
+            "with handoff")
 
 
 def main() -> int:

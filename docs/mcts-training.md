@@ -16,7 +16,8 @@ cd training/minimax && uv run --frozen poe2-train promote-gate \
 
 `plan`, `validate`, and `status` are read-only. `run` needs a clean, committed worktree and a
 tracked recipe, as a minimax run does, and plays the generations in order. `iteration`,
-`comparison`, `record-comparison`, and `handoff` are minimax's alone: MCTS has no built-in net.
+`comparison`, and `record-comparison` are minimax's alone. `handoff` installs a gate winner as
+`poe2_mcts`'s built-in net ([Promotion](#promotion)).
 `recipes/mcts-smoke.toml` runs every stage in a few minutes, most of them building the gate's
 engine and running its tests.
 
@@ -127,7 +128,9 @@ simulations a second.
 
 The gate builds the run's commit once, runs its tests, and plays the candidate's net against
 the parent's on that build, or against `playouts` with no net, with kind
-`mcts-training-gate`.
+`mcts-training-gate`. It plays `playouts` as `poe2_mcts --selection ucb1 --value playout`. The
+gates of `mcts1/g000` and `mcts2/g000` were recorded while random playouts were the engine's
+default and passed it no arguments, and their records keep that.
 
 ## Promotion
 
@@ -144,3 +147,12 @@ whatever it decided. It authenticates every artifact of the generation again, th
 
 A generation taught by an earlier one is promoted after it. Record each in its own commit, as
 a minimax gate is: `record mcts-training-gate result for mcts1/g000 vs playouts`.
+
+`handoff <generation>` previews, and with `--apply` makes, the generation's net `poe2_mcts`'s
+built-in net, `engines/mcts/nets/default.poe2net`, as minimax's `handoff` installs minimax's
+([training-workflow.md](training-workflow.md#candidate-handoff)). It authenticates the generation
+again and refuses a net whose gate did not decide `accept_alt`, whose gate is not recorded, or,
+once a built-in net is installed, whose gate did not play that net, so each built-in net won its
+gate against the one before it. With `--apply` it needs a clean, committed worktree, writes the
+file, and raises the patch version in `CMakeLists.txt`, so each engine version has one built-in
+net of each engine. Commit what it wrote: `install mcts2/g000 as the built-in mcts net`.
