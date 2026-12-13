@@ -4,6 +4,46 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-13: how quickly does a stopped analysis return, and what does stopping cost?
+
+Within a millisecond, and nothing measurable. An analysis with `stopId` reads `stopSignal` where it
+reads its clock (minimax every 256 positions, MCTS every 64 simulations). In Node, with 12 stops at
+random times in the first 5 s after `d4 c3`, minimax returned 0.15 ms after the other thread's store
+(median; worst 0.66 ms) on one thread and 0.15 ms (0.32) on four. MCTS returned 0.40 ms (0.55) on one
+and 0.38 ms on four, except once at 58 ms, when the store came while it pruned its full tree, which it
+does not interrupt. Stopped from a cross-origin isolated page, Chromium 151, Firefox 153, and WebKit
+26.5 returned 0.2 to 0.6 ms after the store, for both searches on one and four threads.
+
+Searches without a stop give 0.13.1's results: minimax at 20,000 and 200,000 nodes, depth 5, and
+with two-ply closure, and MCTS in five configurations of 201 positions each, natively, with no
+difference; and the package against 0.13.1 (`same.mjs`, three request sets). Speed on one thread,
+against 0.13.1:
+
+- **Minimax:** Chromium 151 0.999 to 1.006 (three runs), WebKit 26.5 0.999, Node 0.997, Firefox
+  153 1.0031 (12 interleaved sets, paired t +1.9), and Firefox 162 0.9999 (4 sets).
+- **MCTS:** the same within noise, with Firefox 153 at 1.0046 (4 sets).
+
+The engine file is 1,209,688 bytes against 1,174,081 (+35.6 KB), but gzipped it is 243,997 against
+245,436 (−1.4 KB). It has the same template instantiations. LLVM's link-time inliner now inlines the
+constructor of one root search (symmetry, no table, two-ply closure, time and node checks) at its 60
+call sites in `BrowserAnalyzer::analyze`, about 600 bytes each, where 0.13.1 called it. The search
+functions are the same size.
+
+In one Chromium run, 10 of 44 MCTS rounds of the new builds ran at a third of their speed (0.30 to
+0.38 M/s against 0.91). None of 480 later rounds did: the same sequence twice, MCTS alone, and first
+analyses in a newly started browser. So it is not what a page gets, and its cause is unknown.
+
+The fix for Firefox's code placement (2026-12-13, below) was tried with this change and did not
+help. A table entry that is all zero bytes when empty (best move index 0 instead of 255; no probe
+reads it in an empty entry) turns the table's setup into one `memory.fill`, and the `Analyzer`
+constructor loses its loop and half its size. Its results against 0.13.1:
+
+- Firefox 153: 1.0006 (12 sets, t +0.4), behind the same build without it (1.0031).
+- Firefox 162: 1.0039 (4 sets, t +0.8).
+- Node and WebKit: about 0.99.
+
+It is not applied. Taking the loop out of what Firefox compiles first does not bring back the 0.5%.
+
 ## 2026-12-13: why does Firefox search minimax more slowly since 0.12.0?
 
 Because Firefox places minimax's compiled code 400 bytes earlier, and it costs about 0.5%, not 1%.
@@ -34,7 +74,8 @@ noise (`build/perf-investigation/ff-minimax/REPORT.md`).
 Conclusion: the loss is code placement in one browser version, set by the size of whatever Firefox
 compiles first, and any change to the engine file can move it either way. A fix that lasts would take
 the table's initialization out of that first function: a loop Binaryen may not inline, or empty
-table entries that are all zero bytes so that a new table is one memory fill. Neither is built.
+table entries that are all zero bytes so that a new table is one memory fill. The second, built
+with the stop call, did not bring back the 0.5% (above).
 
 ## 2026-12-12: how much faster are MCTS's random playouts on bitboards alone?
 
