@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 - 2026-12-13 · net run2/g000
+
+The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are both searches. Minimax in the browser package can now judge positions without a net, with the evaluator of the engine before nets (v0.1), and `poe2-train handoff --apply` adds the net it installs to the package's list.
 
 ### Browser package
 
