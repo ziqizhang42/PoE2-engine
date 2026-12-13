@@ -1,0 +1,4 @@
+// The minimax nets this package ships, strongest first: each won its gate against the next
+// (wasm/nets.csv).
+export const nets = Object.freeze([
+@POE2_WASM_NET_ENTRIES@]);

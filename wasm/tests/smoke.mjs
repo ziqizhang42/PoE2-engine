@@ -13,6 +13,7 @@ const [
   defaultNetPath,
   layerNetPath,
   tablePath,
+  netSearchesPath,
 ] = process.argv.slice(2);
 assert(loaderPath, "loader path is required");
 assert(packagePath, "package path is required");
@@ -21,6 +22,7 @@ assert(expectedVersion, "expected version is required");
 assert(defaultNetPath, "default net path is required");
 assert(layerNetPath, "path of a net with a layer is required");
 assert(tablePath, "5x5 table path is required");
+assert(netSearchesPath, "path of the packaged nets' searches is required");
 
 const packageMetadata = JSON.parse(await readFile(packagePath, "utf8"));
 assert.equal(packageMetadata.name, "@poe2/engine-wasm");
@@ -413,6 +415,54 @@ assert.deepEqual(
     principalVariation: ["f3", "e3", "f6", "b4"],
   },
 );
+layerEngine.dispose();
+
+// Every net the package ships is the file its manifest describes, and searches here exactly as the
+// native engine searches with it, which gave the values in net_searches.txt (the native test "the
+// browser package's nets search in it as natively" requires the same of them).
+const { nets } = await import(pathToFileURL(loaderPath).href);
+const [netSearchMoves, ...netSearches] = (await readFile(netSearchesPath, "utf8"))
+  .split("\n")
+  .filter((line) => line !== "" && !line.startsWith("#"));
+assert(Object.isFrozen(nets));
+assert.equal(nets.length, netSearches.length);
+assert.equal(nets.filter((net) => net.builtIn).length, 1);
+assert(packageMetadata.files.includes("nets.mjs"));
+for (const net of nets) {
+  assert(Object.isFrozen(net) && Object.isFrozen(net.gate));
+  assert.deepEqual(Object.keys(net), ["name", "id", "sha256", "design", "file", "builtIn", "gate"]);
+  assert.deepEqual(Object.keys(net.gate), ["against", "games", "scorePercent", "book"]);
+  assert.equal(net.file, `./nets/${net.name.replace("/", "-")}.poe2net`);
+  assert.equal(packageMetadata.exports[net.file], net.file);
+  assert(packageMetadata.files.includes(net.file.slice("./".length)));
+  const bytes = new Uint8Array(await readFile(`${dirname(packagePath)}/${net.file}`));
+  assert.equal(sha256(bytes), net.sha256);
+  assert.equal(net.builtIn, net.sha256 === engine.info.net.sha256);
+  const netEngine = await createEngine({ wasmUrl: wasmPath, net: bytes });
+  assert.deepEqual(netEngine.info.net, {
+    name: net.name,
+    id: net.id,
+    sha256: net.sha256,
+    design: net.design,
+  });
+  const result = netEngine.analyze({
+    moves: netSearchMoves.split(" "),
+    searchTimeMs: 60000,
+    maxDepth: 4,
+  });
+  assert.equal(result.completedDepth, 4);
+  assert.deepEqual(
+    [
+      net.name,
+      result.bestMove,
+      String(result.evaluationHalfPoints),
+      String(result.nodes),
+      ...result.principalVariation,
+    ],
+    netSearches.find((line) => line.startsWith(`${net.name} `))?.split(" "),
+  );
+  netEngine.dispose();
+}
 
 const unsupportedDesign = Uint8Array.from(defaultNet);
 unsupportedDesign.set(new TextEncoder().encode("pattern-gain-v9"), 16);

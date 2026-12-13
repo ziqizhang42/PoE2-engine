@@ -10,6 +10,8 @@
 !engines/**
 !game/
 !game/**
+!models/
+!models/*.poe2net
 !tests/
 !tests/fixtures/
 !tests/fixtures/nets/

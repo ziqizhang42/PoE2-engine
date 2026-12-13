@@ -196,6 +196,42 @@ export interface NetInfo {
   readonly design: string;
 }
 
+/** A minimax net this package ships, which `createEngine({ net })` loads. */
+export interface PackagedNet {
+  /** `<run>/<generation>`, as `engine.info.net.name` reports it. */
+  readonly name: string;
+  /**
+   * 12 hex digits, as `engine.info.net.id` reports it. For `run1/g000` and `run1/g001` it is not
+   * the start of `sha256`: they keep IDs that earlier records gave them.
+   */
+  readonly id: string;
+  /** SHA-256 of the net file, as `engine.info.net.sha256` reports it once the net is loaded. */
+  readonly sha256: string;
+  readonly design: string;
+  /**
+   * The file in this package, `./nets/<run>-<generation>.poe2net`, which `package.json` exports
+   * for a bundler to name (`@poe2/engine-wasm/nets/run1-g002.poe2net?url`); null only for a
+   * built-in net shipped without a file.
+   */
+  readonly file: string | null;
+  /** True for exactly one net: the one an engine analyzes with when it is given no `net`. */
+  readonly builtIn: boolean;
+  /**
+   * The gate the net won to be kept: its score against `against`, the net before it or, for
+   * `run1/g000`, the v0.1 engine, which had no net, over `games` games at 100 ms a move from the
+   * opening book `book`. Scores from different books cannot be compared.
+   */
+  readonly gate: {
+    readonly against: string;
+    readonly games: number;
+    readonly scorePercent: number;
+    readonly book: string;
+  } | null;
+}
+
+/** The minimax nets this package ships, strongest first: each won its gate against the next. */
+export const nets: readonly PackagedNet[];
+
 export interface EngineInfo {
   readonly engineVersion: "@PROJECT_VERSION@";
   readonly apiVersion: 1;

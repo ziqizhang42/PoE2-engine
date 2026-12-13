@@ -123,6 +123,19 @@ console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256
 
 `net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, its table's `hashMb`, its `threads`, `maxThreads`, and its 7x7 `search`.
 
+The package ships the minimax nets a site may offer as `nets/<run>-<generation>.poe2net` and lists them in `nets`, strongest first: each won its gate against the next.
+
+```ts
+import createEngine, { nets } from "@poe2/engine-wasm";
+import netUrl from "@poe2/engine-wasm/nets/run1-g002.poe2net?url";
+
+const chosen = nets.find((net) => net.name === "run1/g002");
+const engine = await createEngine({ wasmUrl, net: await (await fetch(netUrl)).arrayBuffer() });
+console.log(engine.info.net.sha256 === chosen.sha256); // true
+```
+
+They are `run2/g000` (built in, `pattern-gain-v2`), `run1/g002`, `run1/g001`, and `run1/g000` (`pattern-gain-v1`). An entry gives the net's `name`, `id`, and `sha256` as `engine.info.net` reports them once it is loaded, its `design`, its `file`, whether it is `builtIn`, and the `gate` it won: its `scorePercent` against `against` over `games` games at 100 ms a move from the opening book `book`. Scores from different books cannot be compared. The `id` of `run1/g000` and `run1/g001` is not the start of their `sha256`, so compare a loaded net by `sha256`. Each net searches exactly as the native engine does with `--net` and the same file.
+
 ## MCTS
 
 `createEngine({ search: "mcts" })` searches the 7x7 board by Monte Carlo tree search instead of minimax: UCB1 (exploration 0.5) judging positions by random playouts and playing for the win, the native `poe2_mcts` in its default settings. It uses no net, and `net` given with it is a `TypeError`. `search` is `"minimax"` (the default) or `"mcts"`, listed in `supportedSearches`; anything else is a `TypeError`. `engine.info.search` reports it. Requests are the same as for minimax, and:

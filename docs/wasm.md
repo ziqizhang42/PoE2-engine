@@ -345,6 +345,26 @@ console.log(engine.info.net); // { name: "run1/g000", id: "633309adb322", sha256
 
 `net` accepts an `ArrayBuffer` or any view of one, such as a `Uint8Array`. The engine checks the file exactly as the native engine's `--net` does. When it cannot use the file, `createEngine` rejects with a `NetLoadError` whose `code` is `"invalid_net"` and whose `reason` says why, for example `net file is damaged: its integrity check does not match its contents` or `net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, pattern-gain-v2)`; it rejects with a `TypeError` when `net` is not binary data. `engine.info` reports `engineVersion`, `apiVersion`, the net `designs` the engine supports, the `net` it analyzes with, its `boardSizes`, its table's `hashMb`, its `threads`, `maxThreads`, and its 7x7 `search`, `"minimax"` or `"mcts"`. An MCTS engine judges positions by random playouts and uses no net, so `createEngine` rejects with a `TypeError` when `net` is given with `search: "mcts"` (through 0.12.0 it loaded the net and did not use it); `engine.info.net` still names the built-in net it holds.
 
+Since 0.15.0 the package ships the minimax nets a site may offer, as `nets/<run>-<generation>.poe2net`, which `package.json` exports, and lists them in `nets`, strongest first:
+
+```ts
+import createEngine, { nets } from "@poe2/engine-wasm";
+import netUrl from "@poe2/engine-wasm/nets/run1-g002.poe2net?url";
+
+const chosen = nets.find((net) => net.name === "run1/g002");
+const engine = await createEngine({ wasmUrl, net: await (await fetch(netUrl)).arrayBuffer() });
+console.log(engine.info.net.sha256 === chosen.sha256); // true
+```
+
+| Net | Design | Its gate, at 100 ms a move |
+|---|---|---|
+| `run2/g000`, built in | `pattern-gain-v2` | 56.6% against `run1/g002`, 334 games, `holdout-v2` |
+| `run1/g002` | `pattern-gain-v1` | 52.8% against `run1/g001`, 386 games, `holdout` |
+| `run1/g001` | `pattern-gain-v1` | 66.2% against `run1/g000`, 136 games, `holdout` |
+| `run1/g000` | `pattern-gain-v1` | 91.7% against the v0.1 engine, which had no net, 84 games, `holdout` |
+
+An entry of `nets` gives the net's `name`, `id`, and `sha256` as `engine.info.net` reports them once the net is loaded, its `design`, its `file` in the package, whether it is the one `builtIn` net, and the `gate` it won to be kept (`models/index.csv`): its `scorePercent` against `against` over `games` games from the opening book `book`. Strongest first means that each net won its gate against the next. Scores from different books cannot be compared: `holdout` is the book every result used through 2026-11-18, and `holdout-v2` the balanced one ([evaluation.md](evaluation.md)). The `id` of `run1/g000` and `run1/g001` is not the start of their `sha256`, since they keep the IDs earlier records gave them ([nets.md](nets.md#names-and-ids)), so compare a loaded net by `sha256`. The built-in net's file is shipped too, though an engine given no `net` analyzes with it without downloading anything. Each file is 11 to 16 KB, and a site's build includes only the files it names. The package's smoke test loads every listed net, checks it against its entry, and requires one search with each to be what the native engine returns with `--net` and the same file. The list is `wasm/nets.csv`, which a test checks against the net files, `models/index.csv`, and the built-in net; MCTS nets are not in it, since the package's MCTS reads no net.
+
 See [nets.md](nets.md) for the file format and the built-in net.
 
 ## MCTS

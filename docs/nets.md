@@ -54,6 +54,12 @@ raises the last number of the project version in `CMakeLists.txt` (0.3.0 to 0.3.
 engine version has exactly one built-in net: a release that changes only the built-in net
 bumps the patch number, and release notes name the engine version and its built-in net.
 
+The browser package also ships the nets listed in `wasm/nets.csv` as files, strongest first,
+each with the gate it won ([wasm.md](wasm.md#nets)). The test "the browser package's nets match
+their records" requires exactly one of them to be the built-in net, so after an install add the
+new net's row at the top, from its row in `models/index.csv`, and its search to
+`wasm/tests/net_searches.txt`, which the test that follows it prints when it is missing.
+
 ## Names and IDs
 
 Every net has one readable name, `<run>/<generation>` (for example `run1/g001`), and one ID:

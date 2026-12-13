@@ -14,13 +14,14 @@
     "./poe2-engine.mjs": "./poe2-engine.mjs",
     "./poe2-engine.wasm": "./poe2-engine.wasm",
     "./poe2-table-5x5.bin": "./poe2-table-5x5.bin",
-    "./package.json": "./package.json"
+@POE2_WASM_NET_EXPORTS@    "./package.json": "./package.json"
   },
   "files": [
     "README.md",
     "index.d.ts",
     "index.mjs",
-    "poe2-engine.mjs",
+    "nets.mjs",
+@POE2_WASM_NET_FILES@    "poe2-engine.mjs",
     "poe2-engine.wasm",
     "poe2-table-5x5.bin"
   ],

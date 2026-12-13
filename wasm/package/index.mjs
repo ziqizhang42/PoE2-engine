@@ -1,5 +1,7 @@
 import createPoe2EngineModule from "./poe2-engine.mjs";
 
+export { nets } from "./nets.mjs";
+
 const packagedScriptUrl = new URL("./poe2-engine.mjs", import.meta.url);
 const packagedWasmUrl = new URL("./poe2-engine.wasm", import.meta.url);
 const packagedTableUrl = new URL("./poe2-table-5x5.bin", import.meta.url);
