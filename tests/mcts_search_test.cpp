@@ -1086,12 +1086,14 @@ namespace {
 }
 
 // What threads sharing a tree must keep: the visit limit exactly, every visit at the root through
-// one of its moves, a tree within its capacity, and legal lines.
+// one of its moves but at most `at_root` (UCB1's first, and simulations that found no room), a
+// tree within its capacity, and legal lines.
 void require_consistent_on_threads(const Position& position, const SearchResult& result,
-                                   std::uint64_t visits, std::size_t capacity) {
+                                   std::uint64_t visits, std::size_t capacity,
+                                   std::uint64_t at_root = 4) {
   REQUIRE(result.reused_visits + result.simulations == visits);
   REQUIRE(root_move_visits(result) <= visits);
-  REQUIRE(root_move_visits(result) + 4 >= visits);
+  REQUIRE(root_move_visits(result) + at_root >= visits);
   REQUIRE(result.tree_nodes <= capacity);
   REQUIRE(result.best_move == result.root_moves.front().move);
   for (const poe2::mcts::RootMove& move : result.root_moves) {
@@ -1155,6 +1157,58 @@ TEST_CASE("mcts on threads prunes a full tree and keeps it consistent", "[mcts][
           static_cast<std::size_t>(std::popcount(position.legal_moves())));
 }
 
+namespace {
+
+// A PUCT simulation that reaches a node while another thread adds its children judges the node
+// itself, so a node's visits may exceed its children's by more than the first. These are rare:
+// a hundredth of the visits bounds them.
+[[nodiscard]] std::uint64_t puct_at_root(std::uint64_t visits) { return visits / 100; }
+
+[[nodiscard]] SearchOptions puct_v1(std::size_t tree_bytes) {
+  SearchOptions options = puct(tree_bytes);
+  options.mcts_net = reference_mcts_net(poe2::mcts::kMctsV1Design);
+  return options;
+}
+
+}  // namespace
+
+TEST_CASE("mcts with puct on threads returns legal, consistent results",
+          "[mcts][search][threads][puct]") {
+  constexpr std::size_t kTreeBytes = 64 * poe2::mcts::kMebibyte;
+  for (const SearchOptions& options :
+       {on_threads(4, puct(kTreeBytes)), on_threads(2, puct_v1(kTreeBytes))}) {
+    Search search{options};
+    for (const Position& position :
+         {Position{}, position_after({"d4", "c3"}), random_position(7, 30)}) {
+      const SearchResult result = search.search(position, EngineLimits{.nodes = 20000});
+      require_consistent_on_threads(position, result, 20000, search.node_capacity(),
+                                    puct_at_root(20000));
+      REQUIRE(result.prunings == 0);
+    }
+  }
+}
+
+TEST_CASE("mcts with puct on threads prunes a full tree and keeps it consistent",
+          "[mcts][search][threads][puct]") {
+  const Position position = position_after({"d4", "c3"});
+  constexpr std::size_t kCapacity = 3000;
+  Search search{on_threads(4, puct(kCapacity * sizeof(poe2::mcts::PuctNode)))};
+  const SearchResult result = search.search(position, EngineLimits{.nodes = 60000});
+  REQUIRE(result.prunings > 0);
+  require_consistent_on_threads(position, result, 60000, kCapacity, puct_at_root(60000));
+}
+
+TEST_CASE("mcts with puct on threads continues the tree of the position before",
+          "[mcts][search][threads][puct]") {
+  const Position before = position_after({"d4", "c3"});
+  Search search{reusing(on_threads(4, puct(64 * poe2::mcts::kMebibyte)))};
+  const SearchResult first = search.search(before, EngineLimits{.nodes = 8000});
+  const Position after = after_line(before, first.principal_variation, 1);
+  const SearchResult second = search.search(after, EngineLimits{.nodes = 12000});
+  REQUIRE(second.reused_visits == first.root_moves.front().visits);
+  require_consistent_on_threads(after, second, 12000, search.node_capacity(), puct_at_root(12000));
+}
+
 TEST_CASE("mcts on threads continues the tree of the position before", "[mcts][search][threads]") {
   const Position before = position_after({"d4", "c3"});
   Search search{reusing(on_threads(4))};
@@ -1168,21 +1222,24 @@ TEST_CASE("mcts on threads continues the tree of the position before", "[mcts][s
 TEST_CASE("mcts on threads reports its progress and stops at its time limit",
           "[mcts][search][threads]") {
   const Position position = position_after({"d4", "c3"});
-  Search search{on_threads(4, small_tree(Objective::kWin, Value::kPlayout))};
-  std::vector<SearchResult> reports;
-  const auto start = std::chrono::steady_clock::now();
-  const SearchResult result =
-      search.search(position, EngineLimits{.move_time = std::chrono::milliseconds{300}},
-                    poe2::kPlayerTwoHandicapHalfPoints,
-                    [&reports](const SearchResult& report) { reports.push_back(report); });
-  REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::milliseconds{2000});
-  REQUIRE(result.simulations > 1000);
-  REQUIRE_FALSE(reports.empty());
-  for (std::size_t index = 1; index < reports.size(); ++index) {
-    REQUIRE(reports[index].simulations >= reports[index - 1].simulations);
+  for (const SearchOptions& options :
+       {on_threads(4, small_tree(Objective::kWin, Value::kPlayout)), on_threads(4, puct())}) {
+    Search search{options};
+    std::vector<SearchResult> reports;
+    const auto start = std::chrono::steady_clock::now();
+    const SearchResult result =
+        search.search(position, EngineLimits{.move_time = std::chrono::milliseconds{300}},
+                      poe2::kPlayerTwoHandicapHalfPoints,
+                      [&reports](const SearchResult& report) { reports.push_back(report); });
+    REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::milliseconds{2000});
+    REQUIRE(result.simulations > 1000);
+    REQUIRE_FALSE(reports.empty());
+    for (std::size_t index = 1; index < reports.size(); ++index) {
+      REQUIRE(reports[index].simulations >= reports[index - 1].simulations);
+    }
+    REQUIRE(reports.back().simulations <= result.simulations);
+    require_lines_and_depths(position, result);
   }
-  REQUIRE(reports.back().simulations <= result.simulations);
-  require_lines_and_depths(position, result);
 }
 
 TEST_CASE("mcts on threads counts the draws a handicap allows", "[mcts][search][threads]") {
@@ -1201,29 +1258,36 @@ TEST_CASE("mcts on threads stops once its simulations reach a depth on average",
           "[mcts][search][threads]") {
   const Position position = position_after({"d4", "c3"});
   constexpr std::uint64_t kMany = 1'000'000;
-  Search search{on_threads(4, small_tree(Objective::kWin, Value::kPlayout))};
-  const SearchResult result = search.search(position, EngineLimits{.depth = 2, .nodes = kMany});
-  REQUIRE(result.simulations < kMany);
-  REQUIRE(result.average_depth >= 2.0);
-  require_lines_and_depths(position, result);
+  for (const SearchOptions& options :
+       {on_threads(4, small_tree(Objective::kWin, Value::kPlayout)), on_threads(4, puct())}) {
+    Search search{options};
+    const SearchResult result = search.search(position, EngineLimits{.depth = 2, .nodes = kMany});
+    REQUIRE(result.simulations < kMany);
+    REQUIRE(result.average_depth >= 2.0);
+    require_lines_and_depths(position, result);
+  }
 }
 
 TEST_CASE("mcts refuses a number of threads it cannot search with", "[mcts][search][threads]") {
   REQUIRE_THROWS_AS(Search{on_threads(0)}, std::invalid_argument);
   REQUIRE_THROWS_AS(Search{on_threads(poe2::mcts::kMaximumThreads + 1)}, std::invalid_argument);
-  REQUIRE_THROWS_AS(Search{on_threads(2, puct())}, std::invalid_argument);
   REQUIRE_NOTHROW(Search{on_threads(poe2::mcts::kMaximumThreads)});
+  REQUIRE_NOTHROW(Search{on_threads(poe2::mcts::kMaximumThreads, puct())});
 }
 
 TEST_CASE("mcts on threads stops its helpers when a report throws", "[mcts][search][threads]") {
   const Position position = position_after({"d4", "c3"});
-  Search search{on_threads(4, small_tree(Objective::kWin, Value::kPlayout))};
-  REQUIRE_THROWS_AS(
-      search.search(position, EngineLimits{.nodes = 1000000}, poe2::kPlayerTwoHandicapHalfPoints,
-                    [](const SearchResult&) { throw std::runtime_error{"stop"}; }),
-      std::runtime_error);
-  const SearchResult result = search.search(position, EngineLimits{.nodes = 2000});
-  require_consistent_on_threads(position, result, 2000, search.node_capacity());
+  for (const SearchOptions& options :
+       {on_threads(4, small_tree(Objective::kWin, Value::kPlayout)), on_threads(4, puct())}) {
+    Search search{options};
+    REQUIRE_THROWS_AS(
+        search.search(position, EngineLimits{.nodes = 1000000}, poe2::kPlayerTwoHandicapHalfPoints,
+                      [](const SearchResult&) { throw std::runtime_error{"stop"}; }),
+        std::runtime_error);
+    const SearchResult result = search.search(position, EngineLimits{.nodes = 2000});
+    require_consistent_on_threads(position, result, 2000, search.node_capacity(),
+                                  options.selection == poe2::mcts::Selection::kPuct ? 20 : 4);
+  }
 }
 
 namespace {
@@ -1255,7 +1319,7 @@ TEST_CASE("mcts stops as when its time runs out once its stop signal changes",
   const Position position = position_after({"d4", "c3"});
   for (const SearchOptions& options :
        {small_tree(Objective::kWin, Value::kPlayout), puct(),
-        on_threads(4, small_tree(Objective::kWin, Value::kPlayout))}) {
+        on_threads(4, small_tree(Objective::kWin, Value::kPlayout)), on_threads(4, puct())}) {
     Search search{options};
     std::atomic<std::int32_t> word{1};
     std::optional<std::uint64_t> stopped_after;

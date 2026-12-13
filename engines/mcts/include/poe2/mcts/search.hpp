@@ -94,7 +94,7 @@ struct SearchOptions {
   bool tree_reuse = true;
   // The threads that search each position together, 1 through kMaximumThreads, sharing one tree
   // without locks (docs/mcts.md, Threads). With more than one, a search can return a different
-  // result from one run to the next. UCB1 only.
+  // result from one run to the next.
   int threads = 1;
 
   friend bool operator==(const SearchOptions&, const SearchOptions&) = default;
@@ -128,46 +128,6 @@ struct TreeNode {
 
 static_assert(sizeof(TreeNode) == 48);
 
-// The nodes of a tree, in memory taken once for the most it may hold. A node's memory is first
-// written when the node is added, as with a vector's reserved memory, but threads can add nodes
-// at once with claim().
-class TreeNodes final {
- public:
-  explicit TreeNodes(std::size_t capacity);
-  TreeNodes(const TreeNodes&) = delete;
-  TreeNodes& operator=(const TreeNodes&) = delete;
-  ~TreeNodes();
-
-  [[nodiscard]] std::size_t size() const noexcept { return size_; }
-  // The size while threads may be adding nodes.
-  [[nodiscard]] std::size_t size_now() noexcept {
-    return std::atomic_ref<std::size_t>{size_}.load(std::memory_order_relaxed);
-  }
-  [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
-  [[nodiscard]] TreeNode& operator[](std::size_t index) noexcept { return nodes_[index]; }
-  [[nodiscard]] const TreeNode& operator[](std::size_t index) const noexcept {
-    return nodes_[index];
-  }
-  [[nodiscard]] TreeNode& front() noexcept { return nodes_[0]; }
-  [[nodiscard]] const TreeNode& front() const noexcept { return nodes_[0]; }
-
-  void clear() noexcept { size_ = 0; }
-  // The caller keeps the size below the capacity.
-  void push_back(const TreeNode& node) noexcept;
-  // Keeps the first `size` nodes.
-  void shrink(std::size_t size) noexcept { size_ = size; }
-  // Takes the next node's place for one of several threads, which then writes the node there, or
-  // returns kNoNode when the tree is full. Safe to call from several threads at once.
-  [[nodiscard]] std::uint32_t claim() noexcept;
-  // Writes the node at a place claim() took.
-  void write(std::uint32_t index, const TreeNode& node) noexcept;
-
- private:
-  TreeNode* nodes_;
-  std::size_t capacity_;
-  std::size_t size_ = 0;
-};
-
 // A node of a PUCT tree. Its children were created together, when it was first reached, and lie
 // next to each other from first_child. Its result is from the point of view of the player who
 // made the move into it, as a TreeNode's is.
@@ -177,15 +137,80 @@ struct PuctNode {
   std::uint64_t visits = 0;
   float prior = 0.0F;
   std::uint32_t first_child = kNoNode;
-  std::uint8_t child_count = 0;
-  std::uint8_t move_index = 0;
-  // The simulations that ended in a known draw: a finished game whose final margin after the
-  // handicap is 0. 48 bits, in what was padding: a larger node would hold fewer nodes in the same
-  // memory, which would change the result of any search that fills its tree.
-  std::uint64_t draws : 48 = 0;
+  // The move into the node in the low 8 bits, the number of its children in the next 8, and
+  // above them, in 48 bits, the simulations that ended in a known draw: a finished game whose
+  // final margin after the handicap is 0. They share a word, in what was padding: a larger node
+  // would hold fewer nodes in the same memory, which would change the result of any search that
+  // fills its tree. One word lets threads add a draw, and give a node its children, atomically.
+  std::uint64_t move_children_draws = 0;
+
+  static constexpr unsigned kChildCountShift = 8;
+  static constexpr unsigned kDrawShift = 16;
+  static constexpr std::uint64_t kOneDraw = std::uint64_t{1} << kDrawShift;
+
+  [[nodiscard]] int move_index() const noexcept {
+    return static_cast<int>(move_children_draws & 0xFFU);
+  }
+  [[nodiscard]] std::uint32_t child_count() const noexcept {
+    return static_cast<std::uint32_t>((move_children_draws >> kChildCountShift) & 0xFFU);
+  }
+  [[nodiscard]] std::uint64_t draws() const noexcept { return move_children_draws >> kDrawShift; }
+
+  // For a node without children.
+  void set_children(std::uint32_t first, std::size_t count) noexcept {
+    first_child = first;
+    move_children_draws |= static_cast<std::uint64_t>(count) << kChildCountShift;
+  }
+  void forget_children() noexcept {
+    first_child = kNoNode;
+    move_children_draws &= ~(std::uint64_t{0xFFU} << kChildCountShift);
+  }
 };
 
 static_assert(sizeof(PuctNode) == 32);
+
+// The nodes of a tree, in memory taken once for the most it may hold. A node's memory is first
+// written when the node is added, as with a vector's reserved memory, but threads can add nodes
+// at once with claim().
+template <typename Node>
+class Nodes final {
+ public:
+  explicit Nodes(std::size_t capacity);
+  Nodes(const Nodes&) = delete;
+  Nodes& operator=(const Nodes&) = delete;
+  ~Nodes();
+
+  [[nodiscard]] std::size_t size() const noexcept { return size_; }
+  // The size while threads may be adding nodes.
+  [[nodiscard]] std::size_t size_now() noexcept {
+    return std::atomic_ref<std::size_t>{size_}.load(std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
+  [[nodiscard]] Node& operator[](std::size_t index) noexcept { return nodes_[index]; }
+  [[nodiscard]] const Node& operator[](std::size_t index) const noexcept { return nodes_[index]; }
+  [[nodiscard]] Node& front() noexcept { return nodes_[0]; }
+  [[nodiscard]] const Node& front() const noexcept { return nodes_[0]; }
+
+  void clear() noexcept { size_ = 0; }
+  // The caller keeps the size below the capacity.
+  void push_back(const Node& node) noexcept;
+  // Keeps the first `size` nodes.
+  void shrink(std::size_t size) noexcept { size_ = size; }
+  // Takes the places of `count` nodes in a row for one of several threads, which then writes the
+  // nodes there, and returns the first, or kNoNode when the tree has no room for them. Safe to
+  // call from several threads at once.
+  [[nodiscard]] std::uint32_t claim(std::size_t count = 1) noexcept;
+  // Writes a node at a place claim() took.
+  void write(std::uint32_t index, const Node& node) noexcept;
+
+ private:
+  Node* nodes_;
+  std::size_t capacity_;
+  std::size_t size_ = 0;
+};
+
+using TreeNodes = Nodes<TreeNode>;
+using PuctNodes = Nodes<PuctNode>;
 
 // A move at the root, from the point of view of the side to move there.
 struct RootMove {
@@ -277,7 +302,7 @@ class Search final {
   std::size_t node_capacity_;
   // The tree of the selection in use; the other stays empty.
   TreeNodes nodes_;
-  std::vector<PuctNode> puct_nodes_;
+  PuctNodes puct_nodes_;
   // The position and handicap of the tree's root, once a search has built a tree.
   std::optional<Position> tree_root_;
   int tree_handicap_half_points_ = kPlayerTwoHandicapHalfPoints;

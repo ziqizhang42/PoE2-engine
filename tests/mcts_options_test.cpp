@@ -305,8 +305,6 @@ TEST_CASE("mcts options refuse settings that do not go together", "[mcts][cli][p
   require_rejected(
       {"--selection", "puct", "--value", "net", "--net", mcts_net, "--exploration", "0.5"},
       "--exploration is a setting of --selection ucb1");
-  require_rejected({"--selection", "puct", "--value", "net", "--net", mcts_net, "--threads", "2"},
-                   "--selection puct searches on one thread");
   require_rejected({"--net", mcts_net}, "a net of design mcts-v0 needs --value net");
   require_rejected({"--value", "net", "--net", mcts_net, "--objective", "margin"},
                    "a net of design mcts-v0 needs --objective win");

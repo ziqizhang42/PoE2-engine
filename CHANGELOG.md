@@ -5,6 +5,7 @@
 ### MCTS engine
 
 - `poe2_mcts` has a built-in net, `mcts2/g000` (`d88c80ac0089`), compiled into it as minimax's net is into minimax, and searches by PUCT with it by default. `--version` and the handshake name it. `--selection ucb1 --value playout` searches as 0.16.0 did by default, and `--value playout` alone is refused rather than searched by UCB1 in PUCT's place. `--value net` without `--net` now reads the built-in MCTS net, where through 0.16.0 it read minimax's; give minimax's net file for that. The self-play tool `poe2_mcts_data` keeps UCB1 with random playouts as its default ([docs/mcts.md](docs/mcts.md#options)).
+- PUCT searches on threads (`--threads`), sharing one tree without locks as UCB1 does: the first thread to reach a position adds its children, and the others judge it by the net meanwhile. One thread searches as before. Four threads run 2.7 times the simulations of one, and eight 3.8 times ([docs/mcts.md](docs/mcts.md#threads)).
 
 ### Training
 

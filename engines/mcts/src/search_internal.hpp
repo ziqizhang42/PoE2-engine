@@ -3,12 +3,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include "poe2/engine.hpp"
@@ -127,6 +131,188 @@ template <typename Tree>
   return tree.result();
 }
 
+// A field that threads may be writing. Relaxed: a reader needs each value whole, and no order
+// among them; a node's place in the tree is published separately, with release and acquire. The
+// field is never a const object, only read through a const method, and std::atomic_ref takes no
+// const type before C++26.
+template <typename Field>
+[[nodiscard]] Field load(const Field& field) noexcept {
+  return std::atomic_ref<Field>{const_cast<Field&>(field)}.load(std::memory_order_relaxed);
+}
+
+// The golden ratio's fraction in 64 bits (SplitMix64's increment), to give each thread's random
+// numbers a different seed.
+inline constexpr std::uint64_t kThreadSeedStep = 0x9e3779b97f4a7c15ULL;
+
+// With threads, the calling thread looks for a new most visited move this often in its own
+// simulations, for its reports.
+inline constexpr std::uint64_t kSimulationsPerBestMoveCheck = 8;
+
+// What one thread keeps of its own while threads share a tree. The calling thread reads its
+// counts for reports while the thread writes them.
+struct alignas(64) Worker {
+  explicit Worker(std::uint64_t seed) noexcept : random{seed} {}
+
+  // Counts a simulation that left the tree `depth` moves from the root.
+  void count(std::size_t depth) noexcept {
+    depth_sum.store(depth_sum.load(std::memory_order_relaxed) + depth, std::memory_order_relaxed);
+    if (depth > selective_depth.load(std::memory_order_relaxed)) {
+      selective_depth.store(depth, std::memory_order_relaxed);
+    }
+  }
+
+  Random random;
+  std::atomic<std::uint64_t> depth_sum{0};
+  std::atomic<std::uint64_t> selective_depth{0};
+};
+
+using Workers = std::vector<std::unique_ptr<Worker>>;
+
+// Runs a tree's simulations on several threads, the calling thread and helpers, which share the
+// tree without locks (docs/mcts.md, Threads): a simulation counts its visit at each node on its
+// way down, before its result, which makes the threads' simulations in flight look like losses
+// and spreads them over the tree. The calling thread pauses the helpers between their simulations
+// when the tree needs pruning, and reports as one thread does, looking for a new most visited
+// move every few of its own simulations.
+//
+// The tree gives simulate_on_threads(worker, visit limit), one simulation, or false once the root
+// has the visits the limit allows; needs_room(), asked by the calling thread before each of its
+// simulations, and make_room_on_threads(), called while no other thread searches;
+// make_best_most_visited(), whether another move is the most visited since the last look;
+// count_threads_work(workers), which gathers the workers' counts for simulations(), depth_sum(),
+// and result(); finish_on_threads(), once the helpers have stopped; and reused_visits().
+template <typename Tree>
+class OnThreads final {
+ public:
+  explicit OnThreads(Tree& tree) noexcept : tree_{tree} {}
+
+  // Runs until the budget is spent or its depth is reached, which the calling thread looks at
+  // every few of its own simulations, and returns the result. Thread i draws its random numbers
+  // from seed ^ (i * kThreadSeedStep).
+  [[nodiscard]] SearchResult run(const Budget& budget, const ProgressSink& progress, int threads,
+                                 std::uint64_t seed) {
+    const std::uint64_t limit = budget.visit_limit();
+    Workers workers;
+    workers.reserve(static_cast<std::size_t>(threads));
+    for (int index = 0; index < threads; ++index) {
+      workers.push_back(
+          std::make_unique<Worker>(seed ^ (static_cast<std::uint64_t>(index) * kThreadSeedStep)));
+    }
+    std::vector<std::jthread> helpers;
+    helpers.reserve(workers.size() - 1);
+    for (std::size_t index = 1; index < workers.size(); ++index) {
+      running_.fetch_add(1, std::memory_order_acq_rel);
+      try {
+        helpers.emplace_back([this, &worker = *workers[index], limit] { help(worker, limit); });
+      } catch (const std::system_error&) {
+        // A search with fewer threads than asked for is still a search.
+        running_.fetch_sub(1, std::memory_order_acq_rel);
+        break;
+      }
+    }
+
+    // Destroyed before the helpers are joined, so that they stop, and are not left parked, also
+    // when a report or a pruning throws.
+    const Release release{*this};
+    Worker& own = *workers.front();
+    Clock::time_point last_report = Clock::now();
+    bool report_reused = tree_.reused_visits() > 0;
+    for (std::uint64_t simulations = 0;; ++simulations) {
+      if (tree_.needs_room()) {
+        make_room();
+      }
+      if (simulations % kSimulationsPerClockCheck == 0 &&
+          (budget.out_of_time() || deep_enough(budget, workers))) {
+        break;
+      }
+      if (!tree_.simulate_on_threads(own, limit)) {
+        break;
+      }
+      if (!progress) {
+        continue;
+      }
+      const bool best_move_changed =
+          (simulations + 1) % kSimulationsPerBestMoveCheck == 0 && tree_.make_best_most_visited();
+      if (best_move_changed || report_reused ||
+          ((simulations + 1) % kSimulationsPerClockCheck == 0 &&
+           Clock::now() - last_report >= kProgressInterval)) {
+        report_reused = false;
+        tree_.count_threads_work(workers);
+        progress(tree_.result());
+        last_report = Clock::now();
+      }
+    }
+    stop_.store(true, std::memory_order_relaxed);
+    helpers.clear();
+    tree_.count_threads_work(workers);
+    tree_.finish_on_threads();
+    return tree_.result();
+  }
+
+ private:
+  struct Release {
+    explicit Release(OnThreads& owner) noexcept : threads{owner} {}
+    Release(const Release&) = delete;
+    Release& operator=(const Release&) = delete;
+    ~Release() {
+      threads.stop_.store(true, std::memory_order_relaxed);
+      threads.pause_.store(false, std::memory_order_release);
+      threads.pause_.notify_all();
+    }
+
+    OnThreads& threads;
+  };
+
+  // A helper's loop: simulations until the visit limit or the calling thread's stop, parking
+  // between two of them while the calling thread prunes the tree.
+  void help(Worker& worker, std::uint64_t limit) {
+    while (!stop_.load(std::memory_order_relaxed)) {
+      if (pause_.load(std::memory_order_acquire)) {
+        parked_.fetch_add(1, std::memory_order_acq_rel);
+        pause_.wait(true, std::memory_order_acquire);
+        parked_.fetch_sub(1, std::memory_order_acq_rel);
+        continue;
+      }
+      if (!tree_.simulate_on_threads(worker, limit)) {
+        break;
+      }
+    }
+    running_.fetch_sub(1, std::memory_order_acq_rel);
+  }
+
+  // Prunes the tree once every running helper has parked between two simulations.
+  void make_room() {
+    pause_.store(true, std::memory_order_seq_cst);
+    while (parked_.load(std::memory_order_acquire) < running_.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    tree_.make_room_on_threads();
+    pause_.store(false, std::memory_order_release);
+    pause_.notify_all();
+  }
+
+  [[nodiscard]] bool deep_enough(const Budget& budget, const Workers& workers) {
+    if (!budget.limits_depth()) {
+      return false;
+    }
+    tree_.count_threads_work(workers);
+    return budget.deep_enough(tree_.depth_sum(), tree_.simulations());
+  }
+
+  Tree& tree_;
+  std::atomic<bool> stop_{false};
+  std::atomic<bool> pause_{false};
+  std::atomic<int> running_{0};
+  std::atomic<int> parked_{0};
+};
+
+template <typename Tree>
+[[nodiscard]] SearchResult run_on_threads(Tree& tree, const Budget& budget,
+                                          const ProgressSink& progress, int threads,
+                                          std::uint64_t seed) {
+  return OnThreads<Tree>{tree}.run(budget, progress, threads, seed);
+}
+
 // Player one's final margin in half-points: twice the difference in points, less Player 2's
 // handicap.
 [[nodiscard]] inline Score final_margin(
@@ -232,12 +418,11 @@ class KeptNodes final {
   std::size_t size_ = 0;
 };
 
-// Searches with PUCT until the budget is spent, judging games against the handicap. The options
-// must name an MCTS net. With a previous root, it continues that search's tree if the tree holds
-// the root.
-[[nodiscard]] SearchResult search_puct(std::vector<PuctNode>& nodes, std::size_t capacity,
-                                       const SearchOptions& options, const Position& root,
-                                       int handicap_half_points,
+// Searches with PUCT until the budget is spent, judging games against the handicap, on the
+// options' threads. The options must name an MCTS net. With a previous root, it continues that
+// search's tree if the tree holds the root.
+[[nodiscard]] SearchResult search_puct(PuctNodes& nodes, const SearchOptions& options,
+                                       const Position& root, int handicap_half_points,
                                        const std::optional<Position>& previous_root,
                                        const Budget& budget, const ProgressSink& progress);
 

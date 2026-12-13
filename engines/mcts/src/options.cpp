@@ -124,9 +124,6 @@ template <typename Number>
     if (was_given("--exploration")) {
       return "--exploration is a setting of --selection ucb1";
     }
-    if (options.threads > 1) {
-      return "--selection puct searches on one thread";
-    }
     return {};
   }
   for (const std::string_view option : {"--puct", "--first-play-reduction"}) {

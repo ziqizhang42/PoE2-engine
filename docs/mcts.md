@@ -79,8 +79,7 @@ index among equal visits. Its reported score is that move's mean margin, rounded
 half-points, for the side to move. The principal variation follows the most visited child from
 the root down.
 
-The search starts from an empty tree for every move. It does not merge turned or mirrored
-positions, and it runs on one thread.
+The search does not merge turned or mirrored positions.
 
 ## PUCT
 
@@ -124,13 +123,12 @@ one simulation, which judges the root itself, it plays the move with the highest
 | `--seed <n>` | 1 | the seed of the random numbers, 0 through 2^64 − 1 |
 | `--tree-mb <size>` | 256 | the most memory the tree may take, 1 through 65536 MiB |
 | `--tree-reuse on\|off` | `on` | whether a search continues the tree of the search before it ([Tree reuse](#tree-reuse)) |
-| `--threads <n>` | 1 | the threads that search each position together, 1 through 256, with UCB1 ([Threads](#threads)) |
+| `--threads <n>` | 1 | the threads that search each position together, 1 through 256 ([Threads](#threads)) |
 
 Each selection takes only its own constants: `--exploration` with PUCT, or `--puct` or
 `--first-play-reduction` with UCB1, is refused, and so is a net of an MCTS design without
 `--value net` and `--objective win`. Random playouts need `--selection ucb1`: `--value playout`
-alone is refused, not searched by UCB1 in its place. PUCT searches on one thread, so `--threads`
-above 1 with it is refused too. The last `--net` given counts.
+alone is refused, not searched by UCB1 in its place. The last `--net` given counts.
 
 So `--selection ucb1 --value playout` is the engine through 0.16.0 in its default settings, and
 `--selection ucb1` alone is UCB1 with the built-in net's value. Through 0.16.0 the `net` value
@@ -224,10 +222,22 @@ with release, and a thread that follows the link with acquire sees it whole. Whe
 the tree full, the calling thread pauses the helpers between two of their simulations, prunes the
 tree ([Memory](#memory)), and lets them go on.
 
+PUCT shares its tree the same way. The visits counted on the way down lower both a child's mean
+and its share of exploration, `prior * sqrt(parent visits) / (1 + child visits)`, and the parent's
+mean, which a child not yet visited counts. A position's children are added by the first thread to
+reach it: it marks the node with a compare-and-swap, asks the net, takes the places of all the
+children in a row with another compare-and-swap, writes them, and links them to the node last,
+with release. A thread that reaches the node before the link judges it by the net, as a node whose
+children did not fit is judged. The node's move, its number of children, and its draws share one
+64-bit word, so that the count is set, and a draw added, atomically, and a node still takes 32
+bytes. The calling thread prunes the tree when a thread found no room, or when the room left might
+not hold a position's children, the point at which one thread prunes. Through 0.16.0 PUCT searched
+on one thread.
+
 `go nodes` counts the root's visits on every thread together and stops at exactly that many, but
 on more than one thread which simulations make them, and so the result, can change from one run to
 the next; one thread, the default, searches as before. The calling thread reports, and looks for a
-new most visited move every eight of its own simulations. PUCT searches on one thread.
+new most visited move every eight of its own simulations.
 
 ## Output
 
