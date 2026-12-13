@@ -23,6 +23,11 @@ against 0.13.1:
   153 1.0031 (12 interleaved sets, paired t +1.9), and Firefox 162 0.9999 (4 sets).
 - **MCTS:** the same within noise, with Firefox 153 at 1.0046 (4 sets).
 
+Natively, at 100 ms a move on `holdout-v2`, MCTS with the change scored 51.3% against 0.13.1's in its
+gate (2,000 games, 95% interval 48.6% to 54.1%, no decision), as expected from searches that did not
+change. It scored 25.0% against minimax with the built-in net (200 games, 17.0% to 32.2%; 0.13.1
+scored 29.0%).
+
 The engine file is 1,209,688 bytes against 1,174,081 (+35.6 KB), but gzipped it is 243,997 against
 245,436 (−1.4 KB). It has the same template instantiations. LLVM's link-time inliner now inlines the
 constructor of one root search (symmetry, no table, two-ply closure, time and node checks) at its 60
