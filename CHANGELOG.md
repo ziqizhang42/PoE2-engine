@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 - 2026-12-13 · net run2/g000 · mcts net mcts2/g000
+
+The built-in minimax net is unchanged: `run2/g000` (`167376a49b9f`), and so is minimax: a request without `search: "mcts"` returns what 0.16.0 returned. MCTS now has a built-in net of its own, `mcts2/g000` (`d88c80ac0089`), the first net of MCTS's training pipeline, and searches by PUCT with it by default, natively and in the browser package, on threads too. At 100 ms a move on the balanced holdout book, natively on one thread, this release's MCTS scored 71.0% against 0.16.0's over 2,000 games (95% interval 68.2% to 73.9%, an estimated +192 normalized Elo), and 56.0% against minimax with its built-in net over 200 games (48.6% to 63.9%), where random playouts have scored under 30%. In the browser package one thread runs 0.33 to 0.39 million of its simulations a second, about 0.4 of what random playouts run; those remain an option and return what 0.16.0's MCTS returned.
 
 ### MCTS engine
 
@@ -9,7 +11,7 @@
 
 ### Browser package
 
-- `createEngine({ search: "mcts" })` searches by PUCT with MCTS's own built-in net, `mcts2/g000` (`d88c80ac0089`, design `mcts-v1`), as `poe2_mcts` now does by default. Through 0.16.0 it searched by UCB1 with random playouts, which `evaluator: "random-playouts"` still gives, with the same results as 0.16.0. MCTS's evaluators are `"policy-value"` (the default) and `"random-playouts"`, listed in the new `supportedMctsEvaluators`, and `engine.info.evaluator` reports the one in use where it was `null`. With the net, `evaluationHalfPoints` of a result and of its lines is `null`: the net gives chances of winning, not margins, so `winRate` is the evaluation; `visits`, `winRate`, and `drawRate` are as before. With random playouts it is still the simulations' mean margin. It searches on `threads` as before ([docs/wasm.md](docs/wasm.md#mcts)).
+- `createEngine({ search: "mcts" })` searches by PUCT with MCTS's own built-in net, `mcts2/g000` (`d88c80ac0089`, design `mcts-v1`), as `poe2_mcts` now does by default. Through 0.16.0 it searched by UCB1 with random playouts, which `evaluator: "random-playouts"` still gives, with the same results as 0.16.0. MCTS's evaluators are `"policy-value"` (the default) and `"random-playouts"`, listed in the new `supportedMctsEvaluators`, and `engine.info.evaluator` reports the one in use where it was `null`. With the net, `evaluationHalfPoints` of a result and of its lines is `null`: the net gives chances of winning, not margins, so `winRate` is the evaluation; `visits`, `winRate`, and `drawRate` are as before. With random playouts it is still the simulations' mean margin. The net learned from games at the standard 5.5 points, so at another `handicapHalfPoints` its win rates are rough until late in a game, where the simulations finish games. It searches on `threads` as before ([docs/wasm.md](docs/wasm.md#mcts)).
 - The package ships MCTS's nets as it ships minimax's: `nets/mcts2-g000.poe2net`, listed in the new manifest `mctsNets`, whose entries have the shape of `nets`' entries. `net` given with `search: "mcts"` loads an MCTS net, where through 0.16.0 it was a `TypeError`, and an engine reports it in `engine.info.net` and MCTS's designs in `engine.info.designs`. A minimax net with MCTS, or an MCTS net with minimax, is a `NetLoadError` ([docs/wasm.md](docs/wasm.md#nets)).
 
 ### Training
