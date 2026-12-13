@@ -156,3 +156,13 @@ once a built-in net is installed, whose gate did not play that net, so each buil
 gate against the one before it. With `--apply` it needs a clean, committed worktree, writes the
 file, and raises the patch version in `CMakeLists.txt`, so each engine version has one built-in
 net of each engine. Commit what it wrote: `install mcts2/g000 as the built-in mcts net`.
+
+It also adds the net to the browser package, as minimax's adds a net to `wasm/nets.csv`: its row
+at the top of `wasm/mcts-nets.csv`, which it refuses unless the net's gate beat the net at the
+top (or, for the first, MCTS with random playouts), and its line in
+`wasm/tests/mcts_net_searches.txt`, a new `poe2_mcts`'s search with the net of the file's
+position to 20,000 visits on one thread. For that line it builds `poe2_mcts` at the current
+commit in `build/by-commit/<build-id>/<preset>`, logged in `logs/handoff-<generation>/`. The
+preview shows the row (`package_row`), anything that prevents it (`package_problem`), and whether
+the line is recorded (`package_search_recorded`), and builds nothing. `mcts2/g000`'s row and line
+were written by hand in 0.17.0, before handoff wrote them.

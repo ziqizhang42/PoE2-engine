@@ -7,21 +7,28 @@ import unittest
 from pathlib import Path
 
 from fixture import REPOSITORY
+from poe2_training.mcts_net import read_mcts_net
 from poe2_training.net_file import read_net
 from poe2_training.packaged_nets import (
+    MCTS_NET_SEARCHES_PATH,
+    MCTS_PACKAGED_NETS_PATH,
     NET_SEARCHES_PATH,
     PACKAGED_NETS_PATH,
     PackagedNetsError,
+    mcts_packaged_row,
     net_search_moves,
     packaged_nets,
     packaged_row,
     recorded_net_search,
+    search_mcts_net,
     search_net,
     with_net_search,
     with_packaged_row,
 )
 
 REFERENCE_NET = REPOSITORY / "tests" / "fixtures" / "nets" / "pattern-gain-v1" / "reference.poe2net"
+REFERENCE_MCTS_NET = (REPOSITORY / "tests" / "fixtures" / "mcts-nets" / "mcts-v1" /
+                      "reference.poe2net")
 HEADER = "name,id,design,sha256,gate_against,gate_games,gate_score_percent,gate_book\n"
 LISTED = f"# The nets.\n{HEADER}run0/g001,aaa,pattern-gain-v1,bbb,run0/g000,100,60.0,holdout\n"
 SEARCHES = ("# The searches.\nd4 c3 e5\n# net, best move, evaluation, nodes, pv\n"
@@ -53,12 +60,15 @@ class PackagedNetsTest(unittest.TestCase):
         }
 
     def test_every_net_the_package_lists_has_its_search_recorded(self) -> None:
-        listed = packaged_nets((REPOSITORY / PACKAGED_NETS_PATH).read_text(encoding="utf-8"))
-        searches = (REPOSITORY / NET_SEARCHES_PATH).read_text(encoding="utf-8")
-        self.assertTrue(listed)
-        self.assertTrue(net_search_moves(searches))
-        for row in listed:
-            self.assertIsNotNone(recorded_net_search(searches, row["name"]), row["name"])
+        for listed_path, searches_path in ((PACKAGED_NETS_PATH, NET_SEARCHES_PATH),
+                                           (MCTS_PACKAGED_NETS_PATH, MCTS_NET_SEARCHES_PATH)):
+            listed = packaged_nets((REPOSITORY / listed_path).read_text(encoding="utf-8"),
+                                   listed_path)
+            searches = (REPOSITORY / searches_path).read_text(encoding="utf-8")
+            self.assertTrue(listed)
+            self.assertTrue(net_search_moves(searches, searches_path))
+            for row in listed:
+                self.assertIsNotNone(recorded_net_search(searches, row["name"]), row["name"])
 
     def test_a_row_repeats_the_net_and_the_gate_it_won(self) -> None:
         self.assertEqual(packaged_row(self.net, self.gate), {
@@ -72,6 +82,31 @@ class PackagedNetsTest(unittest.TestCase):
                                 ({"base": "a,b"}, "cannot hold gate_against")):
             with self.subTest(change=change), self.assertRaisesRegex(PackagedNetsError, message):
                 packaged_row(self.net, {**self.gate, **change})
+
+    def test_an_mcts_row_names_its_gates_base_by_run_and_generation(self) -> None:
+        net = read_mcts_net(REFERENCE_MCTS_NET)
+        gate = {"run": "reference", "generation": "mcts-v1", "net_sha256": net.sha256,
+                "sequential_decision": "accept_alt", "base": "playouts", "games": "108",
+                "score_percent": "75.0", "opening_book": "eval/openings/holdout-v2.txt"}
+        row = {"name": "reference/mcts-v1", "id": "a6b5eb7f1401", "design": "mcts-v1",
+               "sha256": net.sha256, "gate_against": "playouts", "gate_games": "108",
+               "gate_score_percent": "75.0", "gate_book": "holdout-v2"}
+        self.assertEqual(mcts_packaged_row(net, gate), row)
+        self.assertEqual(mcts_packaged_row(net, {**gate, "base": "g000"}),
+                         {**row, "gate_against": "reference/g000"})
+        for change, message in (({"generation": "g001"}, "gated as reference/g001"),
+                                ({"sequential_decision": "continue"}, "no gate that"),
+                                ({"net_sha256": "0" * 64}, "no gate that"),
+                                ({"opening_book": "holdout-v2.txt"}, "not a book"),
+                                ({"games": "1 08"}, "mcts-nets.csv cannot hold gate_games")):
+            with self.subTest(change=change), self.assertRaisesRegex(PackagedNetsError, message):
+                mcts_packaged_row(net, {**gate, **change})
+        listed = f"# The MCTS nets.\n{HEADER}"
+        self.assertEqual(with_packaged_row(listed, row, MCTS_PACKAGED_NETS_PATH),
+                         listed + ",".join(row.values()) + "\n")
+        with self.assertRaisesRegex(PackagedNetsError, "mcts-nets.csv lists nets strongest"):
+            with_packaged_row(listed + ",".join(row.values()) + "\n",
+                              {**row, "gate_against": "playouts"}, MCTS_PACKAGED_NETS_PATH)
 
     def test_a_row_goes_on_top_only_for_the_net_that_beat_the_net_there(self) -> None:
         row = packaged_row(self.net, self.gate)
@@ -114,6 +149,31 @@ class PackagedNetsTest(unittest.TestCase):
             engine = fake_engine(self.directory, output, exit_code)
             with self.subTest(output=output), self.assertRaisesRegex(PackagedNetsError, message):
                 search_net(engine, REFERENCE_NET, "run1/g000", ["d4"])
+
+    def test_an_mcts_search_records_what_poe2_mcts_prints_after_it(self) -> None:
+        output = ("info depth 1 seldepth 1 wdl 500 0 500 nodes 2 pv c4\n"
+                  "info objective win value net selection puct winrate 0.4321 simulations 20000 "
+                  "treenodes 9 treecapacity 99 prunings 0 reused 0\n"
+                  "info depth 3 seldepth 6 wdl 432 0 568 nodes 20000 pv c4 e4 b5\n"
+                  "bestmove c4\n")
+        engine = fake_engine(self.directory, output)
+        self.assertEqual(search_mcts_net(engine, REFERENCE_MCTS_NET, "mcts0/g001", ["d4", "c3"]),
+                         "mcts0/g001 c4 20000 0.4321 c4 e4 b5")
+        received = json.loads((self.directory / "received.json").read_text(encoding="utf-8"))
+        self.assertEqual(received, {
+            "arguments": ["--net", str(REFERENCE_MCTS_NET)],
+            "input": "position startpos moves d4 c3\ngo nodes 20000\nquit\n"})
+        with self.assertRaisesRegex(PackagedNetsError, "Player 1 to move"):
+            search_mcts_net(engine, REFERENCE_MCTS_NET, "mcts0/g001", ["d4"])
+        for broken, exit_code, message in (
+                (output, 1, "exit 1"),
+                ("info error unsupported_position\nbestmove a1\n", 0, "unsupported_position"),
+                (output.replace("nodes 20000", "nodes 19999"), 0, "nodes 19999"),
+                (output.replace(" winrate 0.4321", ""), 0, "unexpected search report"),
+                (output.replace("info depth 3", "info string"), 0, "did not search 20000")):
+            engine = fake_engine(self.directory, broken, exit_code)
+            with self.subTest(output=broken), self.assertRaisesRegex(PackagedNetsError, message):
+                search_mcts_net(engine, REFERENCE_MCTS_NET, "mcts0/g001", ["d4", "c3"])
 
 
 if __name__ == "__main__":

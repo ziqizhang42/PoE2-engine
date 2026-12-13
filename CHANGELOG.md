@@ -9,7 +9,7 @@
 
 ### Training
 
-- `poe2-train handoff --apply` installs an MCTS run's gate winner as `poe2_mcts`'s built-in net, `engines/mcts/nets/default.poe2net`, and raises the patch version, as it does for minimax. It refuses a net whose gate did not decide `accept_alt` or is not recorded, and once a built-in net is installed, one whose gate did not play it. An MCTS training gate against `playouts` passes it `--selection ucb1 --value playout`; the recorded gates of `mcts1/g000` and `mcts2/g000` passed no arguments and keep that ([docs/mcts-training.md](docs/mcts-training.md#promotion)).
+- `poe2-train handoff --apply` installs an MCTS run's gate winner as `poe2_mcts`'s built-in net, `engines/mcts/nets/default.poe2net`, and raises the patch version, as it does for minimax. It refuses a net whose gate did not decide `accept_alt` or is not recorded, and once a built-in net is installed, one whose gate did not play it. An MCTS training gate against `playouts` passes it `--selection ucb1 --value playout`; the recorded gates of `mcts1/g000` and `mcts2/g000` passed no arguments and keep that ([docs/mcts-training.md](docs/mcts-training.md#promotion)). It also adds the net to the browser package: its row at the top of `wasm/mcts-nets.csv` and its search in `wasm/tests/mcts_net_searches.txt`, from `poe2_mcts` built at the current commit, as for minimax's nets.
 
 ## 0.16.0 - 2026-12-13 · net run2/g000
 

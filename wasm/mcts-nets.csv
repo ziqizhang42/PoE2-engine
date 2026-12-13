@@ -1,0 +1,7 @@
+# The MCTS nets the browser package ships as nets/<run>-<generation>.poe2net and lists in its
+# `mctsNets` manifest, strongest first: each won its gate against the next, and the last against
+# MCTS with random playouts (`playouts`, docs/wasm.md, Nets). The gate columns repeat the net's row
+# in models/mcts-index.csv. The test "the browser package's mcts nets match their records" checks every
+# column against the net files, models/mcts-index.csv, and the built-in net.
+name,id,design,sha256,gate_against,gate_games,gate_score_percent,gate_book
+mcts2/g000,d88c80ac0089,mcts-v1,d88c80ac0089b6872d029b157ef290c3b58201fd27466c3317ea8b1c8d4e9aa0,playouts,108,75.0,holdout-v2

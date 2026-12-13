@@ -20,8 +20,20 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .mcts_net import MCTS_DESIGNS, MCTS_V0_DESIGN, read_mcts_net
+from .mcts_net import MCTS_DESIGNS, MCTS_V0_DESIGN, MctsNetFile, decode_mcts_net, read_mcts_net
 from .net_file import FILE_SUFFIX, NetFileError
+from .packaged_nets import (
+    MCTS_NET_SEARCHES_PATH,
+    MCTS_PACKAGED_NETS_PATH,
+    PackagedNetsError,
+    mcts_packaged_row,
+    net_search_moves,
+    packaged_nets,
+    recorded_net_search,
+    search_mcts_net,
+    with_net_search,
+    with_packaged_row,
+)
 from .shared import (
     atomic_write_bytes,
     complete_json_report,
@@ -36,6 +48,7 @@ from .workflow import (
     WorkflowError,
     WorkflowRunner,
     _append_ledger_row,
+    _engine_at_commit,
     _evaluator_run,
     _games_and_score,
     _interruptions_as_keyboard,
@@ -44,6 +57,7 @@ from .workflow import (
     _next_patch_version,
     _path_state,
     _preview_ledger_row,
+    _read_tracked_text,
     _run_artifacts,
     _verified_ledger_row,
     recover_after_crash,
@@ -1220,7 +1234,8 @@ def handoff_refusal(*, decision: str, recorded: bool, installed_sha256: str | No
 
 
 def handoff(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, Any]:
-    """Preview or install one recorded gate winner as poe2_mcts's built-in net."""
+    """Preview or install one recorded gate winner as poe2_mcts's built-in net, listed in the
+    browser package with its search."""
     generation = config.generation(name)
     teacher = _teacher_net(config, generation)
     candidate, gate = _authenticated_gate(config, generation, teacher)
@@ -1242,6 +1257,8 @@ def handoff(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, 
         decision=gate["sequential_decision"], recorded=recorded, installed_sha256=installed,
         candidate_sha256=candidate["net_sha256"],
         beaten_sha256=None if teacher is None else sha256_file(teacher))
+    net = decode_mcts_net(net_bytes)
+    package = _package_plan(config, net, gate["run_id"])
     preview = {
         "generation": name, "net_name": net_name(config, generation),
         "net_id": candidate["net_id"], "net_sha256": candidate["net_sha256"],
@@ -1251,23 +1268,85 @@ def handoff(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, 
         "project_version": version,
         "installed_project_version": next_version if different else version,
         "refusal": refusal, "applied": False,
+        "package_row": package["row"], "package_problem": package["problem"],
+        "package_search_recorded": package["search_recorded"],
+        "package_row_added": False, "package_search_added": None,
     }
     if not apply:
         return preview
     _require(refusal is None, f"{net_name(config, generation)} cannot be installed: {refusal}")
-    require_clean_committed(config)  # type: ignore[arg-type]
-    if not different:
+    _require(package["problem"] is None,
+             f"{net_name(config, generation)} cannot be listed in the browser package: "
+             f"{package['problem']}")
+    commit = require_clean_committed(config)  # type: ignore[arg-type]
+    if not different and package["row"] is None and package["search_recorded"]:
         return preview
-    with run_lock(config):  # type: ignore[arg-type]
+    with run_lock(config) as descriptor:  # type: ignore[arg-type]
+        searches = _read_tracked_text(config, MCTS_NET_SEARCHES_PATH)  # type: ignore[arg-type]
+        search = None
+        if not package["search_recorded"]:
+            # The search is the engine's at this commit; installing the net as the built-in one
+            # changes no search that names its net.
+            engine = _engine_at_commit(config, commit, name,  # type: ignore[arg-type]
+                                       (descriptor,), "mcts")
+            try:
+                search = search_mcts_net(engine, archived_net, net.name,
+                                         net_search_moves(searches, MCTS_NET_SEARCHES_PATH))
+            except PackagedNetsError as error:
+                raise MctsWorkflowError(str(error)) from error
         _require(archived_net.read_bytes() == net_bytes,
                  f"archived net changed during handoff: {archived_net}")
-        # A release that changes only a built-in net bumps only the patch version, so every
-        # engine version names one built-in net of each engine.
-        atomic_write_bytes(project_path, bumped_project, replace=True)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_bytes(target, net_bytes, replace=True)
-    preview["applied"] = True
+        if different:
+            # A release that changes only a built-in net bumps only the patch version, so every
+            # engine version names one built-in net of each engine.
+            atomic_write_bytes(project_path, bumped_project, replace=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_bytes(target, net_bytes, replace=True)
+            preview["applied"] = True
+        if package["row"] is not None:
+            listed = with_packaged_row(
+                _read_tracked_text(config, MCTS_PACKAGED_NETS_PATH),  # type: ignore[arg-type]
+                package["row"], MCTS_PACKAGED_NETS_PATH)
+            atomic_write_bytes(config.repository / MCTS_PACKAGED_NETS_PATH, listed.encode(),
+                               replace=True)
+            preview["package_row_added"] = True
+        if search is not None:
+            atomic_write_bytes(config.repository / MCTS_NET_SEARCHES_PATH,
+                               with_net_search(searches, search, MCTS_NET_SEARCHES_PATH).encode(),
+                               replace=True)
+            preview["package_search_added"] = search
     return preview
+
+
+def _package_plan(config: MctsConfig, net: MctsNetFile, run_id: str) -> dict[str, Any]:
+    """Return what handoff adds to the browser package's lists of MCTS nets and their searches.
+
+    The installed net must be listed, as every built-in net is, and have its search recorded.
+    """
+    listed = _read_tracked_text(config, MCTS_PACKAGED_NETS_PATH)  # type: ignore[arg-type]
+    searches = _read_tracked_text(config, MCTS_NET_SEARCHES_PATH)  # type: ignore[arg-type]
+    plan: dict[str, Any] = {"row": None, "problem": None,
+                            "search_recorded": recorded_net_search(searches, net.name) is not None}
+    try:
+        if any(row["sha256"] == net.sha256
+               for row in packaged_nets(listed, MCTS_PACKAGED_NETS_PATH)):
+            return plan
+        index_row = _index_gate_row(config.repository / INDEX_PATH, run_id)
+        if index_row is None:
+            # handoff_refusal asks for the gate to be recorded first.
+            return plan
+        plan["row"] = mcts_packaged_row(net, index_row)
+        # Refuses a row that would not keep the list strongest first.
+        with_packaged_row(listed, plan["row"], MCTS_PACKAGED_NETS_PATH)
+    except PackagedNetsError as error:
+        plan["problem"] = str(error)
+    return plan
+
+
+def _index_gate_row(path: Path, run_id: str) -> dict[str, str] | None:
+    key = INDEX_HEADER.index("gate_run_id")
+    return next((dict(zip(INDEX_HEADER, row, strict=True)) for row in _index_rows(path)
+                 if row[key] == run_id), None)
 
 
 def _index_has_gate(path: Path, run_id: str) -> bool:

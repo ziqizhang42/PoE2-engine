@@ -2328,8 +2328,9 @@ def _handoff_log_paths(config: WorkflowConfig, iteration_name: str,
 
 
 def _engine_at_commit(config: WorkflowConfig, commit: str, iteration_name: str,
-                      lock_descriptors: tuple[int, ...]) -> Path:
-    """Build poe2_minimax at a commit in the tree make git-build uses, and return it."""
+                      lock_descriptors: tuple[int, ...], engine_name: str = "minimax") -> Path:
+    """Build an engine, poe2_minimax or poe2_mcts, at a commit in the tree make git-build
+    uses, and return it."""
     build = (config.repository / "build" / "by-commit" / _commit_build_id(config, commit) /
              config.build_preset)
     commands = CommandRunner(config.repository)
@@ -2340,13 +2341,13 @@ def _engine_at_commit(config: WorkflowConfig, commit: str, iteration_name: str,
     paths = _handoff_log_paths(config, iteration_name, ("configure", "build"))
     for operation, command in (
             ("configure", ["cmake", "--preset", config.build_preset, "-B", str(build)]),
-            ("build", ["cmake", "--build", str(build), "--target", "poe2_minimax"])):
+            ("build", ["cmake", "--build", str(build), "--target", f"poe2_{engine_name}"])):
         log, metrics = paths[operation]
         with _interruptions_as_keyboard():
             commands.run(command, log_path=log, metrics_path=metrics,
                          output_callback=lambda line, _elapsed: print(
                              line, end="", file=sys.stderr, flush=True))
-    engine = build / "engines" / "minimax" / "poe2_minimax"
+    engine = build / "engines" / engine_name / f"poe2_{engine_name}"
     if not engine.is_file():
         raise WorkflowError(f"the build did not produce {engine}")
     return engine
