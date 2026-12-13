@@ -18,6 +18,21 @@ configure_file(
   @ONLY
 )
 
+# The built-in net is the net file nets/default.poe2net, compiled in byte for byte and loaded
+# like any other net file. `poe2-train handoff --apply` on an MCTS recipe replaces that file.
+set(POE2_MCTS_BUILT_IN_NET "${CMAKE_CURRENT_SOURCE_DIR}/nets/default.poe2net")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${POE2_MCTS_BUILT_IN_NET}")
+file(READ "${POE2_MCTS_BUILT_IN_NET}" POE2_MCTS_BUILT_IN_NET_HEX HEX)
+string(LENGTH "${POE2_MCTS_BUILT_IN_NET_HEX}" POE2_MCTS_BUILT_IN_NET_HEX_LENGTH)
+math(EXPR POE2_MCTS_BUILT_IN_NET_SIZE "${POE2_MCTS_BUILT_IN_NET_HEX_LENGTH} / 2")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," POE2_MCTS_BUILT_IN_NET_BYTES
+       "${POE2_MCTS_BUILT_IN_NET_HEX}")
+configure_file(
+  src/built_in_net_bytes.hpp.in
+  ${CMAKE_CURRENT_BINARY_DIR}/generated/poe2/mcts/built_in_net_bytes.hpp
+  @ONLY
+)
+
 target_include_directories(poe2_mcts_engine
   PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include

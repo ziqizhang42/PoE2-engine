@@ -103,7 +103,9 @@ template <typename Number>
     return std::ranges::find(given, option) != given.end();
   };
   if (options.mcts_net != nullptr) {
-    const std::string net = "a net of design " + std::string{options.mcts_net->design()};
+    const std::string design{options.mcts_net->design()};
+    const std::string net = was_given("--net") ? "a net of design " + design
+                                               : "the built-in net, of design " + design + ",";
     if (options.value != Value::kNet) {
       return net + " needs --value net";
     }
@@ -112,6 +114,10 @@ template <typename Number>
     }
   }
   if (options.selection == Selection::kPuct) {
+    if (options.value != Value::kNet) {
+      return "--selection puct searches with --value net; random playouts search with "
+             "--selection ucb1";
+    }
     if (options.mcts_net == nullptr) {
       return "--selection puct needs a net of an MCTS design (--net)";
     }
@@ -175,12 +181,17 @@ template <typename Number>
 
 }  // namespace
 
+SearchOptions engine_defaults() {
+  return SearchOptions{.value = Value::kNet, .selection = Selection::kPuct};
+}
+
 std::optional<SearchOptions> parse_search_options(std::span<const std::string_view> arguments,
+                                                  const SearchOptions& defaults,
                                                   std::string& error) {
   constexpr std::array<std::string_view, 11> kOptions{
       {"--objective", "--value", "--net", "--selection", "--exploration", "--puct",
        "--first-play-reduction", "--seed", "--tree-mb", "--tree-reuse", "--threads"}};
-  SearchOptions options;
+  SearchOptions options = defaults;
   std::vector<std::string_view> given;
   error.clear();
 
@@ -273,6 +284,9 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
     }
   }
 
+  if (options.value == Value::kNet && options.net == nullptr && options.mcts_net == nullptr) {
+    options.mcts_net = built_in_net();
+  }
   error = combination_error(options, given);
   if (!error.empty()) {
     return std::nullopt;

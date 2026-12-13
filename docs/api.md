@@ -151,12 +151,15 @@ An engine keeps its table and history scores from one search to the next until `
 
 ### MCTS Command Line
 
-`poe2_mcts` is a Monte Carlo tree search that judges positions by random playouts or by the
-`pattern-gain` net ([mcts.md](mcts.md)):
+`poe2_mcts` is a Monte Carlo tree search. By default it searches by PUCT with its built-in net,
+`mcts2/g000`; with `--selection ucb1` it judges positions by that net's value, by the
+`pattern-gain` net of a minimax net file (`--net`), or by random playouts (`--value playout`)
+([mcts.md](mcts.md#options)):
 
 ```bash
 build/release/engines/mcts/poe2_mcts [--objective win|margin] [--value playout|net] \
-  [--net <file>] [--exploration <c>] [--seed <n>] [--tree-mb <size>] [--tree-reuse on|off] \
+  [--net <file>] [--selection ucb1|puct] [--exploration <c>] [--puct <c>] \
+  [--first-play-reduction <r>] [--seed <n>] [--tree-mb <size>] [--tree-reuse on|off] \
   [--threads <n>]
 build/release/engines/mcts/poe2_mcts --version [options]
 ```

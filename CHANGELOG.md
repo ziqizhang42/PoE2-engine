@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### MCTS engine
+
+- `poe2_mcts` has a built-in net, `mcts2/g000` (`d88c80ac0089`), compiled into it as minimax's net is into minimax, and searches by PUCT with it by default. `--version` and the handshake name it. `--selection ucb1 --value playout` searches as 0.16.0 did by default, and `--value playout` alone is refused rather than searched by UCB1 in PUCT's place. `--value net` without `--net` now reads the built-in MCTS net, where through 0.16.0 it read minimax's; give minimax's net file for that. The self-play tool `poe2_mcts_data` keeps UCB1 with random playouts as its default ([docs/mcts.md](docs/mcts.md#options)).
+
+### Training
+
+- `poe2-train handoff --apply` installs an MCTS run's gate winner as `poe2_mcts`'s built-in net, `engines/mcts/nets/default.poe2net`, and raises the patch version, as it does for minimax. It refuses a net whose gate did not decide `accept_alt` or is not recorded, and once a built-in net is installed, one whose gate did not play it. An MCTS training gate against `playouts` passes it `--selection ucb1 --value playout`; the recorded gates of `mcts1/g000` and `mcts2/g000` passed no arguments and keep that ([docs/mcts-training.md](docs/mcts-training.md#promotion)).
+
 ## 0.16.0 - 2026-12-13 · net run2/g000
 
 The built-in net is unchanged: `run2/g000` (`167376a49b9f`), and so are both searches: a request without `evaluator` returns what 0.15.0 returned, as fast in Chromium 151, Firefox 153 and 162, and WebKit 26.5, and in Node 24 about 0.5% slower in searches of a second, for where V8 places the same code ([research log](docs/research-log.md)). Minimax in the browser package can now judge positions without a net, with the evaluator of the engine before nets (v0.1), and `poe2-train handoff --apply` adds the net it installs to the package's list.

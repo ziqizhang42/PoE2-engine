@@ -1,0 +1,16 @@
+#ifndef POE2_MCTS_BUILT_IN_NET_BYTES_HPP
+#define POE2_MCTS_BUILT_IN_NET_BYTES_HPP
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace poe2::mcts {
+
+// Generated at configure time from engines/mcts/nets/default.poe2net.
+inline constexpr std::array<std::uint8_t, @POE2_MCTS_BUILT_IN_NET_SIZE@> kBuiltInNetBytes{
+    {@POE2_MCTS_BUILT_IN_NET_BYTES@}};
+
+}  // namespace poe2::mcts
+
+#endif  // POE2_MCTS_BUILT_IN_NET_BYTES_HPP

@@ -2,13 +2,14 @@
 
 `poe2_mcts` is a second engine for the 7x7 game, a Monte Carlo tree search. It is an experiment:
 the aim is to see how the algorithm does in this game and to improve it in measured steps, not
-to make it beat minimax. By default it is UCT, and it judges a position either by a game of
-uniformly random moves (the first version, and the default), by minimax's `pattern-gain` net, or
-by the value of a net of its own ([Nets](#nets)). With a net of its own it can also search by
-PUCT, as AlphaZero does ([PUCT](#puct)). It uses the game's rules (`game/`), the engine protocol (`poe2_engine_stdio`),
-minimax's evaluator and nets, which it reads and does not change, and minimax's net file
-container. The browser package searches with it in its default settings, random playouts and
-UCB1, when an engine is created with `search: "mcts"` ([wasm.md](wasm.md#mcts)).
+to make it beat minimax. By default it searches by PUCT, as AlphaZero does ([PUCT](#puct)), with
+the net built into it, `mcts2/g000` ([Nets](#nets)). It can also search by UCT, judging a position
+by a game of uniformly random moves (the first version, and the default through 0.16.0), by
+minimax's `pattern-gain` net, or by the value of a net of its own. It uses the game's rules
+(`game/`), the engine protocol (`poe2_engine_stdio`), minimax's evaluator and nets, which it reads
+and does not change, and minimax's net file container. The browser package searches with it, by
+UCB1 with random playouts, when an engine is created with `search: "mcts"`
+([wasm.md](wasm.md#mcts)).
 
 ```bash
 cmake --build --preset release --target poe2_mcts
@@ -31,12 +32,13 @@ Each simulation takes four steps from the position being searched:
 2. **Expand.** At the first node with an untried move, add one: a random untried move.
 3. **Judge.** Find a final margin and a chance of winning for the position reached, by the
    value (`--value`):
-   - `playout`, the default: play uniformly random moves until the board is full and score the
+   - `playout`: play uniformly random moves until the board is full and score the
      game. The chance of winning is 1, 0, or a half for a draw.
-   - `net`: the net's score, the same one minimax's leaves use, as the margin. The chance of
+   - `net` with a net of minimax's designs (`--net`): the net's score, the same one minimax's
+     leaves use, as the margin. The chance of
      winning is read from the score by the curve below. With 2 empty squares or fewer the score
      is the result of perfect play, so the chance is 1 or 0.
-   - `net` with a net of an MCTS design (`--net`): as PUCT judges ([PUCT](#puct)), a full board
+   - `net` with a net of an MCTS design, the built-in net or one named by `--net`: as PUCT judges ([PUCT](#puct)), a full board
      by its result and any other position by the net's value, its chance of winning. The net
      gives no margin, so this needs `--objective win`, and the engine reports no margins and
      no score.
@@ -82,12 +84,14 @@ positions, and it runs on one thread.
 
 ## PUCT
 
-`--selection puct` searches with a net of MCTS's own ([Nets](#nets)), which gives a position a
-value, the side to move's chance of winning, and a prior for each legal move. It needs such a net
-(`--net`), `--value net`, and `--objective win`, as a net of an MCTS design always does:
+PUCT, the default (`--selection puct`), searches with a net of MCTS's own ([Nets](#nets)), which
+gives a position a value, the side to move's chance of winning, and a prior for each legal move.
+It needs such a net, `--value net`, and `--objective win`, as a net of an MCTS design always does;
+these are the defaults, and the net is the built-in one unless `--net` names another:
 
 ```bash
-build/release/engines/mcts/poe2_mcts --selection puct --value net --net <file>
+build/release/engines/mcts/poe2_mcts
+build/release/engines/mcts/poe2_mcts --net <file>
 ```
 
 1. **Select.** While a node has children, go to the child with the highest
@@ -111,9 +115,9 @@ one simulation, which judges the root itself, it plays the move with the highest
 | Option | Default | Meaning |
 |---|---|---|
 | `--objective win\|margin` | `win` | what selection maximizes |
-| `--value playout\|net` | `playout` | how a simulation judges the position it reaches |
-| `--net <file>` | built in | the net of the `net` value: a net file as minimax takes it ([nets](nets.md)), or one of an MCTS design ([Nets](#nets)), which PUCT requires and UCB1 may use |
-| `--selection ucb1\|puct` | `ucb1` | how a simulation chooses among a node's children |
+| `--value playout\|net` | `net` | how a simulation judges the position it reaches |
+| `--net <file>` | built in | the net of the `net` value: one of an MCTS design ([Nets](#nets)), which PUCT requires and UCB1 may use, or a net file as minimax takes it ([nets](nets.md)), which only UCB1 uses; without it, the built-in MCTS net |
+| `--selection ucb1\|puct` | `puct` | how a simulation chooses among a node's children |
 | `--exploration <c>` | 0.5 | UCB1's constant `c` above, any number from 0; 0 always takes the best mean |
 | `--puct <c>` | 1 | PUCT's constant `c`, any number from 0 |
 | `--first-play-reduction <r>` | 0 | what PUCT takes from a parent's mean for a child not yet visited, 0 through 1 |
@@ -124,8 +128,15 @@ one simulation, which judges the root itself, it plays the move with the highest
 
 Each selection takes only its own constants: `--exploration` with PUCT, or `--puct` or
 `--first-play-reduction` with UCB1, is refused, and so is a net of an MCTS design without
-`--value net` and `--objective win`. PUCT searches on one thread, so `--threads` above 1 with it is
-refused too. The last `--net` given counts.
+`--value net` and `--objective win`. Random playouts need `--selection ucb1`: `--value playout`
+alone is refused, not searched by UCB1 in its place. PUCT searches on one thread, so `--threads`
+above 1 with it is refused too. The last `--net` given counts.
+
+So `--selection ucb1 --value playout` is the engine through 0.16.0 in its default settings, and
+`--selection ucb1` alone is UCB1 with the built-in net's value. Through 0.16.0 the `net` value
+without `--net` read minimax's built-in net; give its file, `engines/minimax/nets/default.poe2net`,
+for that. The self-play tool keeps random playouts and UCB1 as its defaults
+([mcts-data.md](mcts-data.md)), and its `--value net` reads the built-in MCTS net too.
 
 ## Limits
 
@@ -224,8 +235,8 @@ While it searches, the engine reports what it would answer if it stopped: after 
 makes another move the most visited (the first included), and after a simulation when 500 ms have
 passed since the start or the last report, checked every 64 simulations. The reports only read
 the tree, so they change no search. After the search it reports two lines before `bestmove`.
-From the empty board with `go nodes 100000` and the default options, 69 reports, of which the
-first three, then the last two lines:
+From the empty board with `go nodes 100000` and `--selection ucb1 --value playout`, 69 reports,
+of which the first three, then the last two lines:
 
 ```text
 info depth 1 seldepth 1 score -63 wdl 0 0 1000 nodes 1 pv g4
@@ -237,7 +248,8 @@ info depth 3 seldepth 5 score 18 wdl 619 0 381 nodes 100000 pv d4 e3 b5 e4 a1
 bestmove d4
 ```
 
-With `--value net`, the last two:
+With `--selection ucb1 --net engines/minimax/nets/default.poe2net` (minimax's built-in net,
+`run2/g000`), the last two:
 
 ```text
 info objective win value net winrate 0.7183 meanmargin 6.47 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 reused 0 lowestmargin -43.34375 highestmargin 43.8125

@@ -24,16 +24,35 @@ namespace {
       .string();
 }
 
+[[nodiscard]] std::string built_in_net_file() {
+  return (std::filesystem::path{POE2_SOURCE_DIR} / "engines" / "mcts" / "nets" / "default.poe2net")
+      .string();
+}
+
+// Self-play's parse: what the arguments do not name stays as SearchOptions{}.
 [[nodiscard]] std::optional<poe2::mcts::SearchOptions> parse(
     std::initializer_list<std::string_view> arguments, std::string& error) {
   const std::vector<std::string_view> values{arguments};
-  return poe2::mcts::parse_search_options(values, error);
+  return poe2::mcts::parse_search_options(values, poe2::mcts::SearchOptions{}, error);
+}
+
+[[nodiscard]] std::optional<poe2::mcts::SearchOptions> parse_engine(
+    std::initializer_list<std::string_view> arguments, std::string& error) {
+  const std::vector<std::string_view> values{arguments};
+  return poe2::mcts::parse_search_options(values, poe2::mcts::engine_defaults(), error);
 }
 
 void require_rejected(std::initializer_list<std::string_view> arguments,
                       std::string_view expected_error) {
   std::string error;
   REQUIRE_FALSE(parse(arguments, error).has_value());
+  REQUIRE(error == expected_error);
+}
+
+void require_engine_rejected(std::initializer_list<std::string_view> arguments,
+                             std::string_view expected_error) {
+  std::string error;
+  REQUIRE_FALSE(parse_engine(arguments, error).has_value());
   REQUIRE(error == expected_error);
 }
 
@@ -62,6 +81,83 @@ TEST_CASE("mcts options have stable defaults", "[mcts][cli]") {
   REQUIRE(value.tree_reuse);
   REQUIRE(value.threads == 1);
   REQUIRE(error.empty());
+}
+
+TEST_CASE("the mcts engine searches with puct and its built-in net by default", "[mcts][cli]") {
+  std::string error;
+  const std::optional<poe2::mcts::SearchOptions> options = parse_engine({}, error);
+
+  if (!options.has_value()) {
+    FAIL("the engine's default options should parse: " + error);
+    return;
+  }
+  REQUIRE(options->selection == poe2::mcts::Selection::kPuct);
+  REQUIRE(options->value == poe2::mcts::Value::kNet);
+  REQUIRE(options->objective == poe2::mcts::Objective::kWin);
+  REQUIRE(options->mcts_net == poe2::mcts::built_in_net());
+  REQUIRE(options->net == nullptr);
+  REQUIRE(options->puct == 1.0);
+  REQUIRE(options->first_play_reduction == 0.0);
+  REQUIRE(options->threads == 1);
+  REQUIRE(error.empty());
+}
+
+TEST_CASE("the built-in mcts net is the net file in the repository", "[mcts][cli]") {
+  const poe2::mcts::LoadedNet file = poe2::mcts::load_any_net_file(built_in_net_file());
+  REQUIRE(file.mcts != nullptr);
+  REQUIRE(poe2::mcts::built_in_net()->sha256() == file.mcts->sha256());
+  REQUIRE(poe2::mcts::built_in_net()->name() == file.mcts->name());
+}
+
+TEST_CASE("the mcts engine searches with random playouts only when asked", "[mcts][cli]") {
+  std::string error;
+  const std::optional<poe2::mcts::SearchOptions> playouts =
+      parse_engine({"--selection", "ucb1", "--value", "playout"}, error);
+  if (!playouts.has_value()) {
+    FAIL("random playouts should parse: " + error);
+    return;
+  }
+  REQUIRE(*playouts == poe2::mcts::SearchOptions{});
+
+  const std::optional<poe2::mcts::SearchOptions> ucb1 =
+      parse_engine({"--selection", "ucb1"}, error);
+  if (!ucb1.has_value()) {
+    FAIL("ucb1 with the built-in net should parse: " + error);
+    return;
+  }
+  REQUIRE(ucb1->selection == poe2::mcts::Selection::kUcb1);
+  REQUIRE(ucb1->value == poe2::mcts::Value::kNet);
+  REQUIRE(ucb1->mcts_net == poe2::mcts::built_in_net());
+
+  const std::string minimax_net = reference_net(poe2::minimax::kPatternGainDesign);
+  const std::optional<poe2::mcts::SearchOptions> minimax =
+      parse_engine({"--selection", "ucb1", "--net", minimax_net}, error);
+  if (!minimax.has_value()) {
+    FAIL("ucb1 with a minimax net should parse: " + error);
+    return;
+  }
+  REQUIRE(minimax->mcts_net == nullptr);
+  REQUIRE(minimax->net != nullptr);
+
+  const std::optional<poe2::mcts::SearchOptions> other =
+      parse_engine({"--net", reference_mcts_net(poe2::mcts::kMctsV1Design)}, error);
+  if (!other.has_value()) {
+    FAIL("another mcts net should parse: " + error);
+    return;
+  }
+  REQUIRE(other->mcts_net != nullptr);
+  REQUIRE(other->mcts_net != poe2::mcts::built_in_net());
+  REQUIRE(other->selection == poe2::mcts::Selection::kPuct);
+
+  require_engine_rejected(
+      {"--value", "playout"},
+      "--selection puct searches with --value net; random playouts search with --selection ucb1");
+  require_engine_rejected({"--objective", "margin"},
+                          "the built-in net, of design mcts-v1, needs --objective win");
+  require_engine_rejected({"--net", minimax_net},
+                          "--selection puct needs a net of an MCTS design (--net)");
+  require_engine_rejected({"--exploration", "0.5"},
+                          "--exploration is a setting of --selection ucb1");
 }
 
 TEST_CASE("mcts options read explicit values", "[mcts][cli]") {
@@ -196,8 +292,9 @@ TEST_CASE("mcts options read ucb1 with an mcts net's value", "[mcts][cli]") {
 TEST_CASE("mcts options refuse settings that do not go together", "[mcts][cli][puct]") {
   const std::string mcts_net = reference_mcts_net();
   const std::string minimax_net = reference_net(poe2::minimax::kPatternGainDesign);
-  require_rejected({"--selection", "puct", "--value", "net"},
-                   "--selection puct needs a net of an MCTS design (--net)");
+  require_rejected(
+      {"--selection", "puct"},
+      "--selection puct searches with --value net; random playouts search with --selection ucb1");
   require_rejected({"--selection", "puct", "--value", "net", "--net", minimax_net},
                    "--selection puct needs a net of an MCTS design (--net)");
   require_rejected({"--selection", "puct", "--net", mcts_net},

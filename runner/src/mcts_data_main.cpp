@@ -131,7 +131,7 @@ void print_usage(std::ostream& output) {
   }
   std::string error;
   const std::optional<poe2::mcts::SearchOptions> search =
-      poe2::mcts::parse_search_options(engine_arguments, error);
+      poe2::mcts::parse_search_options(engine_arguments, poe2::mcts::SearchOptions{}, error);
   if (!search.has_value()) {
     throw std::invalid_argument{"engine options: " + error};
   }

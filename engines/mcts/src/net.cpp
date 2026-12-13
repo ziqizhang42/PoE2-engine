@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "poe2/mcts/built_in_net_bytes.hpp"
 #include "poe2/minimax/net_container.hpp"
 #include "poe2/symmetry.hpp"
 
@@ -586,6 +587,11 @@ std::shared_ptr<const MctsNet> parse_mcts_net(std::span<const std::uint8_t> byte
     throw minimax::NetError{net.error()};
   }
   return std::move(*net);
+}
+
+const std::shared_ptr<const MctsNet>& built_in_net() {
+  static const std::shared_ptr<const MctsNet> net = parse_mcts_net(kBuiltInNetBytes);
+  return net;
 }
 
 std::vector<std::uint8_t> serialize_mcts_net(const minimax::NetMetadata& metadata,

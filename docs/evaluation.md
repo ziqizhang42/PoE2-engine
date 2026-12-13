@@ -116,7 +116,7 @@ make eval-gate KIND=mcts-gate PRESET=release WORKERS=6 \
   NEW_ENGINE=mcts/poe2_mcts BASE_ENGINE=mcts/poe2_mcts
 ```
 
-A change of settings is gated on one build, with different engine arguments for the two sides, which the row records in `new_engine_args` and `base_engine_args`: `BASE` is then the build ID of `HEAD`, which `eval-gate` builds first, and `NEW_ENGINE_ARGS='--exploration 0.25'` gives the new side its setting.
+A change of settings is gated on one build, with different engine arguments for the two sides, which the row records in `new_engine_args` and `base_engine_args`: `BASE` is then the build ID of `HEAD`, which `eval-gate` builds first, and `NEW_ENGINE_ARGS='--puct 1.5'` gives the new side its setting. Since 0.17.0 `poe2_mcts` searches by PUCT with its built-in net by default, and before it by UCB1 with random playouts; `--selection ucb1 --value playout` gives a newer build the old default.
 
 The derived opening seed does not depend on the engine arguments, so every `mcts-gate` between two sides of one build plays the same openings in the same order.
 

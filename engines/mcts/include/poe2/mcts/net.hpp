@@ -154,6 +154,8 @@ class MctsNet final {
     std::span<const std::uint8_t> bytes);
 // Throws minimax::NetError with the reason.
 [[nodiscard]] std::shared_ptr<const MctsNet> parse_mcts_net(std::span<const std::uint8_t> bytes);
+// The net compiled into the engine, engines/mcts/nets/default.poe2net.
+[[nodiscard]] const std::shared_ptr<const MctsNet>& built_in_net();
 [[nodiscard]] std::vector<std::uint8_t> serialize_mcts_net(const minimax::NetMetadata& metadata,
                                                            const MctsNetParameters& parameters);
 

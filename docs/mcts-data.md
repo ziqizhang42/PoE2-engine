@@ -18,8 +18,10 @@ poe2_mcts_data features --corpus corpus --output-dir features
 ```
 
 The options after `--` are `poe2_mcts`'s ([mcts.md](mcts.md#options)) and pick the search that
-plays both sides: without them, UCB1 with random playouts; with
-`--selection puct --value net --net <file>`, PUCT with an MCTS net.
+plays both sides. Their defaults are not the engine's: without them, UCB1 with random playouts,
+which teach a first net; with `--selection puct --value net --net <file>`, PUCT with an MCTS net.
+`--value net` without `--net` reads `poe2_mcts`'s built-in net, which through 0.16.0 was
+minimax's.
 
 ## Games
 
