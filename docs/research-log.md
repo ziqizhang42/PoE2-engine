@@ -4,6 +4,91 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-14: what is the empty board worth with best play?
+
+The rules give Player 2 5.5 points without a measurement behind them, and the balanced books keep
+only openings that a search predicts to be even at 5.5, so their results say nothing of the empty
+board. Exact solving stops at 5x5, where the values are 7, 0, and 8 points on 3x3, 4x4, and 5x5
+([solved-boards.md](solved-boards.md)).
+
+**Minimax against itself.** Minimax (0.17.1, net run2/g000, one thread, 64 MiB) plays the same
+moves at any handicap and maximizes the margin, so a game's final margin estimates the value of
+the position it started from, at that strength. It played itself from the empty board and from
+each of the 315 two-move openings of `systematic-2ply-v1.txt`, a fixed number of nodes a move.
+The estimate takes Player 2's best reply (the least margin) to each kind of first move, and then
+Player 1's best first move. Above 10M nodes only the 111 openings after the four best first moves
+at 10M (c3, c4, b3, d4) were played.
+
+| Nodes a move | 100k | 1M | 10M | 30M | 100M |
+|---|---:|---:|---:|---:|---:|
+| two-move estimate | +6 | +7 | +7 | +7 | +7 |
+| the game from the empty board | +6 | +7 | +8 | +7 | +8 |
+
+At 10M and 30M c3 and c4 are worth +7 and b3 and d4 +6 (a corner -2 at 10M); after c3 or c4 Player
+2 has one to three replies that hold Player 1 to 7 and none that hold it to 6. At 100M c4 and d4
+are worth +7, c3 +6, and b3 +5: Player 2 holds Player 1 to 7 with 3 of the 27 replies to c4 and 1
+of the 9 to d4, and to 6 with none. Which first moves reach 7 changes from one strength to the
+next; the best of them stays at 7 from 1M nodes up. A single search of the empty board for 2·10⁹
+nodes (depth 19) scores +7 (3 half-points after the 5.5-point handicap).
+
+**MCTS against itself.** The built-in MCTS, whose net learned from random playouts' games and not
+from minimax's data, played itself from the same 315 openings at 6.5 and at 7.5 points. At both
+100k and 1M simulations a move, Player 1 won at 6.5 against every reply after c3 (27 of 27) and
+d4 (9 of 9), and at 7.5 every first move had a reply that Player 2 won: Player 1 gets 7 and not
+8. Its margins give +7 at both handicaps and both strengths. In its own self-play corpus
+(mcts2/g001: 10,000 games from the empty board, 2,000 simulations, the first 12 moves drawn by
+visits) Player 1 leads by a median 8 points and is even at about 8.5, with the opening's
+randomness.
+
+Minimax without a net (`two-ply-closure`) gave no answer: its games swing by tens of points even
+at 10M nodes.
+
+So the empty board is worth 7 points to Player 1 with best play, by two engines whose nets share
+no data and by two methods. It is not proven: each opening's figure is one game of imperfect
+play, the least over replies leans low and the greatest over first moves high, and at 7.5 points
+Player 2's result rests on one to three replies to each of the best first moves. At 5.5 points
+Player 1 should win. A value is a whole number, so a half-point handicap always gives the game to
+one side in theory: 6.5 to Player 1 by half a point, 7.5 to Player 2. A handicap of 7 makes best
+play a tie, which under the rules until now, ties to Player 2, is the same as 7.5. On this the owner
+made 7 points the game's handicap and a tie a draw, which counts half a point in a match. Scripts
+and logs are in `build/game-value/`.
+
+## 2026-12-14: does MCTS's reported chance of winning match how often it wins?
+
+A reported chance should mean what it says: of the positions where the engine says 60%, it should
+go on to win about 60% against itself at the same settings. The built-in MCTS (0.17.1, net
+mcts2/g000, PUCT c 1) played itself, each side in its own process with tree reuse, `go nodes
+100000` a move (about 85 ms), 500 games at each of six handicaps from the same 500 openings of
+the rule-generated `development.txt` (not balanced at 5.5; shuffled with seed 20261214). Every
+move's reported chance for the side to move was compared with whether that side won. Share won,
+by the chance reported, through ply 14:
+
+| Reported | 0.5 points | 5.5 | 8.5 | 10.5 | 15.5 | 20.5 |
+|---|---:|---:|---:|---:|---:|---:|
+| 0.2-0.3 | 0.06 | 0.00 | 0.18 | 0.16 | 0.26 | 0.16 |
+| 0.3-0.4 | 0.32 | 0.06 | 0.32 | 0.35 | 0.25 | 0.27 |
+| 0.4-0.5 | 0.42 | 0.30 | 0.39 | 0.39 | 0.27 | 0.34 |
+| 0.5-0.6 | 0.68 | 0.64 | 0.49 | 0.48 | 0.54 | 0.45 |
+| 0.6-0.7 | 0.73 | 0.90 | 0.57 | 0.48 | 0.61 | 0.58 |
+| 0.7-0.8 | 0.95 | 0.99 | 0.74 | 0.74 | 0.63 | 0.71 |
+| 0.8-0.9 | 0.99 | 1.00 | 0.92 | 0.90 | 0.77 | 0.78 |
+| mean gap, plies 0-14 | .075 | .122 | .052 | .051 | .041 | .053 |
+| mean gap, plies 30-48 | .020 | .031 | .024 | .023 | .008 | .007 |
+
+The mean gap is the position-weighted distance between the reported chance and the share won over
+ten bins. At the game's own 5.5 points the chance is far too cautious: 65% wins 90%, 35% wins 6%.
+The net's own self-play games (mcts2/g001's corpus: 2,000 simulations, the first 12 moves drawn by
+visits) show the same at 5.5, less strongly: 75% won 85% through ply 14 and 95% later. Around 8.5
+and 10.5 points the chance is about right, and at 15.5 and 20.5 somewhat too confident (85% wins
+77 to 78%). Player 1's final margin rose with the handicap, from 7.4 ± 8.5 points at 0.5 to
+8.9 ± 9.8 at 20.5: a side plays for more when it needs more.
+
+The net learned from random playouts' games, in which Player 1's final margin from the empty board
+spreads 10.2 ± 21.5 points, where in its own games it spreads 9.3 ± 7.5; so it expects more
+reversals than its own play makes, which fits the caution at 5.5. Why 8.5 to 10.5 come out about
+right is not explained. So the value needs fixing at the game's own handicap as well as at others.
+Scripts and the games are in `build/calibration/`.
+
 ## 2026-12-14: does MCTS play handicap games better with a net or a search that knows the handicap?
 
 The engines and the runner play at any handicap of Player 2 since 6f64f23 (`position startpos
