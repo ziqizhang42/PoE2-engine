@@ -189,6 +189,13 @@ simulation that reaches it asks the net again and adds its moves anew. A positio
 not fit in a tree that cannot be pruned stays a leaf, and each simulation that reaches it asks the
 net again.
 
+On Linux the native engine places the tree in pages of 2 MiB and asks the kernel to back them with
+huge pages (`madvise`), which it does unless they are turned off: a search reads nodes all over the
+tree, and with pages of 4 KiB many of the reads that missed the caches also missed the processor's
+cache of page addresses. Since 0.17.1 searches of 3 s run 2.5 to 5.5% more simulations for it, with
+the same results ([research log](research-log.md), 2026-12-14). Other systems and the browser
+package allocate the tree as before.
+
 ## Tree reuse
 
 A search continues the tree of the search before it when its position is that search's root or
@@ -400,12 +407,12 @@ against the one before: [mcts-training.md](mcts-training.md).
 
 ## Speed
 
-With its built-in net, PUCT runs 0.97 million simulations a second on one thread after `d4 c3`
-and 1.02 million after 10 stones, and UCB1 with random playouts 1.45 and 1.40 million (the release
-build on the development machine, searches of one second, 64 MiB tree, 2026-12-13; 0.17.0 ran
-0.52, 0.54, 1.00, and 1.00 million, with the same results at a fixed number of simulations). Two,
-four, and eight threads with the net run 1.23, 1.81, and 2.26 million after `d4 c3` and 1.31, 1.95,
-and 2.31 million after 10 stones, 1.36, 2.0, and 2.4 to 2.5 times one thread on the same 256 MiB
+With its built-in net, PUCT runs 1.02 million simulations a second on one thread after `d4 c3`
+and 1.06 million after 10 stones, and UCB1 with random playouts 1.55 and 1.44 million (the release
+build on the development machine, searches of one second, 64 MiB tree, 2026-12-14; 0.17.0 ran
+0.52, 0.54, 1.01, and 1.00 million, with the same results at a fixed number of simulations). Two,
+four, and eight threads with the net run 1.32, 1.93, and 2.34 million after `d4 c3` and 1.42, 2.10,
+and 2.45 million after 10 stones, 1.3, 1.9 to 2.0, and 2.3 times one thread on the same 256 MiB
 tree ([research log](research-log.md), 2026-12-14).
 
 Earlier, on 2026-12-09, the release build ran 0.61 to 0.83 million simulations a second on one

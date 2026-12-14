@@ -25,7 +25,26 @@ So in WebAssembly the threads now read the nodes' counts and moves with plain lo
 | Chromium 151, eight threads | 1.88M / 2.10M | 1.95M / 2.18M |
 | Firefox 153 (Mozilla), four threads | 1.41M / 1.60M | 1.45M / 1.64M |
 
-Four threads in WebKit now run 2.9 times 0.17.0's four threads and twice one thread, as in the other browsers. On one thread no write races with a load, and the package returned exactly what 0.17.0's returns in 5,128 analyses on one thread. Minimax's threads were not affected noticeably: in WebKit four threads searched 18.3M to 18.5M positions a second, 3.6 to 3.7 times one thread and 2% below Chromium's 18.5M to 18.9M, since its table's reads are spread over 64 MiB.
+Four threads in WebKit now run 2.9 to 3.2 times 0.17.0's four threads (0.49M) and twice one thread, as in the other browsers. On one thread no write races with a load, and the package returned exactly what 0.17.0's returns in 5,128 analyses on one thread. Minimax's threads were not affected noticeably: in WebKit four threads searched 18.3M to 18.5M positions a second, 3.6 to 3.7 times one thread and 2% below Chromium's 18.5M to 18.9M, since its table's reads are spread over 64 MiB.
+
+## 2026-12-14: what more can MCTS's threads gain natively?
+
+Profiled with AMD's instruction-based sampling on four threads (3 s, 256 MiB tree, after `d4 c3`), of the loads served by a line another core had modified, 72% were reads of children while choosing among them, 18% the results added on the way back up, and 6% the visits counted on the way down. Most were nodes deep in the tree, where threads' paths meet by chance (index 4,096 and above); the root and the first nodes after it (indices below 64) drew 5%. So the threads' cost is spread over the tree rather than held at a few nodes that could be given lines of their own.
+
+Pruning is bound by memory, not by being done on one thread: one core read 256 MiB at 56 GB/s and four cores at 58 GB/s, and copying ran 1.27 times as fast on two threads as on one, so pruning on every thread could save about a fifth of its time, about 3% of a search on four threads, and every pruning would depend on it; not done. Prefetching the lines of the next node's children before counting the visit (2, 4, or 8 lines) ran 0 to 3% slower; not kept.
+
+Many of the loads that missed the caches also missed the processor's cache of page addresses (TLB): a tree of 256 MiB spans 65,536 pages of 4 KiB, and the second-level TLB of this machine's Zen 4 holds 3,072. On Linux the tree now lies in 2 MiB pages advised for huge pages (`madvise`, which this machine's kernel honours). Searches of 3 s ran 2.5% more simulations on one thread with a 64 MiB tree and 5.5% with 256 MiB, and four threads 2 to 3% and 4%; in a new process's first second, while the kernel maps the tree, one thread ran 11 to 13% more. The results are the same: 614 searches from the holdout book and 108 late positions in 9 settings returned line for line what 0.17.0's `poe2_mcts` returns. Simulations a second with the net, medians of 10 searches of 1 s, 256 MiB tree, after `d4 c3` and after 10 stones:
+
+| threads | 0.17.0 | 6a36f58 | huge pages |
+|---|---:|---:|---:|
+| 1 | 0.493M / 0.510M | 0.908M / 0.962M | 1.020M / 1.068M |
+| 2 | 0.808M / 0.889M | 1.224M / 1.304M | 1.315M / 1.423M |
+| 4 | 1.325M / 1.484M | 1.813M / 1.946M | 1.925M / 2.099M |
+| 8 | 1.880M / 2.035M | 2.253M / 2.326M | 2.340M / 2.451M |
+
+With a 64 MiB tree one thread runs 1.02M and 1.06M with the net and 1.55M and 1.44M with random playouts, 1.98, 1.98, 1.54, and 1.44 times 0.17.0.
+
+What remains is the reads of children that other threads have just changed. Writing a position's moves and priors when it is first reached, and a child's node only when a simulation first goes through it, would write and read far fewer lines and hold more of the search in the same tree; it changes when the tree is pruned, and so the results at a fixed number of simulations, which makes it a change of the search to gate, not a speed-up.
 
 ## 2026-12-14: why did MCTS's threads gain less from the speed-up than one thread, and what can be removed?
 

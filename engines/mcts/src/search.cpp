@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -18,6 +19,10 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 
 #if defined(__AVX2__) || defined(__SSE2__)
 #include <immintrin.h>
@@ -988,6 +993,50 @@ class TreeSearch final {
 
 }  // namespace
 
+#ifdef __linux__
+namespace {
+
+// A tree on Linux lies in pages of 2 MiB, which the kernel backs with huge pages where it can: a
+// search reads nodes all over the tree, and with pages of 4 KiB many of the reads that missed the
+// caches also missed the processor's cache of page addresses (its TLB). Searches of 3 s ran 2.5 to
+// 5.5% more simulations on one thread (docs/research-log.md, 2026-12-14). The browser package
+// keeps its memory as small as the tree, so this is for native builds alone.
+constexpr std::size_t kHugePageBytes = std::size_t{2} << 20;
+
+[[nodiscard]] std::size_t tree_bytes(std::size_t bytes) noexcept {
+  return (bytes + kHugePageBytes - 1) / kHugePageBytes * kHugePageBytes;
+}
+
+template <typename Node>
+[[nodiscard]] Node* allocate_tree(std::size_t capacity) {
+  if (capacity == 0) {
+    return nullptr;
+  }
+  const std::size_t bytes = tree_bytes(capacity * sizeof(Node));
+  void* memory = ::operator new(bytes, std::align_val_t{kHugePageBytes});
+  // Only advice: without huge pages the tree works as before.
+  static_cast<void>(madvise(memory, bytes, MADV_HUGEPAGE));
+  return static_cast<Node*>(memory);
+}
+
+template <typename Node>
+void free_tree(Node* nodes, std::size_t capacity) noexcept {
+  if (nodes != nullptr) {
+    ::operator delete(nodes, tree_bytes(capacity * sizeof(Node)), std::align_val_t{kHugePageBytes});
+  }
+}
+
+}  // namespace
+
+template <typename Node>
+Nodes<Node>::Nodes(std::size_t capacity)
+    : nodes_{allocate_tree<Node>(capacity)}, capacity_{capacity} {}
+
+template <typename Node>
+Nodes<Node>::~Nodes() {
+  free_tree(nodes_, capacity_);
+}
+#else
 template <typename Node>
 Nodes<Node>::Nodes(std::size_t capacity)
     : nodes_{std::allocator<Node>{}.allocate(capacity)}, capacity_{capacity} {}
@@ -996,6 +1045,7 @@ template <typename Node>
 Nodes<Node>::~Nodes() {
   std::allocator<Node>{}.deallocate(nodes_, capacity_);
 }
+#endif
 
 template <typename Node>
 void Nodes<Node>::push_back(const Node& node) noexcept {
