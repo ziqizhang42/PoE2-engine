@@ -101,6 +101,37 @@ TEST_CASE("opening book parser accepts comments and normalizes moves", "[match_r
   REQUIRE(book.lines[1].text == "g7 f7 e7 d7");
 }
 
+TEST_CASE("a balanced book is played only to the handicap it was balanced for", "[match_runner]") {
+  const poe2::match_runner::OpeningBook plain =
+      poe2::match_runner::parse_opening_book_text("plain", "# generated\na1 b1\n");
+  REQUIRE_FALSE(plain.balanced_for_half_points.has_value());
+  REQUIRE_NOTHROW(poe2::match_runner::require_book_handicap(plain, 3));
+
+  const poe2::match_runner::OpeningBook earlier = poe2::match_runner::parse_opening_book_text(
+      "earlier", "# poe2 opening suite\n# generator=search-balanced-corpus\na1 b1\n");
+  REQUIRE(earlier.balanced_for_half_points == poe2::kReferenceHandicapHalfPoints);
+  REQUIRE_NOTHROW(poe2::match_runner::require_book_handicap(earlier, 11));
+  REQUIRE_THROWS_AS(poe2::match_runner::require_book_handicap(earlier, 14), std::invalid_argument);
+
+  const poe2::match_runner::OpeningBook seven = poe2::match_runner::parse_opening_book_text(
+      "seven",
+      "# generator=search-balanced-corpus\n# handicap_half_points=14\na1 b1\n"
+      "# handicap_half_points=3\n");
+  REQUIRE(seven.balanced_for_half_points == poe2::kStandardHandicapHalfPoints);
+  REQUIRE_NOTHROW(poe2::match_runner::require_book_handicap(seven, 14));
+  REQUIRE_THROWS_AS(poe2::match_runner::require_book_handicap(seven, 11), std::invalid_argument);
+  REQUIRE_THROWS_AS(
+      poe2::match_runner::parse_opening_book_text(
+          "malformed", "# generator=search-balanced-corpus\n# handicap_half_points=x\na1 b1\n"),
+      std::invalid_argument);
+
+  for (const std::string_view name : {"development-v2.txt", "holdout-v2.txt"}) {
+    const poe2::match_runner::OpeningBook book = poe2::match_runner::load_opening_book(
+        (std::filesystem::path{POE2_SOURCE_DIR} / "eval" / "openings" / name).string());
+    REQUIRE(book.balanced_for_half_points == poe2::kReferenceHandicapHalfPoints);
+  }
+}
+
 TEST_CASE("opening book parser treats startpos as a normal opening", "[match_runner]") {
   const poe2::match_runner::OpeningBook book =
       poe2::match_runner::parse_opening_book_text("inline", "startpos\na1 b1\n");

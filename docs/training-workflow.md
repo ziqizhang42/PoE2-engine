@@ -371,7 +371,7 @@ base = "g000"
 games = 4000
 ```
 
-`name` defaults to `NEW-vs-BASE`. An entry takes the engine gate's match settings: `opening_book`, `games`, `workers`, `timeout_ms`, `go_movetime_ms`, `opening_seed`, the `sequential_*` bounds, and the engines' [threads and table size](#threads-and-table-size). In a compact recipe it starts from `[defaults.engine_gate]` and overrides it key by key, which expands into the same long-form entry; in a long-form recipe, unset settings take the gate's defaults. Both sides always run `minimax/poe2_minimax --evaluator pattern-gain`, so the four engine fields may be given only with those values. Comparing a model with itself, by name or by model ID, is rejected.
+`name` defaults to `NEW-vs-BASE`. An entry takes the engine gate's match settings: `opening_book`, `games`, `workers`, `timeout_ms`, `go_movetime_ms`, `opening_seed`, the `sequential_*` bounds, the [handicap](#handicap), and the engines' [threads and table size](#threads-and-table-size). In a compact recipe it starts from `[defaults.engine_gate]` and overrides it key by key, which expands into the same long-form entry; in a long-form recipe, unset settings take the gate's defaults. Both sides always run `minimax/poe2_minimax --evaluator pattern-gain`, so the four engine fields may be given only with those values. Comparing a model with itself, by name or by model ID, is rejected.
 
 A side trained by the recipe needs only its iteration's authenticated, promotable candidate. Its own gate does not have to accept it, because comparing a generation that lost is a fair question. The result goes under `<run>/comparisons/<name>/` and is laid out like a gate: the run's commit is built once under `builds/<engine build ID>/`, both nets play on that one engine, the evaluator run is under `runs/`, and the result is create-only, authenticated before reuse, and discarded if a pause interrupts it. Comparison builds skip the test suite, which each candidate's gate already ran.
 
@@ -458,6 +458,18 @@ engine_hash_mb = 256
 Each worker plays its games between two engines, which keep their tables for the whole match and take turns to search, so a match searches on `workers` × `engine_threads` threads at once and holds 2 × `workers` × `engine_hash_mb` MiB of tables. `validate` refuses a recipe with a gate or comparison that needs more threads than the machine has logical processors, or more table memory than the hard memory limit of each workflow command (physical memory less 4 GiB, or `POE2_TRAINING_MEMORY_LIMIT`; see [training data](#training-data)), and names the numbers; `run`, `iteration`, and `comparison` refuse the same for the matches they would play, before they start any work. Timed matches are fairest with no more threads than physical cores (8 on the development machine): two threads that share a core each search more slowly.
 
 The runner records in each manifest the threads and table bytes each engine reported (`new_threads`, `new_hash_bytes`, `base_threads`, `base_hash_bytes`, [runner.md](runner.md#eval-mode)). Authentication requires every reported value to match the recipe: `engine_threads`, and the table the engine makes from `engine_hash_mb`, the largest power of two of 64-byte buckets within it (64 MiB from 100). Engines from before 0.9.0, and matches recorded before the runner read these lines, record neither, and nothing is checked for them.
+
+#### Handicap
+
+`handicap_half_points`, from 0 through 1000, is the handicap a gate or comparison plays its games to. A match that names none plays to 11, 5.5 points, which every recipe before 0.18 played to although the game's handicap is now 7 points (14): the recipes from before then keep their matches, records, and fingerprints, and their default books, `holdout-v2.txt` and `development-v2.txt`, were balanced for 5.5 points. The workflow always passes the handicap to the runner, and a setting other than 11 is part of the stage's fingerprint and records. A run to 7 points names the handicap and books balanced for it, which the runner requires ([runner.md](runner.md#eval-mode)):
+
+```toml
+[defaults.engine_gate]
+handicap_half_points = 14
+opening_book = "eval/openings/holdout-v3.txt"
+```
+
+Authentication requires the run's manifest to name the recipe's handicap (a manifest names none for 11), and promotion requires the saved ledger row's `handicap_half_points` to match it. `plan` names a handicap other than 5.5 points under each gate and comparison. An MCTS recipe takes the same key in `[defaults.engine_gate]` or `[generations.engine_gate]` ([mcts-training.md](mcts-training.md)).
 
 ## State and recovery
 

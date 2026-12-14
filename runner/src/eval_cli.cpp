@@ -35,10 +35,10 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::chrono::milliseconds kDefaultMoveTime{100};
-// eval/results.csv has no handicap column, and every row in it was played to 5.5 points, the
-// standard until 0.17: a run writes the ledger only at that handicap, and names its handicap in
-// its ID, command, and records whenever it is another, as runs from before 7 points did not.
-constexpr int kLedgerHandicapHalfPoints = kReferenceHandicapHalfPoints;
+// Runs from before 7 points named no handicap and were played to 5.5 points, the standard through
+// 0.17. A run names its handicap in its ID, command, and manifest whenever it is another, so a
+// run that names none was played to 5.5 points.
+constexpr int kUnnamedHandicapHalfPoints = kReferenceHandicapHalfPoints;
 
 struct EvalOptions {
   match_runner::SeriesOptions series;
@@ -487,7 +487,7 @@ class LedgerFileLock {
     suffix += "__basenet_";
     suffix += options.base_identity.net_id;
   }
-  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints) {
+  if (options.series.handicap_half_points != kUnnamedHandicapHalfPoints) {
     suffix += "__handicap_";
     suffix += std::to_string(options.series.handicap_half_points);
   }
@@ -607,7 +607,7 @@ void write_command_file(const fs::path& path, const EvalOptions& options,
   if (options.series.go_limits.nodes.has_value()) {
     output << " --go-nodes " << *options.series.go_limits.nodes;
   }
-  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints) {
+  if (options.series.handicap_half_points != kUnnamedHandicapHalfPoints) {
     output << " --handicap-half-points " << options.series.handicap_half_points;
   }
   if (options.series.sequential_stop) {
@@ -784,7 +784,7 @@ void write_manifest_json(const fs::path& path, const EvalOptions& options,
          << "  \"base_engine_args\": \"" << json_escape(options.base_engine_args) << "\",\n"
          << "  \"new_engine_path\": \"" << json_escape(new_engine_path.string()) << "\",\n"
          << "  \"base_engine_path\": \"" << json_escape(base_engine_path.string()) << "\",\n";
-  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints) {
+  if (options.series.handicap_half_points != kUnnamedHandicapHalfPoints) {
     output << "  \"handicap_half_points\": " << options.series.handicap_half_points << ",\n";
   }
   write_side_json(output, "new", options.new_net, options.new_identity);
@@ -920,7 +920,7 @@ constexpr std::string_view kWorkersLedgerHeader =
     "sequential_upper_bound,normalized_elo,betting_log_evidence_above_even,"
     "betting_log_evidence_below_even,workers_requested,workers_used,games_discarded";
 
-constexpr std::string_view kLedgerHeader =
+constexpr std::string_view kNetsLedgerHeader =
     "run_id,created_at_utc,kind,new_id,new_engine,new_engine_args,base_id,base_engine,"
     "base_engine_args,games_requested,games_played,"
     "engine_one_wins,engine_two_wins,no_winner,engine_one_score_pct,confidence_low_pct,"
@@ -936,9 +936,27 @@ constexpr std::string_view kLedgerHeader =
     "new_engine_version,new_net_name,new_net_id,new_net_sha256,base_engine_version,base_net_name,"
     "base_net_id,base_net_sha256";
 
+constexpr std::string_view kLedgerHeader =
+    "run_id,created_at_utc,kind,new_id,new_engine,new_engine_args,base_id,base_engine,"
+    "base_engine_args,games_requested,games_played,"
+    "engine_one_wins,engine_two_wins,no_winner,engine_one_score_pct,confidence_low_pct,"
+    "confidence_high_pct,sequential_decision,sequential_null,sequential_alt,opening_book,opening_"
+    "book_digest,"
+    "opening_count,go_depth,go_movetime_ms,go_nodes,timeout_ms,run_dir,analysis_version,"
+    "statistical_unit,statistical_samples,statistical_games,pair_score_0,pair_score_0_5,"
+    "pair_score_1,pair_score_1_5,pair_score_2,confidence_method,sequential_test_method,"
+    "analysis_note,valid,invalid_reason,opening_seed,opening_seed_source,opening_sampling,"
+    "unique_openings,sequential_model,sequential_bound_unit,sequential_llr,sequential_lower_bound,"
+    "sequential_upper_bound,normalized_elo,betting_log_evidence_above_even,"
+    "betting_log_evidence_below_even,workers_requested,workers_used,games_discarded,"
+    "new_engine_version,new_net_name,new_net_id,new_net_sha256,base_engine_version,base_net_name,"
+    "base_net_id,base_net_sha256,handicap_half_points";
+
 // Rows recorded before engines reported their nets leave these columns empty: the net then is
 // the one compiled into the build the row names.
 constexpr std::string_view kNetColumnsForEarlierRows = ",,,,,,,,";
+// Every row recorded before the ledger had a handicap column was played to 5.5 points.
+constexpr std::string_view kHandicapColumnForEarlierRows = ",11";
 
 [[nodiscard]] std::vector<std::string> parse_csv_fields(std::string_view row) {
   std::vector<std::string> fields;
@@ -979,7 +997,8 @@ void migrate_ledger_if_needed(const fs::path& path) {
     return;
   }
   const bool is_legacy = header == kLegacyLedgerHeader;
-  const bool has_workers = header == kWorkersLedgerHeader;
+  const bool has_nets = header == kNetsLedgerHeader;
+  const bool has_workers = has_nets || header == kWorkersLedgerHeader;
   if (!is_legacy && !has_workers && header != kPreviousLedgerHeader) {
     throw std::runtime_error{"unsupported ledger schema: " + path.string()};
   }
@@ -1028,7 +1047,10 @@ void migrate_ledger_if_needed(const fs::path& path) {
     if (!has_workers) {
       output << ",1,1,0";
     }
-    output << kNetColumnsForEarlierRows << '\n';
+    if (!has_nets) {
+      output << kNetColumnsForEarlierRows;
+    }
+    output << kHandicapColumnForEarlierRows << '\n';
   }
   output.close();
   if (!output) {
@@ -1151,7 +1173,7 @@ void append_ledger_row(const fs::path& path, const EvalOptions& options,
       write_csv_field(output, *field);
     }
   }
-  output << '\n';
+  output << ',' << options.series.handicap_half_points << '\n';
   output.close();
   if (!output) {
     throw std::runtime_error{"failed to append " + path.string()};
@@ -1438,14 +1460,11 @@ void append_ledger_row(const fs::path& path, const EvalOptions& options,
   if (!options.series.shuffle_openings) {
     throw std::invalid_argument{"eval requires --shuffle-openings"};
   }
-  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints && options.write_ledger) {
-    throw std::invalid_argument{
-        "eval at a handicap other than 11 half-points requires --no-ledger: the ledger records "
-        "5.5-point games only"};
-  }
   if (options.series.games / 2 > static_cast<int>(options.series.opening_book.lines.size())) {
     throw std::invalid_argument{"opening book does not contain enough unique openings for --games"};
   }
+  match_runner::require_book_handicap(options.series.opening_book,
+                                      options.series.handicap_half_points);
 
   return options;
 }
@@ -1524,7 +1543,7 @@ int run_eval(int argc, char** argv) {
       << " sequential_alt_nelo=" << options.series.sequential_alt_nelo
       << " sequential_alpha=" << options.series.sequential_alpha
       << " sequential_beta=" << options.series.sequential_beta;
-  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints) {
+  if (options.series.handicap_half_points != kUnnamedHandicapHalfPoints) {
     log << " handicap_half_points=" << options.series.handicap_half_points;
   }
   print_go_limits(options.series.go_limits, log);

@@ -1029,6 +1029,7 @@ SeriesResult run_process_series(const SeriesOptions& options, std::ostream& outp
   if (options.workers <= 0) {
     throw std::invalid_argument{"series workers must be positive"};
   }
+  require_book_handicap(options.opening_book, options.handicap_half_points);
   OpeningBook opening_book = options.opening_book;
   if (!opening_book.lines.empty()) {
     const int required_openings =

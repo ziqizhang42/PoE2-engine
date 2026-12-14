@@ -72,6 +72,7 @@ from .workflow_adapters import (
     match_command,
 )
 from .workflow_config import (
+    LARGEST_HANDICAP_HALF_POINTS,
     MODEL_ARCHIVE_DIRECTORY,
     MatchConfig,
     WorkflowConfigError,
@@ -333,7 +334,7 @@ def _engine_arguments(search: SearchSettings) -> str:
 
 _GATE_KEYS = {"opening_book", "games", "workers", "timeout_ms", "go_movetime_ms", "opening_seed",
               "sequential_stop", "sequential_null", "sequential_alt", "sequential_alpha",
-              "sequential_beta"}
+              "sequential_beta", "handicap_half_points"}
 
 
 def _playouts_engine_arguments(run: str, generation: str) -> str:
@@ -353,6 +354,12 @@ def _gate(repository: Path, table: dict[str, Any], search: SearchSettings, paren
             values[name] = _repository_path(repository, Path(value), f"{field_name}.opening_book")
         elif name == "sequential_stop":
             _require(isinstance(value, bool), f"{field_name}.{name} must be a boolean")
+            values[name] = value
+        elif name == "handicap_half_points":
+            _require(isinstance(value, int) and not isinstance(value, bool) and
+                     0 <= value <= LARGEST_HANDICAP_HALF_POINTS,
+                     f"{field_name}.{name} must be an integer from 0 through "
+                     f"{LARGEST_HANDICAP_HALF_POINTS}")
             values[name] = value
         elif name.startswith("sequential_"):
             _require(isinstance(value, (int, float)) and not isinstance(value, bool),

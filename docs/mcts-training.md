@@ -83,13 +83,15 @@ tables of the same names override them key by key:
 | | `search_nodes` | 2000 | simulations of each of those searches |
 | | `opening_book` | `eval/openings/development-v2.txt` | the openings it searches |
 | `engine_gate` | `opening_book` | `eval/openings/holdout-v2.txt` | the gate's openings |
+| | `handicap_half_points` | 11 | the handicap the gate plays to, 5.5 points, as every recipe before 0.18 did ([training-workflow.md](training-workflow.md#handicap)) |
 | | `games`, `workers`, `go_movetime_ms`, ... | 2000, 6, 100, ... | as a minimax gate's ([evaluation.md](evaluation.md#mcts-gates)) |
 
 Self-play by `playouts` uses no search table, so a change to `[defaults.search]` changes only
 the stages where a net searches: every candidate and gate, and the self-play of generations
 taught by a net. A recipe may not set the constants of the selection it does not use. The
-settings added after `mcts1` (`selection`, `exploration`, `design`) enter fingerprints and
-records only when they differ from their defaults, so `mcts1` keeps its own.
+settings added after `mcts1` (`selection`, `exploration`, `design`, the gate's
+`handicap_half_points`) enter fingerprints and records only when they differ from their
+defaults, so `mcts1` keeps its own.
 
 For `mcts-v1`, training standardizes the 19 gain summaries by their count-weighted mean and
 spread over the train split, so that one L2 strength suits summaries of every range, and turns

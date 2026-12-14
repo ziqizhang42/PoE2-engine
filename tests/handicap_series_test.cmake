@@ -122,46 +122,71 @@ if(named EQUAL -1)
   message(FATAL_ERROR "eval's command does not name its handicap:\n${command_text}")
 endif()
 
-execute_process(
-  COMMAND "${RUNNER}" eval
-          --new-build "${BUILD_DIR}"
-          --base "${BUILD_DIR}"
-          --new-engine poe2_greedy
-          --base-engine poe2_greedy
-          --games 2
-          --go-depth 1
-          --opening-book "${SOURCE_DIR}/eval/openings/development.txt"
-          --shuffle-openings
-          --run-root "${TEST_ROOT}/ledger"
-          --ledger "${TEST_ROOT}/ledger.csv"
-          --kind smoke
-          --handicap-half-points 41
-  RESULT_VARIABLE result
-  OUTPUT_VARIABLE runner_output
-  ERROR_VARIABLE runner_error
-)
-if(result EQUAL 0 OR EXISTS "${TEST_ROOT}/ledger.csv")
-  message(FATAL_ERROR "eval recorded a handicap game in a ledger\n${runner_output}")
-endif()
+# The ledger records each row's handicap, 14 when eval is given none.
+foreach(handicap 41 standard)
+  set(handicap_option "")
+  set(expected_handicap 14)
+  if(NOT handicap STREQUAL "standard")
+    set(handicap_option --handicap-half-points ${handicap})
+    set(expected_handicap ${handicap})
+  endif()
+  execute_process(
+    COMMAND "${RUNNER}" eval
+            --new-build "${BUILD_DIR}"
+            --base "${BUILD_DIR}"
+            --new-engine poe2_greedy
+            --base-engine poe2_greedy
+            --games 2
+            --go-depth 1
+            --opening-book "${SOURCE_DIR}/eval/openings/development.txt"
+            --shuffle-openings
+            --run-root "${TEST_ROOT}/ledger-${handicap}"
+            --ledger "${TEST_ROOT}/ledger-${handicap}.csv"
+            --kind smoke
+            ${handicap_option}
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE runner_output
+    ERROR_VARIABLE runner_error
+  )
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "eval to ${handicap} returned ${result}\n${runner_output}\n${runner_error}")
+  endif()
+  file(STRINGS "${TEST_ROOT}/ledger-${handicap}.csv" ledger_lines)
+  list(GET ledger_lines 0 ledger_header)
+  list(GET ledger_lines 1 ledger_row)
+  if(NOT ledger_header MATCHES ",handicap_half_points$" OR
+     NOT ledger_row MATCHES ",${expected_handicap}$")
+    message(FATAL_ERROR "the ledger does not record handicap ${expected_handicap}:\n"
+                        "${ledger_header}\n${ledger_row}")
+  endif()
+endforeach()
 
-# The ledger records 5.5-point games only, so an eval at the standard handicap must not write it.
-execute_process(
-  COMMAND "${RUNNER}" eval
-          --new-build "${BUILD_DIR}"
-          --base "${BUILD_DIR}"
-          --new-engine poe2_greedy
-          --base-engine poe2_greedy
-          --games 2
-          --go-depth 1
-          --opening-book "${SOURCE_DIR}/eval/openings/development.txt"
-          --shuffle-openings
-          --run-root "${TEST_ROOT}/standard-ledger"
-          --ledger "${TEST_ROOT}/standard-ledger.csv"
-          --kind smoke
-  RESULT_VARIABLE result
-  OUTPUT_VARIABLE runner_output
-  ERROR_VARIABLE runner_error
-)
-if(result EQUAL 0 OR EXISTS "${TEST_ROOT}/standard-ledger.csv")
-  message(FATAL_ERROR "eval recorded a 7-point game in the 5.5-point ledger\n${runner_output}")
-endif()
+# A balanced book is played only to the handicap it was balanced for: 5.5 points for the v2 books.
+foreach(handicap 11 14)
+  execute_process(
+    COMMAND "${RUNNER}" eval
+            --new-build "${BUILD_DIR}"
+            --base "${BUILD_DIR}"
+            --new-engine poe2_greedy
+            --base-engine poe2_greedy
+            --games 2
+            --go-depth 1
+            --opening-book "${SOURCE_DIR}/eval/openings/holdout-v2.txt"
+            --shuffle-openings
+            --run-root "${TEST_ROOT}/balanced-${handicap}"
+            --no-ledger
+            --kind smoke
+            --handicap-half-points ${handicap}
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE runner_output
+    ERROR_VARIABLE runner_error
+  )
+  string(FIND "${runner_error}" "is balanced for a handicap of 11 half-points, not 14" refused)
+  if(handicap EQUAL 11 AND NOT result EQUAL 0)
+    message(FATAL_ERROR "eval refused a balanced book at its handicap\n${runner_error}")
+  endif()
+  if(handicap EQUAL 14 AND (result EQUAL 0 OR refused EQUAL -1 OR
+                            EXISTS "${TEST_ROOT}/balanced-14"))
+    message(FATAL_ERROR "eval played a balanced book to another handicap\n${runner_error}")
+  endif()
+endforeach()

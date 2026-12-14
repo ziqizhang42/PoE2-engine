@@ -81,7 +81,7 @@ elseif(NOT run_id_length EQUAL 200 OR NOT run_id MATCHES "__newnet_.*__[0-9a-f]+
 endif()
 file(STRINGS "${TEST_ROOT}/nets-results.csv" rows)
 list(GET rows 1 row)
-if(NOT row MATCHES ",run1/g000,633309adb322,[0-9a-f]+,[0-9.]+,run1/g000,633309adb322,[0-9a-f]+$")
+if(NOT row MATCHES ",run1/g000,633309adb322,[0-9a-f]+,[0-9.]+,run1/g000,633309adb322,[0-9a-f]+,11$")
   message(FATAL_ERROR "ledger row does not record both nets: ${row}")
 endif()
 

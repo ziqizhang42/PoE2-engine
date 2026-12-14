@@ -149,14 +149,16 @@ Every eval run supplies both `--new-engine <name>` and `--base-engine <name>`. U
 The manifest also records the threads each engine searches with and the size of its table in bytes, as the engine reports them (`id threads` and `id hash-bytes`, [nets.md](nets.md)): `new_threads`, `new_hash_bytes`, `base_threads`, and `base_hash_bytes`. They are `null` for an engine from before 0.9.0, which reports neither. The ledger has no columns for them; its `new_engine_args` and `base_engine_args` hold the `--threads` and `--hash-mb` each side was given.
 
 `--handicap-half-points <n>` plays the run to a handicap, as in series mode; without it eval plays
-to the game's 7 points. The ledger has no column for the handicap, and every row in it is a run to
-5.5 points, the game's handicap through 0.17, so eval writes the ledger only at 11 and any other
-handicap, the game's 7 points included, requires `--no-ledger`. `make eval-gate` and `make
-eval-smoke` pass 11 (`HANDICAP_HALF_POINTS`), as do the balanced books
+to the game's 7 points. The ledger's last column, `handicap_half_points`, records each run's; its
+rows from before the column were all runs to 5.5 points, the game's handicap through 0.17, and the
+runner and the training workflow fill in 11 for them the first time they append to an older ledger.
+A balanced book is played only to the handicap it was balanced for, which its header names
+(`# handicap_half_points=<n>`, 11 when it names none): eval and series refuse it at any other
 ([evaluation.md](evaluation.md#balanced-books)). A run to another handicap than 11 records
 `handicap_half_points` in its manifest, its run ID ends with `__handicap_<n>`, and its command names
-the option; a run to 11 writes none of these, as before. The derived opening seed does not depend on
-the handicap, so runs of one pair of builds at several handicaps play the same openings.
+the option; a run to 11 writes none of these, as runs before 7 points did not. The derived opening
+seed does not depend on the handicap, so runs of one pair of builds at several handicaps play the
+same openings.
 
 Eval mode requires an even game budget, alternating sides, a shuffled opening book, and enough unique openings. If `--opening-seed` is omitted, eval derives it from both build IDs, the opening-book digest, and the eval kind, and from the SHA-256 of each net file given. Any abnormal game invalidates the run immediately, writes partial artifacts, excludes that game from inference, and returns status `3`.
 

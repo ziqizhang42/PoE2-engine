@@ -43,6 +43,10 @@ struct OpeningLine {
 struct OpeningBook {
   std::string path;
   std::vector<OpeningLine> lines;
+  // The handicap a balanced book (`openings generate-balanced`) chose its openings for, from its
+  // header: 11 half-points unless the header names another, as books from before 7 points did
+  // not. Other books suit any handicap.
+  std::optional<int> balanced_for_half_points;
 };
 
 enum class MatchEndReason : std::uint8_t {
@@ -183,6 +187,9 @@ struct GsprtAnalysis {
 [[nodiscard]] std::string format_opening_moves(const std::vector<std::string>& moves);
 [[nodiscard]] OpeningBook parse_opening_book_text(std::string_view path, std::string_view text);
 [[nodiscard]] OpeningBook load_opening_book(std::string_view path);
+// Throws std::invalid_argument when a balanced book would be played to another handicap than the
+// one it was balanced for, where its openings are no longer close to even.
+void require_book_handicap(const OpeningBook& book, int handicap_half_points);
 // "fnv1a64:" and 16 hex digits of the file's bytes, the digest eval records for its book.
 [[nodiscard]] std::string file_digest(std::string_view path);
 

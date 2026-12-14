@@ -24,11 +24,21 @@
   against 7 points its scores are 3 half-points lower than 0.17.1's. `poe2_mcts` searches to the
   handicap it is given. Its built-in net learned from games to 5.5 points, so its chances of
   winning at 7 points are rough early in a game.
-- What is measured at 5.5 points stays there until it is measured again: `eval` writes the results
-  ledger only for a run to 5.5 points, and `make eval-gate` and `make eval-smoke` play to 5.5 points,
-  on the balanced books, which were made for 5.5 points. An eval run to another handicap requires
-  `--no-ledger` and records the handicap in its manifest and run ID. MCTS self-play and its trainer
-  play and learn at 5.5 points ([docs/evaluation.md](docs/evaluation.md)).
+- The results ledger records each run's handicap in a new last column, `handicap_half_points`, and
+  `eval` writes it at any handicap; the rows from before get 11, 5.5 points, which they were all
+  played to. An eval run to a handicap other than 5.5 points names it in its manifest and run ID.
+  A balanced book is played only to the handicap it was balanced for, which its header names, and
+  one that names none was balanced for 5.5 points, so the balanced books refuse 7. `make eval-gate`
+  and `make eval-smoke` still play to 5.5 points on them, and MCTS self-play and its trainer play
+  and learn at 5.5 points ([docs/evaluation.md](docs/evaluation.md)).
+
+### Training
+
+- A recipe's gates and comparisons take `handicap_half_points`, minimax's and MCTS's alike. One that
+  names none plays to 5.5 points, as every recipe did before, so the recorded runs keep their
+  fingerprints and records; another handicap enters both, the run's manifest must name it, and
+  promotion requires the ledger row to record it
+  ([docs/training-workflow.md](docs/training-workflow.md#handicap)).
 
 ### Browser package
 

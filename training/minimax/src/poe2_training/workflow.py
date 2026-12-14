@@ -123,6 +123,7 @@ from .workflow_config import (
     DEFAULT_ENGINE_HASH_MB,
     DEFAULT_ENGINE_THREADS,
     MODEL_ARCHIVE_DIRECTORY,
+    RECIPE_HANDICAP_HALF_POINTS,
     ComparisonConfig,
     ImportedDatasetConfig,
     IterationConfig,
@@ -184,6 +185,10 @@ LEDGER_NET_COLUMNS = (
     "new_engine_version", "new_net_name", "new_net_id", "new_net_sha256",
     "base_engine_version", "base_net_name", "base_net_id", "base_net_sha256",
 )
+# The ledger's last column, the handicap a match was played to. Rows and saved rows from before it
+# were all played to 5.5 points.
+LEDGER_HANDICAP_COLUMN = "handicap_half_points"
+EARLIER_LEDGER_HANDICAP_HALF_POINTS = "11"
 ITERATION_NON_STAGE_FIELDS = frozenset({"dataset", "depends_on", "status", "blocked_by"})
 DEFAULT_NET_PATH = Path("engines/minimax/nets/default.poe2net")
 PROJECT_FILE = Path("CMakeLists.txt")
@@ -967,11 +972,14 @@ def print_plan(config: WorkflowConfig) -> None:
 
 
 def _print_engine_settings(settings: MatchConfig) -> None:
-    """Print a match's engine threads and table size, unless both are the engine's defaults."""
+    """Print a match's engine threads and table size, unless both are the engine's defaults, and
+    its handicap unless it is 5.5 points."""
     if (settings.engine_threads, settings.engine_hash_mb) != (DEFAULT_ENGINE_THREADS,
                                                               DEFAULT_ENGINE_HASH_MB):
         print(f"  engines: {settings.engine_threads} threads and a {settings.engine_hash_mb} MiB "
               "table each")
+    if settings.handicap_half_points != RECIPE_HANDICAP_HALF_POINTS:
+        print(f"  handicap: {settings.handicap_half_points / 2:g} points")
 
 
 def _describe_model(config: WorkflowConfig, model: ModelReference, *,
@@ -2769,12 +2777,19 @@ def _master_ledger_has_run(config: WorkflowConfig, run_id: str) -> bool:
     return any(len(row) > index and row[index] == run_id for row in rows[1:])
 
 
-def _with_net_columns(header: list[str], rows: list[list[str]]) -> tuple[list[str], list[list[str]]]:
-    """Return ledger rows in the current schema: rows from before nets get empty net columns."""
-    if "new_net_sha256" in header or not header or header[-1] != "games_discarded":
-        return header, rows
-    return ([*header, *LEDGER_NET_COLUMNS],
-            [[*row, *([""] * len(LEDGER_NET_COLUMNS))] for row in rows])
+def _with_current_columns(header: list[str],
+                          rows: list[list[str]]) -> tuple[list[str], list[list[str]]]:
+    """Return ledger rows in the current schema, as the match runner would migrate them.
+
+    Rows from before nets get empty net columns, and rows from before handicaps get 5.5 points.
+    """
+    if header and header[-1] == "games_discarded":
+        header = [*header, *LEDGER_NET_COLUMNS]
+        rows = [[*row, *([""] * len(LEDGER_NET_COLUMNS))] for row in rows]
+    if header and header[-1] == LEDGER_NET_COLUMNS[-1]:
+        header = [*header, LEDGER_HANDICAP_COLUMN]
+        rows = [[*row, EARLIER_LEDGER_HANDICAP_HALF_POINTS] for row in rows]
+    return header, rows
 
 
 def _read_ledger_row(path: Path) -> tuple[list[str], list[str]]:
@@ -2785,7 +2800,7 @@ def _read_ledger_row(path: Path) -> tuple[list[str], list[str]]:
         raise WorkflowError(f"could not read saved ledger row {path}: {error}") from error
     if len(rows) != 2 or not rows[0] or len(rows[0]) != len(rows[1]):
         raise WorkflowError(f"saved engine-gate ledger row is malformed: {path}")
-    header, (row,) = _with_net_columns(rows[0], [rows[1]])
+    header, (row,) = _with_current_columns(rows[0], [rows[1]])
     return header, row
 
 
@@ -2936,6 +2951,7 @@ def _verified_ledger_row(config: WorkflowConfig, match: dict[str, Any], settings
     # Matches played before engines reported their nets record none.
     expected_saved.update({column: _ledger_scalar(manifest.get(column, ""))
                            for column in LEDGER_NET_COLUMNS})
+    expected_saved[LEDGER_HANDICAP_COLUMN] = str(settings.handicap_half_points)
     expected_saved["analysis_note"] = "paired normalized-Elo GSPRT"
     score_counts = summary.get("statistical_score_rate_counts")
     if not isinstance(score_counts, dict):
@@ -2977,7 +2993,7 @@ def _inspect_master(master: Path, saved: SavedLedgerRow) -> bool:
     """Return whether the master ledger already has this run; reject a schema mismatch."""
     existing = _read_master_ledger(master)
     if existing:
-        header, rows = _with_net_columns(existing[0], existing[1:])
+        header, rows = _with_current_columns(existing[0], existing[1:])
         existing = [header, *rows]
     if not existing or existing[0] != saved.header:
         raise WorkflowError(f"master and saved ledger schemas differ: {master}")
@@ -2992,11 +3008,11 @@ def _preview_ledger_row(config: WorkflowConfig, saved: SavedLedgerRow) -> None:
 
 
 def _migrate_master_ledger(master: Path) -> None:
-    """Rewrite a ledger from before nets with empty net columns, as the match runner would."""
+    """Rewrite a ledger from an earlier schema in the current one, as the match runner would."""
     existing = _read_master_ledger(master)
     if not existing:
         return
-    header, rows = _with_net_columns(existing[0], existing[1:])
+    header, rows = _with_current_columns(existing[0], existing[1:])
     if header == existing[0]:
         return
     contents = io.StringIO()

@@ -145,6 +145,18 @@ class MctsRecipeTest(MctsRecipeFixture):
         named += '\n[defaults.training]\ndesign = "mcts-v0"\n'
         self.assertEqual(stage_fingerprints(self.chain(named)), before)
 
+    def test_a_gate_handicap_other_than_five_and_a_half_points_moves_only_the_gates(self) -> None:
+        before = stage_fingerprints(self.chain())
+        self.assertEqual(stage_fingerprints(self.chain(
+            CHAIN + "\n[defaults.engine_gate]\nhandicap_half_points = 11\n")), before)
+        config = self.chain(CHAIN + "\n[defaults.engine_gate]\nhandicap_half_points = 14\n")
+        self.assertEqual(config.generation("g001").gate.handicap_half_points, 14)
+        after = stage_fingerprints(config)
+        self.assertEqual({stage for stage in before if before[stage] != after[stage]},
+                         {stage for stage in before if stage.endswith(":engine-gate")})
+        with self.assertRaisesRegex(MctsWorkflowError, "integer from 0 through 1000"):
+            self.chain(CHAIN + "\n[defaults.engine_gate]\nhandicap_half_points = 1001\n")
+
     def test_the_design_moves_only_the_training_stages(self) -> None:
         before = stage_fingerprints(self.chain())
         after = stage_fingerprints(self.chain(

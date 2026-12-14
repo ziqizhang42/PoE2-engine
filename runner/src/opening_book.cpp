@@ -1,4 +1,5 @@
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <fstream>
 #include <iomanip>
@@ -10,12 +11,17 @@
 #include <utility>
 #include <vector>
 
+#include "poe2/board.hpp"
 #include "poe2/match_runner.hpp"
 #include "poe2/move.hpp"
 
 namespace poe2::match_runner {
 
 namespace {
+
+// Header lines that opening_balance.cpp's format_balanced_book writes.
+constexpr std::string_view kBalancedGeneratorLine = "# generator=search-balanced-corpus";
+constexpr std::string_view kBookHandicapPrefix = "# handicap_half_points=";
 
 [[nodiscard]] std::string trim_copy(std::string_view text) {
   const std::size_t first = text.find_first_not_of(" \t\r\n");
@@ -115,12 +121,27 @@ OpeningBook parse_opening_book_text(std::string_view path, std::string_view text
   std::istringstream input{std::string{text}};
   std::string line;
   int line_number = 0;
+  bool balanced = false;
+  int balanced_for_half_points = kReferenceHandicapHalfPoints;
   while (std::getline(input, line)) {
     ++line_number;
+    if (book.lines.empty() && line == kBalancedGeneratorLine) {
+      balanced = true;
+    } else if (book.lines.empty() && line.starts_with(kBookHandicapPrefix)) {
+      const std::string_view value = std::string_view{line}.substr(kBookHandicapPrefix.size());
+      const auto [end, error] =
+          std::from_chars(value.data(), value.data() + value.size(), balanced_for_half_points);
+      if (error != std::errc{} || end != value.data() + value.size()) {
+        throw std::invalid_argument{line_location(path, line_number) + " malformed handicap"};
+      }
+    }
     if (std::optional<OpeningLine> opening = parse_opening_line(path, line_number, line);
         opening.has_value()) {
       book.lines.push_back(std::move(*opening));
     }
+  }
+  if (balanced) {
+    book.balanced_for_half_points = balanced_for_half_points;
   }
 
   if (book.lines.empty()) {
@@ -128,6 +149,16 @@ OpeningBook parse_opening_book_text(std::string_view path, std::string_view text
   }
 
   return book;
+}
+
+void require_book_handicap(const OpeningBook& book, int handicap_half_points) {
+  if (book.balanced_for_half_points.has_value() &&
+      *book.balanced_for_half_points != handicap_half_points) {
+    throw std::invalid_argument{"opening book " + book.path + " is balanced for a handicap of " +
+                                std::to_string(*book.balanced_for_half_points) +
+                                " half-points, not " + std::to_string(handicap_half_points) +
+                                "; play it to that handicap or use a book balanced for this one"};
+  }
 }
 
 OpeningBook load_opening_book(std::string_view path) {

@@ -26,6 +26,10 @@ CANDIDATE_ENGINE_ARGS = "--evaluator pattern-gain"
 DEFAULT_ENGINE_THREADS = 1
 DEFAULT_ENGINE_HASH_MB = 64
 MAXIMUM_ENGINE_THREADS = 256
+# Every recipe before 0.18 played its matches to 5.5 points, so a match that names no handicap
+# plays to that one; the game's own has been 7 points (14 half-points) since 0.18.
+RECIPE_HANDICAP_HALF_POINTS = 11
+LARGEST_HANDICAP_HALF_POINTS = 1000
 ENGINE_SETTINGS = frozenset({"engine_threads", "engine_hash_mb"})
 # The engine's table is the largest power of two of these buckets within --hash-mb.
 TABLE_BUCKET_BYTES = 64
@@ -236,6 +240,7 @@ class MatchConfig:
     sequential_alt: float = 20.0
     sequential_alpha: float = 0.05
     sequential_beta: float = 0.05
+    handicap_half_points: int = RECIPE_HANDICAP_HALF_POINTS
 
     # The engine arguments carry the thread count and table size, which both sides share, so
     # they add no field to the recorded settings and fingerprints.
@@ -272,8 +277,16 @@ def table_bytes(hash_mb: int) -> int:
     return 0 if buckets == 0 else TABLE_BUCKET_BYTES << (buckets.bit_length() - 1)
 
 
+def _without_recipe_handicap(settings: dict[str, Any]) -> dict[str, Any]:
+    """Drop the handicap when it is 5.5 points, so recipes from before it keep their fingerprints."""
+    if settings.get("handicap_half_points") == RECIPE_HANDICAP_HALF_POINTS:
+        del settings["handicap_half_points"]
+    return settings
+
+
 def match_settings(settings: MatchConfig) -> dict[str, Any]:
-    return {name: value for name, value in asdict(settings).items() if name in MATCH_FIELDS}
+    return _without_recipe_handicap(
+        {name: value for name, value in asdict(settings).items() if name in MATCH_FIELDS})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -304,7 +317,7 @@ def recorded_gate_settings(gate: EngineGateConfig) -> dict[str, Any]:
     settings = asdict(gate)
     if gate.base_iteration is None:
         del settings["base_iteration"]
-    return settings
+    return _without_recipe_handicap(settings)
 
 
 @dataclass(frozen=True)
@@ -762,6 +775,9 @@ def _parse_match(repository: Path, output: Path, table: dict[str, Any],
         "sequential_null": sequential_null,
         "sequential_alt": sequential_alt,
         "sequential_alpha": alpha, "sequential_beta": beta,
+        "handicap_half_points": _integer(table, "handicap_half_points", field,
+                                         RECIPE_HANDICAP_HALF_POINTS,
+                                         maximum=LARGEST_HANDICAP_HALF_POINTS),
     }
 
 

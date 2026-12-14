@@ -1343,6 +1343,8 @@ class WorkflowPromotionTest(unittest.TestCase):
             **{name: value for name, value in identities.items()
                if name in header and isinstance(value, str)},
         }
+        if "handicap_half_points" in header:
+            ledger_values["handicap_half_points"] = str(settings.handicap_half_points)
         ledger_values.update(ledger_overrides or {})
         for name, value in ledger_values.items():
             row[header.index(name)] = value
@@ -1557,8 +1559,10 @@ class WorkflowPromotionTest(unittest.TestCase):
             rows = list(csv.reader(source))
         net_columns = rows[0][len(ledger_header):]
         self.assertEqual(net_columns[:2], ["new_engine_version", "new_net_name"])
-        self.assertEqual(len(net_columns), 8)
-        self.assertEqual([row[len(ledger_header):] for row in rows[1:]], [[""] * 8] * 2)
+        self.assertEqual(net_columns[8:], ["handicap_half_points"])
+        self.assertEqual(len(net_columns), 9)
+        self.assertEqual([row[len(ledger_header):] for row in rows[1:]],
+                         [[""] * 8 + ["11"]] * 2)
 
     def test_gate_authenticates_relative_base_and_candidate_build_identity(self) -> None:
         base_parent = REPOSITORY / "build/by-commit"

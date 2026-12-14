@@ -37,6 +37,9 @@ from .workflow_config import (
 )
 
 
+# The evaluator names a run's handicap in its manifest only when it is not 5.5 points, as runs
+# from before 7 points did not.
+UNNAMED_HANDICAP_HALF_POINTS = 11
 CANDIDATE_SCHEMA = "poe2-training-candidate"
 # Version 2 candidates are net files checked with the run's shared build; version 1 candidates
 # were C++ headers built privately.
@@ -544,6 +547,7 @@ def match_command(config: WorkflowConfig, settings: MatchConfig, *, runner: Path
         "--sequential-alt", str(settings.sequential_alt),
         "--sequential-alpha", str(settings.sequential_alpha),
         "--sequential-beta", str(settings.sequential_beta),
+        "--handicap-half-points", str(settings.handicap_half_points),
     ]
     if settings.new_engine_args:
         command.extend(("--new-engine-args", settings.new_engine_args))
@@ -1164,7 +1168,9 @@ def _authenticate_match_run(config: WorkflowConfig, root: Path, report: dict[str
         manifest.get("sequential_null") == settings.sequential_null and
         manifest.get("sequential_alt") == settings.sequential_alt and
         manifest.get("sequential_alpha") == settings.sequential_alpha and
-        manifest.get("sequential_beta") == settings.sequential_beta,
+        manifest.get("sequential_beta") == settings.sequential_beta and
+        manifest.get("handicap_half_points", UNNAMED_HANDICAP_HALF_POINTS) ==
+        settings.handicap_half_points,
         f"{label} manifest settings differ from configuration")
     if settings.opening_seed is not None:
         _require(manifest.get("opening_seed") == settings.opening_seed,
