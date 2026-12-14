@@ -4,6 +4,17 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-14: does 0.17.1's package search as fast as 0.17.0's?
+
+Minimax, which returns what 0.17.0 returned, yes: one thread, 0.17.1's positions a second against 0.17.0's, in 1 s searches on new engines after `d4 c3` and after 10 stones, from the released package (`make release-verify` at 794a4cb):
+
+- **Chromium 151** (11 rounds): 1.004 and 0.997 with 0.17.0 timed first, 1.000 and 0.973 with it second, the last with a run of low rounds of 0.17.1; three more pairs, alternating the order: 0.996 to 1.004.
+- **WebKit 26.5** (11 rounds): 0.996 and 0.998 first, 0.990 and 0.997 second.
+- **Firefox 153** (Mozilla build, 8 sessions of each): 0.996 and 0.999. **Firefox 162** (4 sessions): 1.000 and 1.005.
+- **Node 24**, both packages in one process: 1.01 to 1.02 with 0.17.0 timed first and 0.98 to 1.00 with it second (medians of 5).
+
+MCTS on one thread with the net, against 0.17.0 in the same runs: 1.82 and 1.87 times in Chromium (0.69M and 0.73M), 2.08 and 2.11 in Firefox 153 (0.70M and 0.74M), 2.06 and 2.18 in WebKit (0.68M and 0.72M), and 1.67 and 1.68 in Node (0.71M and 0.75M); with random playouts 1.43, 1.41 and 1.42, 1.59 and 1.66, and 1.41 and 1.40 (1.29M to 1.34M). Four threads with the net: 1.43 and 1.41 times in Chromium (1.50M and 1.68M), 1.46 and 1.41 in Firefox 153 (1.47M and 1.63M), and 2.8 and 3.2 in WebKit (1.41M and 1.55M, against 0.50M and 0.49M). Natively, where the tree now lies in huge pages, one thread with a 64 MiB tree runs 1.02M and 1.06M, so the browsers run 0.67 to 0.70 of native speed with the net and 0.83 to 0.86 with random playouts.
+
 ## 2026-12-14: why did four threads of MCTS in WebKit run fewer simulations than one?
 
 The release check of 0.17.1 timed MCTS with its net on four threads in the browsers for the first time. In WebKit 26.5 (Playwright 1.62.1) four threads ran 0.33M to 0.35M simulations a second, where 0.17.0's four threads ran 0.48M to 0.50M and 0.17.1's one thread 0.68M; Chromium 151 and Firefox 153 ran four threads 1.35 to 1.4 times 0.17.0's. Two and three threads ran no more than four (0.29M to 0.37M). The loss came with the one-thread speed-up (5418b32: 0.28M), and the threads' change after it won back part (6a36f58).
