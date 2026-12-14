@@ -26,6 +26,28 @@ namespace {
 
 }  // namespace
 
+std::string_view source_name(CandidateSource source) noexcept {
+  switch (source) {
+    case CandidateSource::kSystematic:
+      return "systematic";
+    case CandidateSource::kRandom:
+      return "random";
+    case CandidateSource::kPlausible:
+      return "plausible";
+  }
+  return "random";
+}
+
+std::optional<CandidateSource> parse_source_name(std::string_view text) noexcept {
+  for (const CandidateSource source :
+       {CandidateSource::kSystematic, CandidateSource::kRandom, CandidateSource::kPlausible}) {
+    if (text == source_name(source)) {
+      return source;
+    }
+  }
+  return std::nullopt;
+}
+
 std::string canonical_key_text(PositionKey canonical_key) {
   return std::to_string(canonical_key.low) + ':' + std::to_string(canonical_key.high);
 }
@@ -103,6 +125,7 @@ std::vector<GeneratedOpening> generate_systematic_two_ply_openings() {
           .plies = 2,
           .moves = {format_move(first), format_move(second)},
           .canonical_key = canonical.key,
+          .source = CandidateSource::kSystematic,
       });
     }
   }

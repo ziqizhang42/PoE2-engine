@@ -149,6 +149,15 @@ TEST_CASE("a correction record round-trips through its text", "[opening_balance]
   REQUIRE(poe2::match_runner::parse_correction_record(later_text).engine.node_search == 2);
   REQUIRE_THROWS_AS(poe2::match_runner::parse_correction_record(text + "node_search=0\n"),
                     std::invalid_argument);
+
+  // A correction for games to 5.5 points keeps its text; another handicap is written and read.
+  REQUIRE(parsed.handicap_half_points == poe2::kReferenceHandicapHalfPoints);
+  REQUIRE(text.find("handicap_half_points") == std::string::npos);
+  record.handicap_half_points = poe2::kStandardHandicapHalfPoints;
+  const std::string handicap_text = poe2::match_runner::format_correction_record(record, {});
+  REQUIRE(handicap_text.find("\nhandicap_half_points=14\n") != std::string::npos);
+  REQUIRE(poe2::match_runner::parse_correction_record(handicap_text).handicap_half_points ==
+          poe2::kStandardHandicapHalfPoints);
 }
 
 TEST_CASE("a correction is applied only to scores from the net and search it was fitted on",
@@ -187,7 +196,8 @@ TEST_CASE("game records merge symmetric openings and count outright pairs", "[op
                                                    "2,p2,1,1,g7 f6,engine_two,normal,49,100,90\n");
 
   const std::vector<poe2::match_runner::OpeningRecord> records =
-      poe2::match_runner::collect_opening_records({first, second});
+      poe2::match_runner::collect_opening_records({first, second},
+                                                  poe2::kReferenceHandicapHalfPoints);
   REQUIRE(records.size() == 3);
   std::map<std::string, const poe2::match_runner::OpeningRecord*> by_first_move;
   for (const poe2::match_runner::OpeningRecord& record : records) {
@@ -202,6 +212,31 @@ TEST_CASE("game records merge symmetric openings and count outright pairs", "[op
   REQUIRE(by_first_move.at("c3")->outright_pairs == 1);
   REQUIRE(by_first_move.at("e5")->games == 1);
   REQUIRE(by_first_move.at("e5")->pairs == 0);
+  REQUIRE(merged.first_player_draws == 0);
+  std::filesystem::remove_all(root);
+}
+
+TEST_CASE("game records measure leads after the run's handicap", "[opening_balance]") {
+  const std::filesystem::path root = "opening-balance-handicap-test";
+  const std::filesystem::path games = write_games(root / "run" / "games.csv",
+                                                  "1,p1,1,1,a1 b2,none,normal,49,97,90\n"
+                                                  "2,p2,1,1,a1 b2,engine_one,normal,49,90,97\n");
+  REQUIRE(poe2::match_runner::run_handicap_half_points(root / "run") ==
+          poe2::kReferenceHandicapHalfPoints);
+  {
+    std::ofstream manifest{root / "run" / "manifest.json"};
+    manifest << "{\n  \"games\": 2,\n  \"handicap_half_points\": 14,\n  \"seed\": 1\n}\n";
+  }
+  REQUIRE(poe2::match_runner::run_handicap_half_points(root / "run") ==
+          poe2::kStandardHandicapHalfPoints);
+
+  const std::vector<poe2::match_runner::OpeningRecord> records =
+      poe2::match_runner::collect_opening_records({games}, poe2::kStandardHandicapHalfPoints);
+  REQUIRE(records.size() == 1);
+  REQUIRE(records[0].first_player_draws == 1);
+  REQUIRE(records[0].first_player_wins == 0);
+  REQUIRE(records[0].mean_lead() == Catch::Approx(-7.0));
+  REQUIRE(records[0].outright_pairs == 0);
   std::filesystem::remove_all(root);
 }
 
@@ -287,6 +322,13 @@ TEST_CASE("a quota stops counting a partition once it is full", "[opening_balanc
   }
   REQUIRE_FALSE(unlimited.complete());
   REQUIRE(unlimited.selection(BookPartition::kHoldout).kept.size() == 3);
+
+  poe2::match_runner::QuotaFiller uneven{1, 0, 2.0};
+  uneven.offer(scored("a1 b1", 0.0), BookPartition::kHoldout);
+  REQUIRE(uneven.selection(BookPartition::kHoldout).candidates == 0);
+  REQUIRE_FALSE(uneven.complete());
+  uneven.offer(scored("a1 c1", 0.0), BookPartition::kDevelopment);
+  REQUIRE(uneven.complete());
 }
 
 TEST_CASE("a balanced book records its inputs and loads as an opening book", "[opening_balance]") {
@@ -297,17 +339,21 @@ TEST_CASE("a balanced book records its inputs and loads as an opening book", "[o
       .threshold = 2.0,
       .per_length = 1,
       .correction_file = {.path = "correction.txt", .digest = "fnv1a64:0"},
-      .previous_holdout = poe2::match_runner::BookSource{.path = "old.txt", .digest = "fnv1a64:1"},
+      .previous_holdout = {poe2::match_runner::BookSource{.path = "old.txt", .digest = "fnv1a64:1"},
+                           poe2::match_runner::BookSource{.path = "older.txt",
+                                                          .digest = "fnv1a64:2"}},
   };
   settings.correction.engine = {
       .version = "0.3.2", .net_name = "run1/g002", .net_id = "id", .net_sha256 = "sha"};
   settings.correction.correction.by_plies[2] = {.intercept = -3.0, .slope = 0.9, .openings = 40};
   settings.correction.correction.by_plies[4] = {.intercept = -2.5, .slope = 0.9, .openings = 40};
 
-  std::map<int, poe2::match_runner::QuotaFiller> lengths;
-  lengths.try_emplace(2, std::nullopt, 2.0)
+  using poe2::match_runner::CandidateSource;
+  std::map<poe2::match_runner::Stratum, poe2::match_runner::QuotaFiller> lengths;
+  lengths.try_emplace({.plies = 2, .source = CandidateSource::kSystematic}, std::nullopt, 2.0)
       .first->second.offer(scored("a1 b2", -0.25), BookPartition::kDevelopment);
-  auto& deeper = lengths.try_emplace(4, 1, 2.0).first->second;
+  auto& deeper =
+      lengths.try_emplace({.plies = 4, .source = CandidateSource::kRandom}, 1, 2.0).first->second;
   poe2::match_runner::SelectedOpening inherited = scored("a1 b2 c3 d4", 1.5);
   inherited.score = 9;
   inherited.inherited = true;
@@ -320,7 +366,8 @@ TEST_CASE("a balanced book records its inputs and loads as an opening book", "[o
        {"# generator=search-balanced-corpus\n", "# partition=development\n", "# seed=5\n",
         "# net=run1/g002 id sha\n", "# nodes=200000\n", "# hash_mb=16\n",
         "# correction=correction.txt fnv1a64:0\n", "# correction_2=-3.000000 0.900000\n",
-        "# threshold=2.00\n", "# per_length=1\n", "# previous_holdout=old.txt fnv1a64:1\n",
+        "# threshold=2.00\n", "# per_length=1\n",
+        "# previous_holdout=old.txt fnv1a64:1\n# previous_holdout=older.txt fnv1a64:2\n",
         "# count=2\n", "# depth_count_2=1 candidates_2=1 inherited_2=0\n",
         "# depth_count_4=1 candidates_4=2 inherited_4=1\n", "\na1 b2  # score=0 lead=-0.25\n",
         "\na1 b2 c3 d4  # score=9 lead=+1.50\n"}) {
@@ -334,10 +381,37 @@ TEST_CASE("a balanced book records its inputs and loads as an opening book", "[o
               .find("# net=run1/g002 id sha\n# node_search=2\n# nodes=200000\n") !=
           std::string::npos);
 
+  REQUIRE(text.find("source") == std::string::npos);
+  REQUIRE(text.find("handicap_half_points") == std::string::npos);
+  REQUIRE(text.find("stratum") == std::string::npos);
+
   const poe2::match_runner::OpeningBook book =
       poe2::match_runner::parse_opening_book_text("balanced", text);
   REQUIRE(book.lines.size() == 2);
   REQUIRE(book.lines[1].text == "a1 b2 c3 d4");
+
+  settings.sources = {CandidateSource::kRandom, CandidateSource::kPlausible};
+  settings.plausible = {.nodes = 5000, .moves = 3, .window_points = 1.5};
+  settings.correction.handicap_half_points = poe2::kStandardHandicapHalfPoints;
+  lengths.try_emplace({.plies = 4, .source = CandidateSource::kPlausible}, 1, 2.0)
+      .first->second.offer(scored("b2 a1 c3 e4", 0.5), BookPartition::kDevelopment);
+  const std::string plausible_text =
+      poe2::match_runner::format_balanced_book(settings, BookPartition::kDevelopment, lengths);
+  for (const std::string_view expected :
+       {"# sources=random,plausible\n",
+        "# plausible_nodes=5000 plausible_moves=3 plausible_window=1.50\n",
+        "# handicap_half_points=14\n", "# count=3\n",
+        "# depth_count_4=2 candidates_4=3 inherited_4=1\n",
+        "# stratum_2_systematic=1 candidates=1\n", "# stratum_4_random=1 candidates=2\n",
+        "# stratum_4_plausible=1 candidates=1\n",
+        "\na1 b2  # score=0 lead=-0.25 source=systematic\n",
+        "\na1 b2 c3 d4  # score=9 lead=+1.50 source=random\n",
+        "\nb2 a1 c3 e4  # score=0 lead=+0.50 source=plausible\n"}) {
+    INFO(expected);
+    REQUIRE(plausible_text.find(expected) != std::string::npos);
+  }
+  REQUIRE(poe2::match_runner::parse_opening_book_text("plausible", plausible_text).lines.size() ==
+          3);
 }
 
 TEST_CASE("committed balanced books satisfy their selection invariants", "[opening_balance]") {

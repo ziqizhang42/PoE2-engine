@@ -193,6 +193,17 @@ add_test(
 set_tests_properties(runner_balanced_openings_reproducible PROPERTIES TIMEOUT 120)
 
 add_test(
+  NAME runner_plausible_openings_reproducible
+  COMMAND ${CMAKE_COMMAND}
+          -DRUNNER=$<TARGET_FILE:poe2_runner>
+          -DENGINE=$<TARGET_FILE:poe2_minimax>
+          -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+          -DTEST_ROOT=${CMAKE_BINARY_DIR}/plausible-openings-test
+          -P ${PROJECT_SOURCE_DIR}/tests/plausible_openings_test.cmake
+)
+set_tests_properties(runner_plausible_openings_reproducible PROPERTIES TIMEOUT 120)
+
+add_test(
   NAME runner_rejects_opening_reuse
   COMMAND poe2_runner series
           --engine-one $<TARGET_FILE:poe2_greedy>

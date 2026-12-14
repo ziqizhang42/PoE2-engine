@@ -56,10 +56,12 @@ struct BalanceSearch {
 };
 
 // What a correction was fitted for: the corrected scores are only meaningful from the same net,
-// node budget, and table size, searched the same way.
+// node budget, and table size, searched the same way, and for games to the same handicap, which
+// the searches include.
 struct CorrectionRecord {
   EngineIdentity engine;
   BalanceSearch search;
+  int handicap_half_points = kReferenceHandicapHalfPoints;
   LeadCorrection correction;
 };
 
@@ -69,7 +71,8 @@ void require_correction_engine(const EngineIdentity& engine, const CorrectionRec
 
 // Constants are written with six decimals, and books are always selected with the parsed
 // values, so a book depends only on the file's text. `node_search` is written only when it is
-// not 1, so a correction fitted with an engine that reports none keeps its text.
+// not 1, and `handicap_half_points` only when it is not 11, so a correction fitted with an engine
+// that reports neither keeps its text.
 [[nodiscard]] std::string format_correction_record(const CorrectionRecord& record,
                                                    const std::vector<std::string>& notes);
 [[nodiscard]] CorrectionRecord parse_correction_record(std::string_view text);
@@ -81,6 +84,7 @@ struct OpeningRecord {
   int games = 0;
   long long lead_half_points = 0;
   int first_player_wins = 0;
+  int first_player_draws = 0;
   int pairs = 0;
   int outright_pairs = 0;
 
@@ -88,11 +92,15 @@ struct OpeningRecord {
   [[nodiscard]] double mean_lead() const noexcept;
 };
 
-// Reads each run's games.csv. Only normal games from a non-empty opening count; a pair is the
-// two normal games of one opening in one run, and it is outright when one engine wins both.
-// Openings equal under symmetry are merged.
+// Reads each run's games.csv, whose games were played to the handicap. Only normal games from a
+// non-empty opening count; a pair is the two normal games of one opening in one run, and it is
+// outright when one engine wins both. Openings equal under symmetry are merged.
 [[nodiscard]] std::vector<OpeningRecord> collect_opening_records(
-    const std::vector<std::filesystem::path>& games_files);
+    const std::vector<std::filesystem::path>& games_files, int handicap_half_points);
+
+// The handicap a finished eval run played to, from its manifest; 11 for a run whose manifest
+// names none, as runs before 7 points did not.
+[[nodiscard]] int run_handicap_half_points(const std::filesystem::path& run);
 
 struct HeldOutLength {
   int plies = 0;
@@ -115,9 +123,11 @@ struct HeldOutCheck {
   int kept_outright_pairs = 0;
   int kept_games = 0;
   int kept_first_player_wins = 0;
+  int kept_first_player_draws = 0;
   int uncorrected_kept_openings = 0;
   int uncorrected_kept_games = 0;
   int uncorrected_kept_first_player_wins = 0;
+  int uncorrected_kept_first_player_draws = 0;
   double mean_error = 0.0;
   double error_standard_error = 0.0;
   double residual_sd = 0.0;
@@ -157,13 +167,18 @@ struct PartitionSelection {
 class QuotaFiller final {
  public:
   QuotaFiller(std::optional<int> quota, double threshold);
+  // A quota for each partition.
+  QuotaFiller(int development_quota, int holdout_quota, double threshold);
 
   void offer(SelectedOpening candidate, BookPartition partition);
   [[nodiscard]] bool complete() const noexcept;
   [[nodiscard]] const PartitionSelection& selection(BookPartition partition) const noexcept;
 
  private:
-  std::optional<int> quota_;
+  [[nodiscard]] std::optional<int> quota(BookPartition partition) const noexcept;
+
+  std::optional<int> development_quota_;
+  std::optional<int> holdout_quota_;
   double threshold_ = 0.0;
   PartitionSelection development_;
   PartitionSelection holdout_;
@@ -174,33 +189,64 @@ struct BookSource {
   std::string digest;
 };
 
+// How a plausible line chooses each move: the engine searches every move (one of each set that
+// turn or mirror into each other, the lowest square) for `nodes` on a table cleared once per line,
+// and the line plays one of the best `moves`, drawn uniformly, among those within `window_points`
+// of the best.
+struct PlausibleSearch {
+  std::uint64_t nodes = 10000;
+  int moves = 4;
+  double window_points = 2.0;
+};
+
+// One group of a book: its openings of one length from one source.
+struct Stratum {
+  int plies = 0;
+  CandidateSource source = CandidateSource::kRandom;
+
+  auto operator<=>(const Stratum&) const = default;
+};
+
 struct BalancedBookSettings {
   std::uint64_t seed = 0;
   std::vector<int> plies;
   int max_score_gap = 0;
   double threshold = 0.0;
   int per_length = 0;
+  // The sources of the lengths above 2 plies, which share each length's quota equally.
+  std::vector<CandidateSource> sources{CandidateSource::kRandom};
+  PlausibleSearch plausible;
   CorrectionRecord correction;
   BookSource correction_file;
-  std::optional<BookSource> previous_development;
-  std::optional<BookSource> previous_holdout;
+  std::vector<BookSource> previous_development;
+  std::vector<BookSource> previous_holdout;
 };
 
 // Header comment lines record every input; each opening line carries its search score and
-// predicted lead as a trailing comment.
+// predicted lead as a trailing comment, and its source when the book has plausible lines. A book
+// of random lines only, to 5.5 points, is written as before plausible lines existed.
 [[nodiscard]] std::string format_balanced_book(const BalancedBookSettings& settings,
                                                BookPartition partition,
-                                               const std::map<int, QuotaFiller>& lengths);
+                                               const std::map<Stratum, QuotaFiller>& strata);
 
 [[nodiscard]] std::string balance_engine_command(const std::string& engine_path,
                                                  const BalanceSearch& search,
                                                  const std::string& net_path);
 
-// Fixed-node search of each opening after clearing the engine's table. Workers take openings in
-// any order; each score depends only on its opening, so the result does not depend on workers.
+// Fixed-node search of each opening, to the handicap, after clearing the engine's table. Workers
+// take openings in any order; each score depends only on its opening, so the result does not
+// depend on workers.
 [[nodiscard]] std::vector<int> search_opening_scores(
     const std::string& engine_command, std::uint64_t nodes,
-    const std::vector<std::vector<std::string>>& openings, int workers);
+    const std::vector<std::vector<std::string>>& openings, int handicap_half_points, int workers);
+
+// Plausible lines number first_line through first_line + count - 1 of a length. Line i draws its
+// moves from a stream seeded by the seed, the length, and i, and starts on a cleared table, so it
+// depends on nothing else, whatever worker makes it. A line whose board points differ by more
+// than max_score_gap at its end is empty.
+[[nodiscard]] std::vector<std::optional<GeneratedOpening>> generate_plausible_openings(
+    const std::string& engine_command, const PlausibleSearch& search, std::uint64_t seed, int plies,
+    int max_score_gap, std::uint64_t first_line, std::size_t count, int workers);
 
 }  // namespace poe2::match_runner
 

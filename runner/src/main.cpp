@@ -257,8 +257,19 @@ void print_usage(std::ostream& output) {
       << "                                         --plies <list> --per-length <n> --seed <n>\n"
       << "                                         [--net <path>] [--threshold <points>]\n"
       << "                                         [--max-score-gap <n>] [--workers <n>]\n"
-      << "                                         [--previous-development <path>]\n"
-      << "                                         [--previous-holdout <path>]\n";
+      << "                                         [--previous-development <path> ...]\n"
+      << "                                         [--previous-holdout <path> ...]\n"
+      << "                                         [--sources random|plausible|random,plausible]\n"
+      << "                                         [--plausible-nodes <n>] [--plausible-moves "
+         "<n>]\n"
+      << "                                         [--plausible-window <points>]\n"
+      << "  poe2_runner openings generate-candidates --out <path> --plies <list> --per-length <n>\n"
+      << "                                           --seed <n> [--engine <path>] [--net <path>]\n"
+      << "                                           [--hash-mb <n>] [--max-score-gap <n>]\n"
+      << "                                           [--workers <n>] [--sources <list>]\n"
+      << "                                           [--plausible-nodes <n>]\n"
+      << "                                           [--plausible-moves <n>]\n"
+      << "                                           [--plausible-window <points>]\n";
 }
 
 [[nodiscard]] poe2::match_runner::MatchOptions parse_match_options(int argc, char** argv) {

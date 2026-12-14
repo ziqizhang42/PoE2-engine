@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -10,13 +11,17 @@
 #include <fstream>
 #include <iomanip>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 
 #include "engine_process.hpp"
 #include "poe2/engine_stdio.hpp"
+#include "poe2/move.hpp"
+#include "poe2/symmetry.hpp"
 
 namespace poe2::match_runner {
 
@@ -28,10 +33,7 @@ using detail::LineReadStatus;
 
 constexpr std::chrono::milliseconds kEngineLineTimeout{60000};
 constexpr std::string_view kCorrectionPrefix = "correction_";
-// The balanced books and their correction (balance-correction-v2.txt) were fitted to 5.5-point
-// games: the tools search openings and read finished games' leads at that handicap until new
-// books are fitted at the standard.
-constexpr int kBookHandicapHalfPoints = kReferenceHandicapHalfPoints;
+constexpr std::string_view kHandicapKey = "handicap_half_points";
 
 [[nodiscard]] std::vector<std::string> split_words(std::string_view text) {
   std::istringstream input{std::string{text}};
@@ -88,6 +90,11 @@ template <typename Number>
     return "n/a";
   }
   return fixed_text(100.0 * part / whole, 1) + '%';
+}
+
+// Games to a half-point handicap never draw, and their reports read as before draws existed.
+[[nodiscard]] std::string draws_text(int draws, int games) {
+  return draws == 0 ? std::string{} : " and draws " + percent_text(draws, games);
 }
 
 [[nodiscard]] std::string shell_quote(std::string_view text) {
@@ -155,14 +162,17 @@ void expect_line(EngineProcess& engine, std::string_view expected) {
   }
 }
 
+enum class Table : std::uint8_t { kClear, kKeep };
+
 [[nodiscard]] int search_score(EngineProcess& engine, std::uint64_t nodes,
-                               const std::vector<std::string>& moves) {
-  std::string position = "position startpos handicap " + std::to_string(kBookHandicapHalfPoints);
+                               const std::vector<std::string>& moves, int handicap_half_points,
+                               Table table) {
+  std::string position = "position startpos handicap " + std::to_string(handicap_half_points);
   if (!moves.empty()) {
     position += " moves " + format_opening_moves(moves);
   }
-  if (!engine.write_line(engine_stdio::kCommandNewGame) || !engine.write_line(position) ||
-      !engine.write_line("go nodes " + std::to_string(nodes))) {
+  if ((table == Table::kClear && !engine.write_line(engine_stdio::kCommandNewGame)) ||
+      !engine.write_line(position) || !engine.write_line("go nodes " + std::to_string(nodes))) {
     throw std::runtime_error{"could not send a search to the engine"};
   }
 
@@ -196,6 +206,157 @@ void expect_line(EngineProcess& engine, std::string_view expected) {
 // The low bit of an FNV-1a hash is a fixed parity of the input's low bits; the top bit depends on
 // every input bit.
 [[nodiscard]] bool in_lower_half(std::uint64_t hash) noexcept { return (hash >> 63U) == 0U; }
+
+void start_engine(EngineProcess& engine, const std::string& engine_command) {
+  engine.start();
+  if (!engine.write_line(engine_stdio::kCommandPoe2)) {
+    throw std::runtime_error{"could not start engine: " + engine_command};
+  }
+  expect_line(engine, engine_stdio::kResponsePoe2Ok);
+}
+
+// Runs work(engine, index) for every index below count on up to `workers` engines, each index
+// once, and rethrows the first failure.
+template <typename Work>
+void for_each_on_engines(const std::string& engine_command, std::size_t count, int workers,
+                         const Work& work) {
+  std::signal(SIGPIPE, SIG_IGN);
+  std::atomic<std::size_t> next{0};
+  std::atomic<bool> failed{false};
+  std::exception_ptr failure;
+  std::mutex failure_mutex;
+
+  const auto run = [&]() {
+    try {
+      EngineProcess engine{engine_command};
+      start_engine(engine, engine_command);
+      while (!failed.load()) {
+        const std::size_t index = next.fetch_add(1);
+        if (index >= count) {
+          break;
+        }
+        work(engine, index);
+      }
+      static_cast<void>(engine.write_line(engine_stdio::kCommandQuit));
+    } catch (...) {
+      const std::scoped_lock lock{failure_mutex};
+      if (!failure) {
+        failure = std::current_exception();
+      }
+      failed.store(true);
+    }
+  };
+
+  const int thread_count =
+      std::max(1, std::min(workers, static_cast<int>(std::max<std::size_t>(count, 1))));
+  std::vector<std::thread> threads;
+  threads.reserve(static_cast<std::size_t>(thread_count));
+  for (int worker = 0; worker < thread_count; ++worker) {
+    threads.emplace_back(run);
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  if (failure) {
+    std::rethrow_exception(failure);
+  }
+}
+
+[[nodiscard]] std::vector<std::string> moves_with(const std::vector<std::string>& moves,
+                                                  Square square) {
+  std::vector<std::string> longer = moves;
+  longer.push_back(format_move(Move{.square = square}));
+  return longer;
+}
+
+// One plausible line, as generate_plausible_openings describes.
+[[nodiscard]] std::optional<GeneratedOpening> plausible_line(EngineProcess& engine,
+                                                             const PlausibleSearch& search,
+                                                             std::uint64_t seed, int plies,
+                                                             int max_score_gap,
+                                                             std::uint64_t line) {
+  std::mt19937_64 rng{hash_opening(seed, plies, PositionKey{.low = line, .high = 1})};
+  if (!engine.write_line(engine_stdio::kCommandNewGame)) {
+    throw std::runtime_error{"could not clear the engine's table"};
+  }
+  Position position;
+  std::vector<std::string> moves;
+  const int window_half_points = static_cast<int>(std::lround(search.window_points * 2.0));
+  for (int ply = 0; ply < plies; ++ply) {
+    struct Choice {
+      int value = 0;
+      Square square;
+    };
+    std::vector<Choice> choices;
+    std::unordered_set<std::string> seen_children;
+    Bitboard legal = position.legal_moves();
+    while (legal != 0) {
+      const Square square = square_from_index(std::countr_zero(legal));
+      legal &= legal - Bitboard{1};
+      Position child = position;
+      if (!child.play(square)) {
+        throw std::runtime_error{"a legal move was refused"};
+      }
+      if (!seen_children.insert(canonical_key_text(canonicalize_position_key(child.key()).key))
+               .second) {
+        continue;
+      }
+      // The child's score is the opponent's; the handicap moves every child's alike.
+      choices.push_back(Choice{
+          .value = -search_score(engine, search.nodes, moves_with(moves, square),
+                                 kStandardHandicapHalfPoints, Table::kKeep),
+          .square = square,
+      });
+    }
+    if (choices.empty()) {
+      return std::nullopt;
+    }
+    std::ranges::stable_sort(choices, std::ranges::greater{}, &Choice::value);
+    std::size_t eligible = 1;
+    while (eligible < choices.size() && static_cast<int>(eligible) < search.moves &&
+           choices[eligible].value >= choices.front().value - window_half_points) {
+      ++eligible;
+    }
+    std::uniform_int_distribution<std::size_t> distribution{0, eligible - 1};
+    const Square square = choices[distribution(rng)].square;
+    if (!position.play(square)) {
+      throw std::runtime_error{"a legal move was refused"};
+    }
+    moves.push_back(format_move(Move{.square = square}));
+  }
+
+  const ScoreByPlayer scores = position.scores();
+  if (std::abs(scores.player_one - scores.player_two) > max_score_gap) {
+    return std::nullopt;
+  }
+  return GeneratedOpening{
+      .plies = plies,
+      .moves = std::move(moves),
+      .canonical_key = canonicalize_position_key(position.key()).key,
+      .source = CandidateSource::kPlausible,
+  };
+}
+
+[[nodiscard]] std::optional<int> manifest_handicap(std::string_view manifest) {
+  const std::string key = '"' + std::string{kHandicapKey} + '"';
+  const std::size_t found = manifest.find(key);
+  if (found == std::string_view::npos) {
+    return std::nullopt;
+  }
+  std::size_t begin = manifest.find(':', found + key.size());
+  if (begin == std::string_view::npos) {
+    throw std::runtime_error{"malformed manifest handicap"};
+  }
+  ++begin;
+  while (begin < manifest.size() && manifest[begin] == ' ') {
+    ++begin;
+  }
+  std::size_t end = begin;
+  while (end < manifest.size() && manifest[end] >= '0' && manifest[end] <= '9') {
+    ++end;
+  }
+  return parse_number<int>(manifest.substr(begin, end - begin), "manifest handicap");
+}
 
 }  // namespace
 
@@ -272,6 +433,9 @@ std::string format_correction_record(const CorrectionRecord& record,
   if (record.engine.node_search != 1) {
     output << "node_search=" << record.engine.node_search << '\n';
   }
+  if (record.handicap_half_points != kReferenceHandicapHalfPoints) {
+    output << kHandicapKey << '=' << record.handicap_half_points << '\n';
+  }
   output << "nodes=" << record.search.nodes << '\n' << "hash_mb=" << record.search.hash_mb << '\n';
   for (const auto& [plies, length] : record.correction.by_plies) {
     output << kCorrectionPrefix << plies << '=' << fixed_text(length.intercept, 6) << ' '
@@ -324,6 +488,8 @@ CorrectionRecord parse_correction_record(std::string_view text) {
       if (record.engine.node_search < 1) {
         throw std::invalid_argument{"malformed correction line: " + line};
       }
+    } else if (key == kHandicapKey) {
+      record.handicap_half_points = parse_number<int>(value, "handicap_half_points");
     } else if (key == "nodes") {
       record.search.nodes = parse_number<std::uint64_t>(value, "nodes");
       has_nodes = true;
@@ -358,8 +524,18 @@ double OpeningRecord::mean_lead() const noexcept {
   return games == 0 ? 0.0 : static_cast<double>(lead_half_points) / 2.0 / games;
 }
 
+int run_handicap_half_points(const std::filesystem::path& run) {
+  std::ifstream input{run / "manifest.json"};
+  if (!input) {
+    return kReferenceHandicapHalfPoints;
+  }
+  std::ostringstream text;
+  text << input.rdbuf();
+  return manifest_handicap(text.str()).value_or(kReferenceHandicapHalfPoints);
+}
+
 std::vector<OpeningRecord> collect_opening_records(
-    const std::vector<std::filesystem::path>& games_files) {
+    const std::vector<std::filesystem::path>& games_files, int handicap_half_points) {
   std::vector<OpeningRecord> records;
   std::unordered_map<std::string, std::size_t> index_by_position;
   for (const std::filesystem::path& path : games_files) {
@@ -408,10 +584,11 @@ std::vector<OpeningRecord> collect_opening_records(
       const int lead_half_points =
           (2 * (parse_number<int>(fields[player_one_column], "player_one_score") -
                 parse_number<int>(fields[player_two_column], "player_two_score"))) -
-          kBookHandicapHalfPoints;
+          handicap_half_points;
       ++record.games;
       record.lead_half_points += lead_half_points;
       record.first_player_wins += lead_half_points > 0 ? 1 : 0;
+      record.first_player_draws += lead_half_points == 0 ? 1 : 0;
       winners_by_opening[found->second].push_back(fields[winner_column]);
     }
     for (const auto& [index, winners] : winners_by_opening) {
@@ -493,11 +670,13 @@ HeldOutCheck check_held_out(const std::vector<OpeningRecord>& records,
       check.kept_outright_pairs += record.outright_pairs;
       check.kept_games += record.games;
       check.kept_first_player_wins += record.first_player_wins;
+      check.kept_first_player_draws += record.first_player_draws;
     }
     if (std::abs(points) < threshold) {
       ++check.uncorrected_kept_openings;
       check.uncorrected_kept_games += record.games;
       check.uncorrected_kept_first_player_wins += record.first_player_wins;
+      check.uncorrected_kept_first_player_draws += record.first_player_draws;
     }
   }
 
@@ -547,14 +726,16 @@ std::vector<std::string> describe_held_out(const HeldOutCheck& check, double thr
                   std::to_string(check.kept_pairs) +
                   " (every opening: " + percent_text(check.outright_pairs, check.pairs) + " of " +
                   std::to_string(check.pairs) + "); first player wins " +
-                  percent_text(check.kept_first_player_wins, check.kept_games) + " of " +
+                  percent_text(check.kept_first_player_wins, check.kept_games) +
+                  draws_text(check.kept_first_player_draws, check.kept_games) + " of " +
                   std::to_string(check.kept_games) + " games");
   lines.push_back(
       "  uncorrected |search| < " + limit + ": " +
       percent_text(check.uncorrected_kept_openings, check.held_out_openings) +
       " of openings; first player wins " +
       percent_text(check.uncorrected_kept_first_player_wins, check.uncorrected_kept_games) +
-      " of " + std::to_string(check.uncorrected_kept_games) + " games");
+      draws_text(check.uncorrected_kept_first_player_draws, check.uncorrected_kept_games) + " of " +
+      std::to_string(check.uncorrected_kept_games) + " games");
   return lines;
 }
 
@@ -570,12 +751,20 @@ BookPartition assign_partition(std::uint64_t seed, const GeneratedOpening& openi
 }
 
 QuotaFiller::QuotaFiller(std::optional<int> quota, double threshold)
-    : quota_(quota), threshold_(threshold) {}
+    : development_quota_(quota), holdout_quota_(quota), threshold_(threshold) {}
+
+QuotaFiller::QuotaFiller(int development_quota, int holdout_quota, double threshold)
+    : development_quota_(development_quota), holdout_quota_(holdout_quota), threshold_(threshold) {}
+
+std::optional<int> QuotaFiller::quota(BookPartition partition) const noexcept {
+  return partition == BookPartition::kDevelopment ? development_quota_ : holdout_quota_;
+}
 
 void QuotaFiller::offer(SelectedOpening candidate, BookPartition partition) {
   PartitionSelection& selection =
       partition == BookPartition::kDevelopment ? development_ : holdout_;
-  if (quota_.has_value() && static_cast<int>(selection.kept.size()) >= *quota_) {
+  const std::optional<int> limit = quota(partition);
+  if (limit.has_value() && static_cast<int>(selection.kept.size()) >= *limit) {
     return;
   }
   ++selection.candidates;
@@ -585,8 +774,9 @@ void QuotaFiller::offer(SelectedOpening candidate, BookPartition partition) {
 }
 
 bool QuotaFiller::complete() const noexcept {
-  return quota_.has_value() && static_cast<int>(development_.kept.size()) >= *quota_ &&
-         static_cast<int>(holdout_.kept.size()) >= *quota_;
+  return development_quota_.has_value() && holdout_quota_.has_value() &&
+         static_cast<int>(development_.kept.size()) >= *development_quota_ &&
+         static_cast<int>(holdout_.kept.size()) >= *holdout_quota_;
 }
 
 const PartitionSelection& QuotaFiller::selection(BookPartition partition) const noexcept {
@@ -594,10 +784,24 @@ const PartitionSelection& QuotaFiller::selection(BookPartition partition) const 
 }
 
 std::string format_balanced_book(const BalancedBookSettings& settings, BookPartition partition,
-                                 const std::map<int, QuotaFiller>& lengths) {
+                                 const std::map<Stratum, QuotaFiller>& strata) {
+  const bool plausible =
+      std::ranges::find(settings.sources, CandidateSource::kPlausible) != settings.sources.end();
+  struct LengthCounts {
+    std::size_t kept = 0;
+    int candidates = 0;
+    std::ptrdiff_t inherited = 0;
+  };
+  std::map<int, LengthCounts> lengths;
   std::size_t count = 0;
-  for (const auto& [plies, filler] : lengths) {
-    count += filler.selection(partition).kept.size();
+  for (const auto& [stratum, filler] : strata) {
+    const PartitionSelection& selection = filler.selection(partition);
+    LengthCounts& length = lengths[stratum.plies];
+    length.kept += selection.kept.size();
+    length.candidates += selection.candidates;
+    length.inherited += std::ranges::count_if(
+        selection.kept, [](const SelectedOpening& opening) { return opening.inherited; });
+    count += selection.kept.size();
   }
 
   std::ostringstream output;
@@ -606,13 +810,26 @@ std::string format_balanced_book(const BalancedBookSettings& settings, BookParti
          << "# partition=" << partition_name(partition) << '\n'
          << "# seed=" << settings.seed << '\n'
          << "# plies=" << plies_list_text(settings.plies) << '\n'
-         << "# max_score_gap=" << settings.max_score_gap << '\n'
-         << "# engine_version=" << settings.correction.engine.version << '\n'
+         << "# max_score_gap=" << settings.max_score_gap << '\n';
+  if (plausible) {
+    output << "# sources=";
+    for (std::size_t index = 0; index < settings.sources.size(); ++index) {
+      output << (index == 0 ? "" : ",") << source_name(settings.sources[index]);
+    }
+    output << '\n'
+           << "# plausible_nodes=" << settings.plausible.nodes
+           << " plausible_moves=" << settings.plausible.moves
+           << " plausible_window=" << fixed_text(settings.plausible.window_points, 2) << '\n';
+  }
+  output << "# engine_version=" << settings.correction.engine.version << '\n'
          << "# net=" << settings.correction.engine.net_name << ' '
          << settings.correction.engine.net_id << ' ' << settings.correction.engine.net_sha256
          << '\n';
   if (settings.correction.engine.node_search != 1) {
     output << "# node_search=" << settings.correction.engine.node_search << '\n';
+  }
+  if (settings.correction.handicap_half_points != kReferenceHandicapHalfPoints) {
+    output << "# " << kHandicapKey << '=' << settings.correction.handicap_half_points << '\n';
   }
   output << "# nodes=" << settings.correction.search.nodes << '\n'
          << "# hash_mb=" << settings.correction.search.hash_mb << '\n'
@@ -624,25 +841,33 @@ std::string format_balanced_book(const BalancedBookSettings& settings, BookParti
   }
   output << "# threshold=" << fixed_text(settings.threshold, 2) << '\n'
          << "# per_length=" << settings.per_length << '\n';
-  const auto write_source = [&](std::string_view name, const std::optional<BookSource>& source) {
-    if (source.has_value()) {
-      output << "# " << name << '=' << source->path << ' ' << source->digest << '\n';
+  const auto write_source = [&](std::string_view name, const std::vector<BookSource>& sources) {
+    for (const BookSource& source : sources) {
+      output << "# " << name << '=' << source.path << ' ' << source.digest << '\n';
     }
   };
   write_source("previous_development", settings.previous_development);
   write_source("previous_holdout", settings.previous_holdout);
   output << "# count=" << count << '\n';
-  for (const auto& [plies, filler] : lengths) {
-    const PartitionSelection& selection = filler.selection(partition);
-    const auto inherited = std::ranges::count_if(
-        selection.kept, [](const SelectedOpening& opening) { return opening.inherited; });
-    output << "# depth_count_" << plies << '=' << selection.kept.size() << " candidates_" << plies
-           << '=' << selection.candidates << " inherited_" << plies << '=' << inherited << '\n';
+  for (const auto& [plies, length] : lengths) {
+    output << "# depth_count_" << plies << '=' << length.kept << " candidates_" << plies << '='
+           << length.candidates << " inherited_" << plies << '=' << length.inherited << '\n';
   }
-  for (const auto& [plies, filler] : lengths) {
+  if (plausible) {
+    for (const auto& [stratum, filler] : strata) {
+      const PartitionSelection& selection = filler.selection(partition);
+      output << "# stratum_" << stratum.plies << '_' << source_name(stratum.source) << '='
+             << selection.kept.size() << " candidates=" << selection.candidates << '\n';
+    }
+  }
+  for (const auto& [stratum, filler] : strata) {
     for (const SelectedOpening& selected : filler.selection(partition).kept) {
       output << format_opening_moves(selected.opening.moves) << "  # score=" << selected.score
-             << " lead=" << signed_text(selected.predicted_lead, 2) << '\n';
+             << " lead=" << signed_text(selected.predicted_lead, 2);
+      if (plausible) {
+        output << " source=" << source_name(stratum.source);
+      }
+      output << '\n';
     }
   }
   return output.str();
@@ -659,53 +884,26 @@ std::string balance_engine_command(const std::string& engine_path, const Balance
 
 std::vector<int> search_opening_scores(const std::string& engine_command, std::uint64_t nodes,
                                        const std::vector<std::vector<std::string>>& openings,
-                                       int workers) {
-  std::signal(SIGPIPE, SIG_IGN);
+                                       int handicap_half_points, int workers) {
   std::vector<int> scores(openings.size(), 0);
-  std::atomic<std::size_t> next{0};
-  std::atomic<bool> failed{false};
-  std::exception_ptr failure;
-  std::mutex failure_mutex;
-
-  const auto work = [&]() {
-    try {
-      EngineProcess engine{engine_command};
-      engine.start();
-      if (!engine.write_line(engine_stdio::kCommandPoe2)) {
-        throw std::runtime_error{"could not start engine: " + engine_command};
-      }
-      expect_line(engine, engine_stdio::kResponsePoe2Ok);
-      while (!failed.load()) {
-        const std::size_t index = next.fetch_add(1);
-        if (index >= openings.size()) {
-          break;
-        }
-        scores[index] = search_score(engine, nodes, openings[index]);
-      }
-      static_cast<void>(engine.write_line(engine_stdio::kCommandQuit));
-    } catch (...) {
-      const std::scoped_lock lock{failure_mutex};
-      if (!failure) {
-        failure = std::current_exception();
-      }
-      failed.store(true);
-    }
-  };
-
-  const int thread_count =
-      std::max(1, std::min(workers, static_cast<int>(std::max<std::size_t>(openings.size(), 1))));
-  std::vector<std::thread> threads;
-  threads.reserve(static_cast<std::size_t>(thread_count));
-  for (int worker = 0; worker < thread_count; ++worker) {
-    threads.emplace_back(work);
-  }
-  for (std::thread& thread : threads) {
-    thread.join();
-  }
-  if (failure) {
-    std::rethrow_exception(failure);
-  }
+  for_each_on_engines(
+      engine_command, openings.size(), workers, [&](EngineProcess& engine, std::size_t index) {
+        scores[index] =
+            search_score(engine, nodes, openings[index], handicap_half_points, Table::kClear);
+      });
   return scores;
+}
+
+std::vector<std::optional<GeneratedOpening>> generate_plausible_openings(
+    const std::string& engine_command, const PlausibleSearch& search, std::uint64_t seed, int plies,
+    int max_score_gap, std::uint64_t first_line, std::size_t count, int workers) {
+  std::vector<std::optional<GeneratedOpening>> openings(count);
+  for_each_on_engines(
+      engine_command, count, workers, [&](EngineProcess& engine, std::size_t index) {
+        openings[index] =
+            plausible_line(engine, search, seed, plies, max_score_gap, first_line + index);
+      });
+  return openings;
 }
 
 }  // namespace poe2::match_runner

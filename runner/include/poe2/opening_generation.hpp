@@ -5,6 +5,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -12,11 +13,23 @@
 
 namespace poe2::match_runner {
 
+// How a candidate opening's moves were chosen: every 2-ply position, uniformly random legal moves,
+// or moves among the engine's best few (opening_balance.hpp).
+enum class CandidateSource : std::uint8_t {
+  kSystematic,
+  kRandom,
+  kPlausible,
+};
+
+[[nodiscard]] std::string_view source_name(CandidateSource source) noexcept;
+[[nodiscard]] std::optional<CandidateSource> parse_source_name(std::string_view text) noexcept;
+
 struct GeneratedOpening {
   int plies = 0;
   std::vector<std::string> moves;
   PositionKey canonical_key;
   std::uint64_t partition_hash = 0;
+  CandidateSource source = CandidateSource::kRandom;
 };
 
 // Positions equal under any of the 8 board symmetries share one canonical key, so this text

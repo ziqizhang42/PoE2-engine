@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -72,18 +73,42 @@ struct BalancedCorpusOptions {
   fs::path correction_path;
   fs::path engine_path;
   fs::path net_path;
-  std::optional<fs::path> previous_development_path;
-  std::optional<fs::path> previous_holdout_path;
+  std::vector<fs::path> previous_development_paths;
+  std::vector<fs::path> previous_holdout_paths;
   std::vector<int> plies;
   int per_length = 0;
   double threshold = 2.0;
   int max_score_gap = 4;
   std::uint64_t seed = 0;
   int workers = 1;
+  std::vector<match_runner::CandidateSource> sources{match_runner::CandidateSource::kRandom};
+  match_runner::PlausibleSearch plausible;
+};
+
+struct CandidateBookOptions {
+  fs::path output_path;
+  fs::path engine_path;
+  fs::path net_path;
+  std::vector<int> plies;
+  int per_length = 0;
+  int hash_mb = 16;
+  int max_score_gap = 4;
+  std::uint64_t seed = 0;
+  int workers = 1;
+  std::vector<match_runner::CandidateSource> sources{match_runner::CandidateSource::kRandom,
+                                                     match_runner::CandidateSource::kPlausible};
+  match_runner::PlausibleSearch plausible;
 };
 
 constexpr std::chrono::milliseconds kHandshakeTimeout{30000};
 constexpr std::size_t kCandidateBatch = 256;
+// A plausible line costs a search of every move at every ply, so lines are drawn in smaller
+// batches than random ones; 64 keeps 6 workers busy to the end of most batches.
+constexpr std::size_t kPlausibleBatch = 64;
+// Plausible lines of a short length run out: 4 plies hold a few hundred. A length stops drawing
+// them after this many lines in a row bring no new position, and random lines take the rest of
+// its quota.
+constexpr int kPlausibleStaleLines = 1000;
 
 [[nodiscard]] std::optional<int> parse_positive_int(std::string_view text) {
   std::istringstream input{std::string{text}};
@@ -437,11 +462,15 @@ void fit_balance(const FitBalanceOptions& options) {
 
   std::vector<fs::path> games_files;
   games_files.reserve(options.runs.size());
+  const int handicap_half_points = match_runner::run_handicap_half_points(options.runs.front());
   for (const fs::path& run : options.runs) {
     games_files.push_back(run_games_file(run));
+    if (match_runner::run_handicap_half_points(run) != handicap_half_points) {
+      throw std::invalid_argument{"the runs were played to different handicaps"};
+    }
   }
   const std::vector<match_runner::OpeningRecord> records =
-      match_runner::collect_opening_records(games_files);
+      match_runner::collect_opening_records(games_files, handicap_half_points);
   if (records.empty()) {
     throw std::runtime_error{"the runs contain no normal games from an opening"};
   }
@@ -451,14 +480,15 @@ void fit_balance(const FitBalanceOptions& options) {
   match_runner::CorrectionRecord record{
       .engine = match_runner::query_engine_identity(command, kHandshakeTimeout),
       .search = options.search,
+      .handicap_half_points = handicap_half_points,
   };
   std::vector<std::vector<std::string>> openings;
   openings.reserve(records.size());
   for (const match_runner::OpeningRecord& opening : records) {
     openings.push_back(opening.moves);
   }
-  const std::vector<int> scores =
-      match_runner::search_opening_scores(command, options.search.nodes, openings, options.workers);
+  const std::vector<int> scores = match_runner::search_opening_scores(
+      command, options.search.nodes, openings, handicap_half_points, options.workers);
 
   std::vector<match_runner::LeadSample> samples;
   samples.reserve(records.size());
@@ -500,11 +530,8 @@ using PreviousPartitions = std::unordered_map<std::string, match_runner::BookPar
 
 [[nodiscard]] PreviousPartitions previous_partitions(const BalancedCorpusOptions& options) {
   PreviousPartitions previous;
-  const auto add = [&](const std::optional<fs::path>& path, match_runner::BookPartition partition) {
-    if (!path.has_value()) {
-      return;
-    }
-    const match_runner::OpeningBook book = match_runner::load_opening_book(path->string());
+  const auto add = [&](const fs::path& path, match_runner::BookPartition partition) {
+    const match_runner::OpeningBook book = match_runner::load_opening_book(path.string());
     for (const match_runner::OpeningLine& line : book.lines) {
       if (line.moves.empty()) {
         continue;
@@ -513,12 +540,18 @@ using PreviousPartitions = std::unordered_map<std::string, match_runner::BookPar
           match_runner::canonical_key_text(match_runner::canonical_opening_key(line.moves)),
           partition);
       if (!inserted && found->second != partition) {
-        throw std::runtime_error{"a position is in both previous books: " + line.text};
+        throw std::runtime_error{
+            "a position is in a previous development book and a previous holdout book: " +
+            line.text};
       }
     }
   };
-  add(options.previous_development_path, match_runner::BookPartition::kDevelopment);
-  add(options.previous_holdout_path, match_runner::BookPartition::kHoldout);
+  for (const fs::path& path : options.previous_development_paths) {
+    add(path, match_runner::BookPartition::kDevelopment);
+  }
+  for (const fs::path& path : options.previous_holdout_paths) {
+    add(path, match_runner::BookPartition::kHoldout);
+  }
   return previous;
 }
 
@@ -537,7 +570,8 @@ void offer_candidates(const BalanceContext& context, match_runner::QuotaFiller& 
     openings.push_back(candidate.moves);
   }
   const std::vector<int> scores = match_runner::search_opening_scores(
-      context.command, context.correction.search.nodes, openings, context.options.workers);
+      context.command, context.correction.search.nodes, openings,
+      context.correction.handicap_half_points, context.options.workers);
 
   for (std::size_t index = 0; index < candidates.size() && !filler.complete(); ++index) {
     const match_runner::GeneratedOpening& candidate = candidates[index];
@@ -560,29 +594,49 @@ void offer_candidates(const BalanceContext& context, match_runner::QuotaFiller& 
   }
 }
 
-// 2-ply positions are few, so every passing one is kept; deeper lengths draw random lines from
-// their own stream until both partitions hold the quota.
-[[nodiscard]] match_runner::QuotaFiller select_length(const BalanceContext& context, int plies) {
-  const BalancedCorpusOptions& options = context.options;
-  if (plies == 2) {
-    match_runner::QuotaFiller filler{std::nullopt, options.threshold};
-    offer_candidates(context, filler, match_runner::generate_systematic_two_ply_openings());
-    return filler;
+// Draws plausible lines of one length in index order, skipping any position already seen, and
+// hands each batch to `take` until it returns false or kPlausibleStaleLines lines in a row bring
+// no new position. Batches have a fixed size, so what is drawn does not depend on workers.
+template <typename Take>
+void draw_plausible_lines(const std::string& command, const match_runner::PlausibleSearch& search,
+                          std::uint64_t seed, int plies, int max_score_gap, int workers,
+                          std::unordered_set<std::string>& seen_positions, const Take& take) {
+  std::uint64_t next_line = 0;
+  int stale = 0;
+  while (stale < kPlausibleStaleLines) {
+    std::vector<std::optional<match_runner::GeneratedOpening>> lines =
+        match_runner::generate_plausible_openings(command, search, seed, plies, max_score_gap,
+                                                  next_line, kPlausibleBatch, workers);
+    next_line += kPlausibleBatch;
+    std::vector<match_runner::GeneratedOpening> batch;
+    for (std::optional<match_runner::GeneratedOpening>& line : lines) {
+      if (line.has_value() &&
+          seen_positions.insert(match_runner::canonical_key_text(line->canonical_key)).second) {
+        batch.push_back(std::move(*line));
+        stale = 0;
+      } else if (++stale >= kPlausibleStaleLines) {
+        break;
+      }
+    }
+    if (!take(std::move(batch))) {
+      return;
+    }
   }
+}
 
-  match_runner::QuotaFiller filler{options.per_length, options.threshold};
-  std::mt19937_64 rng{match_runner::hash_opening(options.seed, plies, PositionKey{})};
-  std::unordered_set<std::string> seen_positions;
-  const long long max_attempts =
-      std::max(static_cast<long long>(options.per_length) * 2000LL, static_cast<long long>(100000));
+// Draws random lines of one length from the length's own stream, skipping any position already
+// seen, and hands each batch to `take` until it returns false.
+template <typename Take>
+void draw_random_lines(std::uint64_t seed, int plies, int max_score_gap, long long max_attempts,
+                       std::unordered_set<std::string>& seen_positions, const Take& take) {
+  std::mt19937_64 rng{match_runner::hash_opening(seed, plies, PositionKey{})};
   long long attempts = 0;
-  while (!filler.complete()) {
+  while (true) {
     std::vector<match_runner::GeneratedOpening> batch;
     while (batch.size() < kCandidateBatch && attempts < max_attempts) {
       ++attempts;
       if (std::optional<match_runner::GeneratedOpening> opening =
-              match_runner::generate_random_opening(rng, plies, options.max_score_gap,
-                                                    seen_positions);
+              match_runner::generate_random_opening(rng, plies, max_score_gap, seen_positions);
           opening.has_value()) {
         batch.push_back(std::move(*opening));
       }
@@ -591,9 +645,76 @@ void offer_candidates(const BalanceContext& context, match_runner::QuotaFiller& 
       throw std::runtime_error{"ran out of candidate openings at " + std::to_string(plies) +
                                " plies"};
     }
-    offer_candidates(context, filler, batch);
+    if (!take(std::move(batch))) {
+      return;
+    }
   }
-  return filler;
+}
+
+[[nodiscard]] int source_quota(int per_length, std::size_t sources, std::size_t index) {
+  const int count = static_cast<int>(sources);
+  return (per_length / count) + (static_cast<int>(index) < per_length % count ? 1 : 0);
+}
+
+using Strata = std::map<match_runner::Stratum, match_runner::QuotaFiller>;
+
+// 2-ply positions are few, so every passing one is kept. A deeper length shares its quota among
+// the sources: plausible lines first, then random lines from the length's own stream, which also
+// take whatever quota plausible lines could not fill.
+void select_length(const BalanceContext& context, int plies, Strata& strata) {
+  const BalancedCorpusOptions& options = context.options;
+  if (plies == 2) {
+    match_runner::QuotaFiller& filler =
+        strata
+            .try_emplace({.plies = 2, .source = match_runner::CandidateSource::kSystematic},
+                         std::nullopt, options.threshold)
+            .first->second;
+    offer_candidates(context, filler, match_runner::generate_systematic_two_ply_openings());
+    return;
+  }
+
+  std::unordered_set<std::string> seen_positions;
+  int random_quota = 0;
+  std::array<int, 2> shortfall{};
+  for (std::size_t index = 0; index < options.sources.size(); ++index) {
+    const int quota = source_quota(options.per_length, options.sources.size(), index);
+    if (options.sources[index] != match_runner::CandidateSource::kPlausible) {
+      random_quota += quota;
+      continue;
+    }
+    match_runner::QuotaFiller& filler =
+        strata
+            .try_emplace({.plies = plies, .source = match_runner::CandidateSource::kPlausible},
+                         quota, options.threshold)
+            .first->second;
+    draw_plausible_lines(context.command, options.plausible, options.seed, plies,
+                         options.max_score_gap, options.workers, seen_positions,
+                         [&](const std::vector<match_runner::GeneratedOpening>& batch) {
+                           offer_candidates(context, filler, batch);
+                           return !filler.complete();
+                         });
+    for (const match_runner::BookPartition partition :
+         {match_runner::BookPartition::kDevelopment, match_runner::BookPartition::kHoldout}) {
+      shortfall.at(static_cast<std::size_t>(partition)) =
+          quota - static_cast<int>(filler.selection(partition).kept.size());
+    }
+  }
+  if (random_quota == 0 && shortfall == std::array<int, 2>{}) {
+    return;
+  }
+
+  match_runner::QuotaFiller& filler =
+      strata
+          .try_emplace({.plies = plies, .source = match_runner::CandidateSource::kRandom},
+                       random_quota + shortfall[0], random_quota + shortfall[1], options.threshold)
+          .first->second;
+  const long long max_attempts =
+      std::max(static_cast<long long>(options.per_length) * 2000LL, static_cast<long long>(100000));
+  draw_random_lines(options.seed, plies, options.max_score_gap, max_attempts, seen_positions,
+                    [&](const std::vector<match_runner::GeneratedOpening>& batch) {
+                      offer_candidates(context, filler, batch);
+                      return !filler.complete();
+                    });
 }
 
 [[nodiscard]] match_runner::BookSource book_source(const fs::path& path) {
@@ -642,6 +763,8 @@ void write_balanced_corpus(const BalancedCorpusOptions& options) {
       .max_score_gap = options.max_score_gap,
       .threshold = options.threshold,
       .per_length = options.per_length,
+      .sources = options.sources,
+      .plausible = options.plausible,
       .correction = match_runner::parse_correction_record(correction_text.str()),
       .correction_file = book_source(options.correction_path),
   };
@@ -651,11 +774,11 @@ void write_balanced_corpus(const BalancedCorpusOptions& options) {
                                   " plies"};
     }
   }
-  if (options.previous_development_path.has_value()) {
-    settings.previous_development = book_source(*options.previous_development_path);
+  for (const fs::path& path : options.previous_development_paths) {
+    settings.previous_development.push_back(book_source(path));
   }
-  if (options.previous_holdout_path.has_value()) {
-    settings.previous_holdout = book_source(*options.previous_holdout_path);
+  for (const fs::path& path : options.previous_holdout_paths) {
+    settings.previous_holdout.push_back(book_source(path));
   }
 
   const std::string command = match_runner::balance_engine_command(
@@ -673,29 +796,157 @@ void write_balanced_corpus(const BalancedCorpusOptions& options) {
       .previous = previous,
       .command = command,
   };
-  std::map<int, match_runner::QuotaFiller> lengths;
+  Strata strata;
   for (const int plies : options.plies) {
-    const match_runner::QuotaFiller& filler =
-        lengths.try_emplace(plies, select_length(context, plies)).first->second;
-    std::cout << "balanced_length plies=" << plies;
-    for (const match_runner::BookPartition partition :
-         {match_runner::BookPartition::kDevelopment, match_runner::BookPartition::kHoldout}) {
-      const match_runner::PartitionSelection& selection = filler.selection(partition);
-      std::cout << ' ' << match_runner::partition_name(partition)
-                << "_candidates=" << selection.candidates << ' '
-                << match_runner::partition_name(partition) << "_kept=" << selection.kept.size();
+    select_length(context, plies, strata);
+    for (const auto& [stratum, filler] : strata) {
+      if (stratum.plies != plies) {
+        continue;
+      }
+      std::cout << "balanced_length plies=" << plies
+                << " source=" << match_runner::source_name(stratum.source);
+      for (const match_runner::BookPartition partition :
+           {match_runner::BookPartition::kDevelopment, match_runner::BookPartition::kHoldout}) {
+        const match_runner::PartitionSelection& selection = filler.selection(partition);
+        std::cout << ' ' << match_runner::partition_name(partition)
+                  << "_candidates=" << selection.candidates << ' '
+                  << match_runner::partition_name(partition) << "_kept=" << selection.kept.size();
+      }
+      std::cout << '\n' << std::flush;
     }
-    std::cout << '\n' << std::flush;
   }
 
   const std::string development_text = match_runner::format_balanced_book(
-      settings, match_runner::BookPartition::kDevelopment, lengths);
+      settings, match_runner::BookPartition::kDevelopment, strata);
   const std::string holdout_text =
-      match_runner::format_balanced_book(settings, match_runner::BookPartition::kHoldout, lengths);
+      match_runner::format_balanced_book(settings, match_runner::BookPartition::kHoldout, strata);
   static_cast<void>(match_runner::parse_opening_book_text("development", development_text));
   static_cast<void>(match_runner::parse_opening_book_text("holdout", holdout_text));
   write_text_atomically(options.development_output_path, development_text);
   write_text_atomically(options.holdout_output_path, holdout_text);
+}
+
+// An unfiltered book of candidates to play for a correction: every 2-ply position when 2 is among
+// the lengths, and at each deeper length per_length lines shared among the sources, plausible
+// lines first and random lines for whatever they leave unfilled. Each line names its source.
+void write_candidate_book(const CandidateBookOptions& options) {
+  if (options.output_path.empty()) {
+    throw std::invalid_argument{"missing --out"};
+  }
+  if (options.plies.empty()) {
+    throw std::invalid_argument{"missing --plies"};
+  }
+  if (options.per_length <= 0) {
+    throw std::invalid_argument{"--per-length requires a positive integer"};
+  }
+  if (options.seed == 0) {
+    throw std::invalid_argument{"--seed requires a positive integer"};
+  }
+  const bool plausible =
+      std::ranges::find(options.sources, match_runner::CandidateSource::kPlausible) !=
+      options.sources.end();
+  if (plausible && options.engine_path.empty()) {
+    throw std::invalid_argument{"missing --engine"};
+  }
+
+  const std::string command = match_runner::balance_engine_command(
+      options.engine_path.string(),
+      match_runner::BalanceSearch{.nodes = options.plausible.nodes, .hash_mb = options.hash_mb},
+      options.net_path.string());
+  std::optional<match_runner::EngineIdentity> engine;
+  if (plausible) {
+    engine = match_runner::query_engine_identity(command, kHandshakeTimeout);
+  }
+
+  std::map<match_runner::Stratum, std::vector<match_runner::GeneratedOpening>> strata;
+  const auto take_into = [](std::vector<match_runner::GeneratedOpening>& lines, int quota) {
+    return [&lines, quota](std::vector<match_runner::GeneratedOpening> batch) {
+      for (match_runner::GeneratedOpening& opening : batch) {
+        if (static_cast<int>(lines.size()) >= quota) {
+          break;
+        }
+        lines.push_back(std::move(opening));
+      }
+      return static_cast<int>(lines.size()) < quota;
+    };
+  };
+  for (const int plies : options.plies) {
+    if (plies == 2) {
+      strata[{.plies = 2, .source = match_runner::CandidateSource::kSystematic}] =
+          match_runner::generate_systematic_two_ply_openings();
+      continue;
+    }
+    std::unordered_set<std::string> seen_positions;
+    int random_quota = 0;
+    for (std::size_t index = 0; index < options.sources.size(); ++index) {
+      const int quota = source_quota(options.per_length, options.sources.size(), index);
+      if (options.sources[index] != match_runner::CandidateSource::kPlausible) {
+        random_quota += quota;
+        continue;
+      }
+      std::vector<match_runner::GeneratedOpening>& lines =
+          strata[{.plies = plies, .source = match_runner::CandidateSource::kPlausible}];
+      draw_plausible_lines(command, options.plausible, options.seed, plies, options.max_score_gap,
+                           options.workers, seen_positions, take_into(lines, quota));
+      random_quota += quota - static_cast<int>(lines.size());
+    }
+    if (random_quota > 0) {
+      std::vector<match_runner::GeneratedOpening>& lines =
+          strata[{.plies = plies, .source = match_runner::CandidateSource::kRandom}];
+      const long long max_attempts =
+          std::max(static_cast<long long>(random_quota) * 2000LL, static_cast<long long>(100000));
+      draw_random_lines(options.seed, plies, options.max_score_gap, max_attempts, seen_positions,
+                        take_into(lines, random_quota));
+    }
+    std::cout << "candidate_length plies=" << plies;
+    for (const auto& [stratum, lines] : strata) {
+      if (stratum.plies == plies) {
+        std::cout << ' ' << match_runner::source_name(stratum.source) << '=' << lines.size();
+      }
+    }
+    std::cout << '\n' << std::flush;
+  }
+
+  std::ostringstream output;
+  output << "# poe2 opening suite\n"
+         << "# generator=candidates\n"
+         << "# seed=" << options.seed << '\n'
+         << "# plies=" << plies_text(options.plies) << '\n'
+         << "# max_score_gap=" << options.max_score_gap << '\n'
+         << "# per_length=" << options.per_length << '\n'
+         << "# sources=";
+  for (std::size_t index = 0; index < options.sources.size(); ++index) {
+    output << (index == 0 ? "" : ",") << match_runner::source_name(options.sources[index]);
+  }
+  output << '\n';
+  if (engine.has_value()) {
+    output << "# plausible_nodes=" << options.plausible.nodes
+           << " plausible_moves=" << options.plausible.moves << " plausible_window=" << std::fixed
+           << std::setprecision(2) << options.plausible.window_points << '\n'
+           << "# engine_version=" << engine->version << '\n'
+           << "# net=" << engine->net_name << ' ' << engine->net_id << ' ' << engine->net_sha256
+           << '\n'
+           << "# node_search=" << engine->node_search << '\n'
+           << "# hash_mb=" << options.hash_mb << '\n';
+  }
+  std::size_t count = 0;
+  for (const auto& [stratum, lines] : strata) {
+    count += lines.size();
+  }
+  output << "# count=" << count << '\n';
+  for (const auto& [stratum, lines] : strata) {
+    output << "# stratum_" << stratum.plies << '_' << match_runner::source_name(stratum.source)
+           << '=' << lines.size() << '\n';
+  }
+  for (const auto& [stratum, lines] : strata) {
+    for (const match_runner::GeneratedOpening& opening : lines) {
+      output << match_runner::format_opening_moves(opening.moves)
+             << "  # source=" << match_runner::source_name(stratum.source) << '\n';
+    }
+  }
+  const std::string text = output.str();
+  static_cast<void>(match_runner::parse_opening_book_text("candidates", text));
+  write_text_atomically(options.output_path, text);
 }
 
 [[nodiscard]] OpeningGenerateOptions parse_opening_generate_options(int argc, char** argv) {
@@ -915,6 +1166,43 @@ void write_balanced_corpus(const BalancedCorpusOptions& options) {
   return value;
 }
 
+[[nodiscard]] std::vector<match_runner::CandidateSource> parse_sources(std::string_view text) {
+  std::vector<match_runner::CandidateSource> sources;
+  std::size_t start = 0;
+  while (true) {
+    const std::size_t comma = text.find(',', start);
+    const std::string_view name = text.substr(
+        start, comma == std::string_view::npos ? std::string_view::npos : comma - start);
+    const std::optional<match_runner::CandidateSource> source =
+        match_runner::parse_source_name(name);
+    if (!source.has_value() || *source == match_runner::CandidateSource::kSystematic ||
+        std::ranges::find(sources, *source) != sources.end()) {
+      throw std::invalid_argument{"--sources requires random, plausible, or both, each once"};
+    }
+    sources.push_back(*source);
+    if (comma == std::string_view::npos) {
+      return sources;
+    }
+    start = comma + 1;
+  }
+}
+
+// Reads a plausible-line option at argv[index]; returns false for any other argument.
+[[nodiscard]] bool parse_plausible_option(int argc, char** argv, int& index,
+                                          match_runner::PlausibleSearch& search) {
+  const std::string_view argument = argv[index];
+  if (argument == "--plausible-nodes") {
+    search.nodes = static_cast<std::uint64_t>(next_positive_int(argc, argv, index));
+  } else if (argument == "--plausible-moves") {
+    search.moves = next_positive_int(argc, argv, index);
+  } else if (argument == "--plausible-window") {
+    search.window_points = next_positive_double(argc, argv, index);
+  } else {
+    return false;
+  }
+  return true;
+}
+
 [[nodiscard]] FitBalanceOptions parse_fit_balance_options(int argc, char** argv) {
   FitBalanceOptions options;
   for (int index = 0; index < argc; ++index) {
@@ -960,9 +1248,9 @@ void write_balanced_corpus(const BalancedCorpusOptions& options) {
     } else if (argument == "--net") {
       options.net_path = next_value(argc, argv, index, "a path");
     } else if (argument == "--previous-development") {
-      options.previous_development_path = fs::path{next_value(argc, argv, index, "a path")};
+      options.previous_development_paths.emplace_back(next_value(argc, argv, index, "a path"));
     } else if (argument == "--previous-holdout") {
-      options.previous_holdout_path = fs::path{next_value(argc, argv, index, "a path")};
+      options.previous_holdout_paths.emplace_back(next_value(argc, argv, index, "a path"));
     } else if (argument == "--plies") {
       options.plies = parse_plies_list(next_value(argc, argv, index, "a comma-separated list"));
     } else if (argument == "--per-length") {
@@ -980,8 +1268,47 @@ void write_balanced_corpus(const BalancedCorpusOptions& options) {
       options.seed = *seed;
     } else if (argument == "--workers") {
       options.workers = next_positive_int(argc, argv, index);
-    } else {
+    } else if (argument == "--sources") {
+      options.sources = parse_sources(next_value(argc, argv, index, "a comma-separated list"));
+    } else if (!parse_plausible_option(argc, argv, index, options.plausible)) {
       throw std::invalid_argument{"unknown openings generate-balanced argument: " +
+                                  std::string{argument}};
+    }
+  }
+  return options;
+}
+
+[[nodiscard]] CandidateBookOptions parse_candidate_book_options(int argc, char** argv) {
+  CandidateBookOptions options;
+  for (int index = 0; index < argc; ++index) {
+    const std::string_view argument = argv[index];
+    if (argument == "--out") {
+      options.output_path = next_value(argc, argv, index, "a path");
+    } else if (argument == "--engine") {
+      options.engine_path = next_value(argc, argv, index, "a path");
+    } else if (argument == "--net") {
+      options.net_path = next_value(argc, argv, index, "a path");
+    } else if (argument == "--plies") {
+      options.plies = parse_plies_list(next_value(argc, argv, index, "a comma-separated list"));
+    } else if (argument == "--per-length") {
+      options.per_length = next_positive_int(argc, argv, index);
+    } else if (argument == "--hash-mb") {
+      options.hash_mb = next_positive_int(argc, argv, index);
+    } else if (argument == "--max-score-gap") {
+      options.max_score_gap = next_positive_int(argc, argv, index);
+    } else if (argument == "--seed") {
+      const std::optional<std::uint64_t> seed =
+          parse_positive_u64(next_value(argc, argv, index, "a positive integer"));
+      if (!seed.has_value()) {
+        throw std::invalid_argument{"--seed requires a positive integer"};
+      }
+      options.seed = *seed;
+    } else if (argument == "--workers") {
+      options.workers = next_positive_int(argc, argv, index);
+    } else if (argument == "--sources") {
+      options.sources = parse_sources(next_value(argc, argv, index, "a comma-separated list"));
+    } else if (!parse_plausible_option(argc, argv, index, options.plausible)) {
+      throw std::invalid_argument{"unknown openings generate-candidates argument: " +
                                   std::string{argument}};
     }
   }
@@ -1036,6 +1363,16 @@ int run_openings(int argc, char** argv) {
 
   if (command == "fit-balance") {
     fit_balance(parse_fit_balance_options(argc - 1, argv + 1));
+    return 0;
+  }
+  if (command == "generate-candidates") {
+    const CandidateBookOptions options = parse_candidate_book_options(argc - 1, argv + 1);
+    write_candidate_book(options);
+    const match_runner::OpeningBook book =
+        match_runner::load_opening_book(options.output_path.string());
+    std::cout << "openings_generated path=" << options.output_path.string()
+              << " count=" << book.lines.size() << " seed=" << options.seed
+              << " per_length=" << options.per_length << '\n';
     return 0;
   }
   if (command == "generate-balanced") {
