@@ -4,6 +4,29 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-14: why did four threads of MCTS in WebKit run fewer simulations than one?
+
+The release check of 0.17.1 timed MCTS with its net on four threads in the browsers for the first time. In WebKit 26.5 (Playwright 1.62.1) four threads ran 0.33M to 0.35M simulations a second, where 0.17.0's four threads ran 0.48M to 0.50M and 0.17.1's one thread 0.68M; Chromium 151 and Firefox 153 ran four threads 1.35 to 1.4 times 0.17.0's. Two and three threads ran no more than four (0.29M to 0.37M). The loss came with the one-thread speed-up (5418b32: 0.28M), and the threads' change after it won back part (6a36f58).
+
+With the helpers idle, the calling thread alone on the threads' path ran 0.35M, half what the same thread runs on one thread's path, so that path itself was slow in WebKit, before any sharing. Pruning was not the cause: with a tree of 512 MiB, which a search of a second barely fills, the figures were the same. Neither was the exp table's guard, an atomic load of one byte at each lookup: a build without it ran the same. Nor was the tier: searches of 5 s ran no faster, and with WebKit's optimizing compiler turned off (`JSC_useOMGJIT=0`) the path ran 0.29M, so it was optimized. Builds that made groups of the path's atomic operations plain, with the helpers idle so that nothing raced, found it: with the relaxed loads of the nodes' visits, results, and moves plain, the path ran 0.63M to 0.67M; with the two acquire loads of a node's children plain, or the read-modify-writes, 0.36M.
+
+WebKit's two compilers compiled every WebAssembly atomic load on x86-64 as a locked addition of zero (`lock xadd`) until WebKit's change of 2026-10-20 (bug 327931, commit e1bfd55294), which makes them plain loads, as its interpreter already did; on ARM64 the same change makes them `ldar`. A locked addition costs tens of cycles even uncontended, and it is a write: each read of a child's counts while choosing among the children took the line from the other threads, so that every thread added slowed the others. WebAssembly has no other atomic load, since all its atomic accesses are sequentially consistent. 0.17.0 lost less only because the rest of its simulation took twice as long.
+
+So in WebAssembly the threads now read the nodes' counts and moves with plain loads, volatile so that the compiler keeps each one load: WebAssembly, unlike C++, defines a plain load that races with a write, which returns what some writes stored, an aligned word whole on a 64-bit host. The acquire loads that publish a node's children, and every write, stay atomic, and native code reads the counts atomically as before. Simulations a second with the net, medians of 5 searches of 1 s, 64 MiB tree, after `d4 c3` and after 10 stones:
+
+| | before | plain loads |
+|---|---:|---:|
+| WebKit 26.5, one thread | 0.67M / 0.72M | 0.68M / 0.72M |
+| WebKit 26.5, two threads | 0.35M / 0.29M | 0.95M / 1.02M |
+| WebKit 26.5, four threads | 0.33M / 0.35M | 1.41M / 1.55M |
+| WebKit 26.5, eight threads | | 1.89M / 2.14M |
+| WebKit 26.5, four threads, random playouts | 1.17M / 1.13M | 2.28M / 2.33M |
+| Chromium 151, four threads | 1.41M / 1.59M | 1.48M / 1.68M |
+| Chromium 151, eight threads | 1.88M / 2.10M | 1.95M / 2.18M |
+| Firefox 153 (Mozilla), four threads | 1.41M / 1.60M | 1.45M / 1.64M |
+
+Four threads in WebKit now run 2.9 times 0.17.0's four threads and twice one thread, as in the other browsers. On one thread no write races with a load, and the package returned exactly what 0.17.0's returns in 5,128 analyses on one thread. Minimax's threads were not affected noticeably: in WebKit four threads searched 18.3M to 18.5M positions a second, 3.6 to 3.7 times one thread and 2% below Chromium's 18.5M to 18.9M, since its table's reads are spread over 64 MiB.
+
 ## 2026-12-14: why did MCTS's threads gain less from the speed-up than one thread, and what can be removed?
 
 Most of a simulation on threads goes to moving the tree's cache lines from core to core, which the speed-up did not touch, and two costs of the threads alone could go. Counted with `perf stat` over 3 million simulations of PUCT with its net after `d4 c3` (256 MiB tree, the speed-up's commit 5418b32), a simulation took 19.7 thousand instructions in 5.8 thousand cycles on one thread and 23.1 thousand in 11.5 thousand cycles on four. Loads served by another core's cache or by L3 (`ls_dmnd_fills_from_sys.local_ccx`) rose from 5 a simulation to 68, which at about 90 cycles each is the difference. Every simulation writes the visits and the result of each node on its path, so the next thread through those nodes, or through their siblings while it chooses among them, fetches the lines from the core that wrote them. UCB1 with random playouts, which adds one node a simulation and plays out longer, took 38 such loads a simulation and ran 2.5 times one thread's simulations on four. AMD's instruction-based sampling of four threads showed three costs of their own:

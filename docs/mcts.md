@@ -249,6 +249,16 @@ bytes. The calling thread prunes the tree when a thread found no room, or when t
 not hold a position's children, the point at which one thread prunes. Through 0.16.0 PUCT searched
 on one thread.
 
+In WebAssembly the threads read the nodes' visits, results, and moves with plain loads, and
+natively with relaxed atomic loads. WebAssembly's only atomic load is sequentially consistent, and
+WebKit before its change of 2026-10-20 compiled it as a locked addition of zero, a write, so that
+each read of a child's counts took its line from the other threads. In WebKit 0.17.0's four
+threads ran 1.5 times its one thread, and with 0.17.1's faster simulations atomic loads would have
+left four threads at half of one; with plain loads they run twice one thread, as in Chromium and
+Firefox ([research log](research-log.md), 2026-12-14). WebAssembly, unlike C++, defines a plain
+load that races with a write. The loads that publish a node's children, and every write, stay
+atomic.
+
 `go nodes` counts the root's visits on every thread together and stops at exactly that many, but
 on more than one thread which simulations make them, and so the result, can change from one run to
 the next; one thread, the default, searches as before. The calling thread reports, and looks for a

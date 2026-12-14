@@ -154,9 +154,23 @@ template <typename Tree>
 // among them; a node's place in the tree is published separately, with release and acquire. The
 // field is never a const object, only read through a const method, and std::atomic_ref takes no
 // const type before C++26.
+//
+// In WebAssembly a plain load, volatile so that the compiler makes it one load as written: every
+// atomic access there is sequentially consistent, and WebKit before its change of 2026-10-20
+// (bug 327931) compiled an atomic load as a locked addition of zero, a write that took the node's
+// cache line from every other thread, so four threads ran fewer simulations than one
+// (docs/research-log.md, 2026-12-14). WebAssembly, unlike C++, defines a plain load that races
+// with a write: it returns what some writes stored, an aligned word whole on a 64-bit host. A word
+// torn on a 32-bit host would misjudge one selection or report, or fail one exchange, which is
+// then retried with the word read atomically; a move's bits never change once its node is
+// published.
 template <typename Field>
 [[nodiscard]] Field load(const Field& field) noexcept {
+#ifdef __EMSCRIPTEN__
+  return *static_cast<const volatile Field*>(&field);
+#else
   return std::atomic_ref<Field>{const_cast<Field&>(field)}.load(std::memory_order_relaxed);
+#endif
 }
 
 // The golden ratio's fraction in 64 bits (SplitMix64's increment), to give each thread's random
