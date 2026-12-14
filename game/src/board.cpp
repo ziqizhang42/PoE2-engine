@@ -660,8 +660,12 @@ PositionHash update_position_hash(PositionHash hash, Player player, int move_ind
 }
 
 Player leader_after_handicap(ScoreByPlayer scores) noexcept {
+  return leader_after_handicap(scores, kPlayerTwoHandicapHalfPoints);
+}
+
+Player leader_after_handicap(ScoreByPlayer scores, int handicap_half_points) noexcept {
   const int player_one_half_points = scores.player_one * 2;
-  const int player_two_half_points = scores.player_two * 2 + kPlayerTwoHandicapHalfPoints;
+  const int player_two_half_points = scores.player_two * 2 + handicap_half_points;
 
   return player_one_half_points > player_two_half_points ? Player::kOne : Player::kTwo;
 }

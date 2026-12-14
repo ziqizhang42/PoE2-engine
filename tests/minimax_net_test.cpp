@@ -369,3 +369,36 @@ TEST_CASE("the --net option loads a file or explains why it cannot", "[minimax][
   REQUIRE_FALSE(poe2::minimax::parse_search_options(missing_file, error).has_value());
   REQUIRE_THAT(error, ContainsSubstring("could not read net file /nonexistent/net.poe2net"));
 }
+
+TEST_CASE("minimax plays the same moves at any handicap and moves its scores to it",
+          "[minimax][engine]") {
+  const auto search_output = [](std::string_view position_command) {
+    poe2::minimax::MinimaxEngine engine{poe2::minimax::SearchOptions{.hash_bytes = 0}};
+    std::istringstream input{std::string{position_command} + "\ngo depth 3\nquit\n"};
+    std::ostringstream output;
+    REQUIRE(poe2::engine_stdio::run_engine_stdio("minimax", engine, input, output) == 0);
+    return output.str();
+  };
+  const auto score_of = [](const std::string& text) {
+    const std::size_t start = text.find(" score ");
+    REQUIRE(start != std::string::npos);
+    return std::stoi(text.substr(start + 7));
+  };
+  const auto without_score = [](std::string text) {
+    const std::size_t start = text.find(" score ");
+    const std::size_t end = text.find(' ', start + 7);
+    return text.erase(start, end - start);
+  };
+
+  // Each half-point of handicap is one more for Player 2 and one fewer for Player 1.
+  const std::string player_two = search_output("position startpos moves d4");
+  const std::string player_two_handicapped =
+      search_output("position startpos handicap 41 moves d4");
+  REQUIRE(score_of(player_two_handicapped) == score_of(player_two) + 30);
+  REQUIRE(without_score(player_two_handicapped) == without_score(player_two));
+
+  const std::string player_one = search_output("position startpos");
+  const std::string player_one_handicapped = search_output("position startpos handicap 1");
+  REQUIRE(score_of(player_one_handicapped) == score_of(player_one) + 10);
+  REQUIRE(without_score(player_one_handicapped) == without_score(player_one));
+}

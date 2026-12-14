@@ -6,6 +6,8 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
 
@@ -137,4 +139,108 @@ TEST_CASE("engine stdio formats a selective depth and wins, draws, and losses", 
           "depth 3 seldepth 9 score 7 wdl 600 100 300 nodes 99 pv a1 b2");
   REQUIRE_FALSE(
       poe2::engine_stdio::format_result_fields(poe2::engine_stdio::EngineResult{}).has_value());
+}
+
+namespace {
+
+class HandicapEngine final : public poe2::engine_stdio::Engine {
+ public:
+  [[nodiscard]] bool set_handicap(int half_points) override {
+    if (half_points > 100) {
+      return false;
+    }
+    handicaps.push_back(half_points);
+    return true;
+  }
+
+  [[nodiscard]] poe2::engine_stdio::EngineResult choose_move(
+      const poe2::Position& position, const poe2::engine_stdio::EngineLimits&,
+      const poe2::engine_stdio::InfoSink&) override {
+    plies.push_back(position.ply());
+    return poe2::engine_stdio::EngineResult{.best_move = poe2::Move{.square = {0, 0}}};
+  }
+
+  std::vector<int> handicaps;
+  std::vector<int> plies;
+};
+
+}  // namespace
+
+TEST_CASE("a position command names a handicap only when it is not the standard one",
+          "[engine_stdio]") {
+  const std::array<std::string, 2> moves{"d4", "c3"};
+  REQUIRE(poe2::engine_stdio::format_position_command(moves) == "position startpos moves d4 c3");
+  REQUIRE(poe2::engine_stdio::format_position_command(moves, poe2::kPlayerTwoHandicapHalfPoints) ==
+          "position startpos moves d4 c3");
+  REQUIRE(poe2::engine_stdio::format_position_command(moves, 41) ==
+          "position startpos handicap 41 moves d4 c3");
+  REQUIRE(poe2::engine_stdio::format_position_command({}, 0) == "position startpos handicap 0");
+
+  std::ostringstream output;
+  const auto parsed = [&output](std::string_view command) {
+    std::optional<poe2::engine_stdio::PositionCommand> result =
+        poe2::engine_stdio::parse_position_command(command, output);
+    if (!result.has_value()) {
+      FAIL("position command should parse: " << command);
+      return poe2::engine_stdio::PositionCommand{};
+    }
+    return *result;
+  };
+
+  const poe2::engine_stdio::PositionCommand handicapped =
+      parsed("position startpos handicap 41 moves d4 c3");
+  REQUIRE(handicapped.handicap_half_points == 41);
+  REQUIRE(handicapped.position.ply() == 2);
+
+  const poe2::engine_stdio::PositionCommand empty = parsed("position startpos handicap 0");
+  REQUIRE(empty.handicap_half_points == 0);
+  REQUIRE(empty.position.ply() == 0);
+
+  const poe2::engine_stdio::PositionCommand standard = parsed("position startpos moves d4");
+  REQUIRE(standard.handicap_half_points == poe2::kPlayerTwoHandicapHalfPoints);
+  REQUIRE(standard.position.ply() == 1);
+  REQUIRE(output.str().empty());
+}
+
+TEST_CASE("a position command with a malformed handicap is refused", "[engine_stdio]") {
+  const auto refusal = [](std::string_view command) {
+    std::ostringstream output;
+    REQUIRE_FALSE(poe2::engine_stdio::parse_position_command(command, output).has_value());
+    return output.str();
+  };
+
+  REQUIRE(refusal("position startpos handicap -1 moves d4") ==
+          "info error malformed_handicap -1\n");
+  REQUIRE(refusal("position startpos handicap 1001") == "info error malformed_handicap 1001\n");
+  REQUIRE(refusal("position startpos handicap 4x") == "info error malformed_handicap 4x\n");
+  REQUIRE(refusal("position startpos handicap") == "info error missing_handicap\n");
+  REQUIRE(refusal("position startpos handicap 41 d4") == "info error expected_moves\n");
+  REQUIRE(poe2::engine_stdio::parse_handicap_half_points("1000") == 1000);
+  REQUIRE_FALSE(poe2::engine_stdio::parse_handicap_half_points("").has_value());
+}
+
+TEST_CASE("engine stdio tells the engine each position's handicap and keeps a refused one out",
+          "[engine_stdio]") {
+  std::istringstream input{
+      "position startpos handicap 41 moves d4\ngo\n"
+      "position startpos moves d4 c3\ngo\n"
+      "position startpos handicap 500\ngo\nquit\n"};
+  std::ostringstream output;
+  HandicapEngine engine;
+
+  REQUIRE(poe2::engine_stdio::run_engine_stdio("test", engine, input, output) == 0);
+
+  REQUIRE(engine.handicaps == std::vector<int>{41, poe2::kPlayerTwoHandicapHalfPoints});
+  REQUIRE(engine.plies == std::vector<int>{1, 2, 2});
+  REQUIRE(output.str() ==
+          "bestmove a1\nbestmove a1\ninfo error unsupported_handicap 500\nbestmove a1\n");
+}
+
+TEST_CASE("an engine that knows no handicap refuses every other one", "[engine_stdio]") {
+  std::istringstream input{"position startpos handicap 41\nquit\n"};
+  std::ostringstream output;
+  RecordingEngine engine;
+
+  REQUIRE(poe2::engine_stdio::run_engine_stdio("test", engine, input, output) == 0);
+  REQUIRE(output.str() == "info error unsupported_handicap 41\n");
 }

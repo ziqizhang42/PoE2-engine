@@ -25,15 +25,24 @@ inline constexpr std::string_view kResponseReadyOk = "readyok";
 inline constexpr std::string_view kResponseBestMove = "bestmove";
 inline constexpr std::string_view kNoMove = "none";
 
+// A position command may name Player 2's handicap in half-points, from 0 through this, as the
+// browser package's requests may; without one the game is the standard one.
+inline constexpr int kLargestHandicapHalfPoints = 1000;
+
 using EngineLimits = poe2::engine::EngineLimits;
 using EngineResult = poe2::engine::EngineResult;
 using Engine = poe2::engine::Engine;
 using InfoSink = poe2::engine::InfoSink;
 
 [[nodiscard]] bool is_command(std::string_view line, std::string_view command) noexcept;
+// A handicap in half-points, a decimal integer from 0 through kLargestHandicapHalfPoints.
+[[nodiscard]] std::optional<int> parse_handicap_half_points(std::string_view text) noexcept;
 [[nodiscard]] bool is_position_command(std::string_view line) noexcept;
 
-[[nodiscard]] std::string format_position_command(std::span<const std::string> moves);
+// Names the handicap only when it is not the standard one, so that a standard game's commands
+// are those of engines that know no handicap.
+[[nodiscard]] std::string format_position_command(
+    std::span<const std::string> moves, int handicap_half_points = kPlayerTwoHandicapHalfPoints);
 [[nodiscard]] std::string format_go_command(const EngineLimits& limits);
 [[nodiscard]] std::string format_bestmove(Move move);
 [[nodiscard]] std::string format_no_move();
@@ -44,8 +53,13 @@ using InfoSink = poe2::engine::InfoSink;
 [[nodiscard]] std::optional<EngineLimits> parse_go_limits(std::string_view command,
                                                           std::ostream& output);
 
-[[nodiscard]] bool set_position_from_command(std::string_view command, Position& position,
-                                             std::ostream& output);
+struct PositionCommand {
+  Position position;
+  int handicap_half_points = kPlayerTwoHandicapHalfPoints;
+};
+
+[[nodiscard]] std::optional<PositionCommand> parse_position_command(std::string_view command,
+                                                                    std::ostream& output);
 
 int run_engine_stdio(std::string_view name, Engine& engine);
 int run_engine_stdio(std::string_view name, Engine& engine, std::istream& input,

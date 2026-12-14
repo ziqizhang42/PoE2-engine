@@ -42,6 +42,8 @@ namespace {
 
 class GreedyEngine final : public poe2::engine_stdio::Engine {
  public:
+  // Its moves do not depend on the handicap.
+  [[nodiscard]] bool set_handicap(int) override { return true; }
   [[nodiscard]] poe2::engine_stdio::EngineResult choose_move(
       const poe2::Position& position, const poe2::engine_stdio::EngineLimits&,
       const poe2::engine_stdio::InfoSink&) override {

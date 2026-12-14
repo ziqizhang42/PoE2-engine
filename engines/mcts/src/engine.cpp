@@ -129,6 +129,15 @@ MctsEngine::MctsEngine(const SearchOptions& options) : search_{options} {}
 
 void MctsEngine::new_game() { search_.new_game(); }
 
+bool MctsEngine::set_handicap(int half_points) {
+  static_assert(engine_stdio::kLargestHandicapHalfPoints <= kLargestNetHandicapHalfPoints);
+  if (half_points < 0 || half_points > engine_stdio::kLargestHandicapHalfPoints) {
+    return false;
+  }
+  handicap_half_points_ = half_points;
+  return true;
+}
+
 std::vector<std::string> MctsEngine::identity() const { return engine_identity(search_); }
 
 engine::EngineResult MctsEngine::choose_move(const Position& position,
@@ -149,8 +158,7 @@ engine::EngineResult MctsEngine::choose_move(const Position& position,
       }
     };
   }
-  const SearchResult result =
-      search_.search(position, limits, kPlayerTwoHandicapHalfPoints, progress);
+  const SearchResult result = search_.search(position, limits, handicap_half_points_, progress);
   if (info && result.simulations > 0) {
     info(search_diagnostics(result, search_));
   }

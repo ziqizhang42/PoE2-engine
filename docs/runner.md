@@ -91,6 +91,13 @@ Useful options:
 - `--go-depth <n>`: include `depth <n>` in every `go` command sent to engines.
 - `--go-movetime-ms <ms>`: include `movetime <ms>` in every `go` command sent to engines.
 - `--go-nodes <n>`: include `nodes <n>` in every `go` command sent to engines.
+- `--handicap-half-points <n>`: play every game to Player 2's handicap of `n` half-points, 0
+  through 1000, instead of the game's 11 (`match` takes it too). The engines are told it in each
+  `position` command, and a game is won by Player 1 only with more half-points than Player 2's
+  points and the handicap together, so Player 2 wins a tie. An engine that cannot play to a
+  handicap refuses it, which ends the game as a protocol error. `minimax` plays the same moves at
+  every handicap, since a handicap moves every line's margin alike, and reports its scores against
+  the handicap; `mcts` searches for the chance of winning against it.
 - `--fixed-sides`: keep engine one as player one for every game.
 - `--summary-only`: suppress per-game result lines for larger local runs.
 - `--verbose-games`: print the full one-game move/state log for every game.
@@ -138,6 +145,13 @@ Every eval run supplies both `--new-engine <name>` and `--base-engine <name>`. U
 `--new-net <file>` and `--base-net <file>` give a side a net file ([nets.md](nets.md)), passed to its engine as `--net`, so one engine build can play two nets. Before the first game, eval asks each engine for its identity in the protocol handshake and records it in the manifest and the ledger: its version and the name, ID, and SHA-256 of the net it plays. A side given a net must report that it loaded one, or eval stops before playing. A side without one plays its built-in net and records what it reports; an engine from before nets were files reports nothing, which leaves those fields empty.
 
 The manifest also records the threads each engine searches with and the size of its table in bytes, as the engine reports them (`id threads` and `id hash-bytes`, [nets.md](nets.md)): `new_threads`, `new_hash_bytes`, `base_threads`, and `base_hash_bytes`. They are `null` for an engine from before 0.9.0, which reports neither. The ledger has no columns for them; its `new_engine_args` and `base_engine_args` hold the `--threads` and `--hash-mb` each side was given.
+
+`--handicap-half-points <n>` plays the run to another handicap, as in series mode. Such a run
+requires `--no-ledger`, since the ledger records games at the standard handicap only; its manifest
+records `handicap_half_points`, its run ID ends with `__handicap_<n>`, and its command names the
+option. A run at the standard handicap writes none of these, as before. The derived opening seed
+does not depend on the handicap, so runs of one pair of builds at several handicaps play the same
+openings.
 
 Eval mode requires an even game budget, alternating sides, a shuffled opening book, and enough unique openings. If `--opening-seed` is omitted, eval derives it from both build IDs, the opening-book digest, and the eval kind, and from the SHA-256 of each net file given. Any abnormal game invalidates the run immediately, writes partial artifacts, excludes that game from inference, and returns status `3`.
 
@@ -209,6 +223,20 @@ bestmove d1
 ```
 
 Engines may print `info ...` lines. The runner ignores all lines until it sees a `bestmove` line or the timeout expires.
+
+A game to another handicap than the standard 11 half-points names it before the moves, in
+half-points from 0 through 1000:
+
+```text
+position startpos handicap 41 moves a1 b1 c1
+```
+
+A `position` command without one is a game to the standard handicap, so engines from before
+handicaps keep playing standard games. An engine given a handicap it cannot play replies
+`info error unsupported_handicap <n>` and keeps its previous position; a malformed one gets
+`info error malformed_handicap <text>`. The stdio helper's engines accept only the standard
+handicap unless they say otherwise (`Engine::set_handicap`); `minimax`, `mcts`, and the simple
+engines accept any.
 
 Engines using the stdio helper can also accept optional `go` limits:
 

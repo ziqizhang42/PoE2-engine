@@ -12,6 +12,7 @@
 
 #include "eval_cli.hpp"
 #include "openings_cli.hpp"
+#include "poe2/engine_stdio.hpp"
 #include "poe2/match_runner.hpp"
 #include "poe2/move.hpp"
 
@@ -180,6 +181,28 @@ bool parse_go_limit_option(std::string_view argument, int& index, int argc, char
   return false;
 }
 
+bool parse_handicap_option(std::string_view argument, int& index, int argc, char** argv,
+                           int& handicap_half_points) {
+  if (argument != "--handicap-half-points") {
+    return false;
+  }
+  const std::optional<int> handicap =
+      index + 1 < argc ? poe2::engine_stdio::parse_handicap_half_points(argv[++index])
+                       : std::nullopt;
+  if (!handicap.has_value()) {
+    throw std::invalid_argument{"--handicap-half-points requires an integer from 0 through " +
+                                std::to_string(poe2::engine_stdio::kLargestHandicapHalfPoints)};
+  }
+  handicap_half_points = *handicap;
+  return true;
+}
+
+void print_handicap(int handicap_half_points, std::ostream& output) {
+  if (handicap_half_points != poe2::kPlayerTwoHandicapHalfPoints) {
+    output << " handicap_half_points=" << handicap_half_points;
+  }
+}
+
 void print_go_limits(const poe2::engine::EngineLimits& limits, std::ostream& output) {
   if (limits.depth.has_value()) {
     output << " go_depth=" << *limits.depth;
@@ -199,7 +222,7 @@ void print_usage(std::ostream& output) {
       << "  poe2_runner manual\n"
       << "  poe2_runner match --p1 <command> --p2 <command> [--timeout-ms <ms>]\n"
       << "                    [--go-depth <n>] [--go-movetime-ms <ms>] [--go-nodes <n>]\n"
-      << "                    [--opening-book <path>] [--quiet]\n"
+      << "                    [--opening-book <path>] [--handicap-half-points <n>] [--quiet]\n"
       << "  poe2_runner series --engine-one <command> --engine-two <command> --games <n>\n"
       << "                     [--workers <n>] [--timeout-ms <ms>] [--fixed-sides] "
          "[--summary-only]\n"
@@ -209,6 +232,7 @@ void print_usage(std::ostream& output) {
          "[--sequential-null <nelo>] [--sequential-alt <nelo>]\n"
       << "                     [--sequential-alpha <p>] [--sequential-beta <p>]\n"
       << "                     [--go-depth <n>] [--go-movetime-ms <ms>] [--go-nodes <n>]\n"
+      << "                     [--handicap-half-points <n>]\n"
       << "  poe2_runner eval --new-build <dir> --base <id|dir|binary>\n"
       << "                   --new-engine <name> --base-engine <name>\n"
       << "                   [--new-engine-args <args>] [--base-engine-args <args>]\n"
@@ -219,6 +243,7 @@ void print_usage(std::ostream& output) {
       << "                   --opening-book <path> --shuffle-openings [--opening-seed <n>]\n"
       << "                   [--require-accept-alt] [--ledger <path>] [--no-ledger]\n"
       << "                   [--go-depth <n>] [--go-movetime-ms <ms>] [--go-nodes <n>]\n"
+      << "                   [--handicap-half-points <n>]\n"
       << "  poe2_runner openings generate-random --out <path> --count <n> --plies <n> --seed <n>\n"
       << "                                     [--max-score-gap <n>]\n"
       << "  poe2_runner openings generate-corpus --development-out <path> --holdout-out <path>\n"
@@ -279,6 +304,9 @@ void print_usage(std::ostream& output) {
       const poe2::match_runner::OpeningBook book =
           poe2::match_runner::load_opening_book(argv[++index]);
       options.opening_moves = book.lines.front().moves;
+      continue;
+    }
+    if (parse_handicap_option(argument, index, argc, argv, options.handicap_half_points)) {
       continue;
     }
     if (parse_go_limit_option(argument, index, argc, argv, options.go_limits)) {
@@ -432,6 +460,9 @@ void print_usage(std::ostream& output) {
       options.sequential_beta = *beta;
       continue;
     }
+    if (parse_handicap_option(argument, index, argc, argv, options.handicap_half_points)) {
+      continue;
+    }
     if (parse_go_limit_option(argument, index, argc, argv, options.go_limits)) {
       continue;
     }
@@ -460,6 +491,7 @@ int run_match(int argc, char** argv) {
 
   std::cout << "match"
             << " timeout_ms=" << options.move_timeout.count();
+  print_handicap(options.handicap_half_points, std::cout);
   print_go_limits(options.go_limits, std::cout);
   std::cout << '\n';
   std::cout << "engine p1 " << options.player_one_command << '\n';
@@ -491,6 +523,7 @@ int run_series(int argc, char** argv) {
             << " sequential_alt_nelo=" << options.sequential_alt_nelo
             << " sequential_alpha=" << options.sequential_alpha
             << " sequential_beta=" << options.sequential_beta;
+  print_handicap(options.handicap_half_points, std::cout);
   print_go_limits(options.go_limits, std::cout);
   std::cout << '\n';
   std::cout << "engine engine_one " << options.engine_one_command << '\n';

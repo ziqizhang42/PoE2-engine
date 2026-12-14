@@ -46,8 +46,9 @@ Each simulation takes four steps from the position being searched:
 
 Every node keeps both results of its simulations, whatever the objective: the sum of the chances
 of winning and the sum of the final margins, in half-points after Player 2's handicap, each for
-the player who made the move into the node. The handicap is 11 half-points, the game's, in the
-engine; `Search::search` takes another for the browser package, whose requests can name one. A
+the player who made the move into the node. The handicap is the one the protocol's `position`
+command names, 11 half-points, the game's, unless it names another from 0 through 1,000
+([runner.md](runner.md#engine-stdio-protocol)); `Search::search` takes the browser package's. A
 handicap shifts every final margin, so with playouts it changes which games are won and so the
 search. An MCTS net reads the handicap too, in the side to move's margin, its value's input, so a
 search with one judges both finished games and the net's positions against the handicap it is

@@ -38,10 +38,24 @@ std::vector<std::string> MinimaxEngine::identity() const {
                          search_.transposition_table().storage_bytes());
 }
 
+bool MinimaxEngine::set_handicap(int half_points) {
+  handicap_half_points_ = half_points;
+  return true;
+}
+
 engine::EngineResult MinimaxEngine::choose_move(const Position& position,
                                                 const engine::EngineLimits& limits,
                                                 const engine::InfoSink& info) {
-  return search_.run(position, limits, info);
+  engine::EngineResult result = search_.run(position, limits, info);
+  const Score for_player_one = kPlayerTwoHandicapHalfPoints - handicap_half_points_;
+  const Score shift = position.side_to_move() == Player::kOne ? for_player_one : -for_player_one;
+  if (result.score.has_value()) {
+    *result.score += shift;
+  }
+  if (result.previous_iteration.has_value()) {
+    result.previous_iteration->score += shift;
+  }
+  return result;
 }
 
 }  // namespace poe2::minimax

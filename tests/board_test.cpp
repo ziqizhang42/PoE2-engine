@@ -672,6 +672,20 @@ TEST_CASE("player two handicap is represented exactly in half-points", "[score]"
   REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 5}) == poe2::Player::kTwo);
 }
 
+TEST_CASE("another handicap moves the winner's threshold and player two wins a tie", "[score]") {
+  REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 5},
+                                      poe2::kPlayerTwoHandicapHalfPoints) == poe2::Player::kTwo);
+  REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 5}, 9) ==
+          poe2::Player::kOne);
+  REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 5}, 10) ==
+          poe2::Player::kTwo);
+  REQUIRE(poe2::leader_after_handicap({.player_one = 30, .player_two = 9}, 41) ==
+          poe2::Player::kOne);
+  REQUIRE(poe2::leader_after_handicap({.player_one = 30, .player_two = 10}, 41) ==
+          poe2::Player::kTwo);
+  REQUIRE(poe2::leader_after_handicap({.player_one = 5, .player_two = 5}, 0) == poe2::Player::kTwo);
+}
+
 TEST_CASE("winner is only available for full boards", "[game]") {
   poe2::Board board;
 

@@ -26,12 +26,16 @@ class MinimaxEngine final : public engine::Engine {
 
   void new_game() override;
   [[nodiscard]] std::vector<std::string> identity() const override;
+  // The search maximizes the margin, which a handicap shifts by the same amount for every move, so
+  // it searches as at the standard handicap and only its scores are moved to the handicap.
+  [[nodiscard]] bool set_handicap(int half_points) override;
   [[nodiscard]] engine::EngineResult choose_move(const Position& position,
                                                  const engine::EngineLimits& limits,
                                                  const engine::InfoSink& info) override;
 
  private:
   Search search_;
+  int handicap_half_points_ = kPlayerTwoHandicapHalfPoints;
 };
 
 }  // namespace poe2::minimax

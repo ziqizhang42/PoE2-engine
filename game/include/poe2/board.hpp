@@ -181,6 +181,8 @@ struct GameResult {
 [[nodiscard]] PositionHash update_position_hash(PositionHash hash, Player player,
                                                 int move_index) noexcept;
 [[nodiscard]] Player leader_after_handicap(ScoreByPlayer scores) noexcept;
+// Player 2 wins a tie: Player 1 leads only with more half-points than Player 2's and the handicap.
+[[nodiscard]] Player leader_after_handicap(ScoreByPlayer scores, int handicap_half_points) noexcept;
 [[nodiscard]] std::optional<GameResult> result_if_full(const Board& board) noexcept;
 [[nodiscard]] std::optional<GameResult> result_if_full(const Position& position) noexcept;
 [[nodiscard]] std::optional<Player> winner_if_full(const Board& board) noexcept;

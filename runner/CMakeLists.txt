@@ -98,6 +98,18 @@ add_test(
 )
 
 add_test(
+  NAME runner_plays_to_a_handicap
+  COMMAND ${CMAKE_COMMAND}
+          -DRUNNER=$<TARGET_FILE:poe2_runner>
+          -DBUILD_DIR=${CMAKE_BINARY_DIR}
+          -DGREEDY_ENGINE=$<TARGET_FILE:poe2_greedy>
+          -DFIRST_LEGAL_ENGINE=$<TARGET_FILE:poe2_first_legal>
+          -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+          -DTEST_ROOT=${CMAKE_BINARY_DIR}/handicap-test
+          -P ${PROJECT_SOURCE_DIR}/tests/handicap_series_test.cmake
+)
+
+add_test(
   NAME runner_eval_self_smoke
   COMMAND poe2_runner eval
           --new-build ${CMAKE_BINARY_DIR}

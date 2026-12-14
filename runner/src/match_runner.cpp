@@ -237,7 +237,9 @@ void read_identity_line(std::string_view line, EngineIdentity& identity) {
     EngineProcess& engine = side_to_move == Player::kOne ? player_one : player_two;
     const std::string go_command = engine_stdio::format_go_command(options.go_limits);
 
-    if (!write_engine_command(engine, engine_stdio::format_position_command(moves), detail)) {
+    if (!write_engine_command(
+            engine, engine_stdio::format_position_command(moves, options.handicap_half_points),
+            detail)) {
       return failed_match(position, moves, MatchEndReason::kDisconnected, side_to_move,
                           std::move(detail));
     }
@@ -276,13 +278,18 @@ void read_identity_line(std::string_view line, EngineIdentity& identity) {
     }
 
     if (move_result.game_result.has_value()) {
+      const GameResult result{
+          .scores = move_result.game_result->scores,
+          .winner =
+              leader_after_handicap(move_result.game_result->scores, options.handicap_half_points),
+      };
       if (options.verbose) {
-        print_final(*move_result.game_result, output);
+        print_final(result, output);
       }
       return MatchResult{
           .reason = MatchEndReason::kNormal,
-          .winner = move_result.game_result->winner,
-          .scores = move_result.game_result->scores,
+          .winner = result.winner,
+          .scores = result.scores,
           .moves = std::move(moves),
       };
     }
@@ -829,6 +836,7 @@ struct ScheduledSeriesWork {
   MatchOptions match_options{
       .move_timeout = options.move_timeout,
       .go_limits = options.go_limits,
+      .handicap_half_points = options.handicap_half_points,
       .verbose = options.verbose_games,
   };
   const bool has_openings = !opening_book.lines.empty();

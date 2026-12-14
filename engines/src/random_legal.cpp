@@ -57,6 +57,8 @@ namespace {
 
 class RandomLegalEngine final : public poe2::engine_stdio::Engine {
  public:
+  // Its moves do not depend on the handicap.
+  [[nodiscard]] bool set_handicap(int) override { return true; }
   explicit RandomLegalEngine(std::uint64_t seed) : rng_{seed} {}
 
   [[nodiscard]] poe2::engine_stdio::EngineResult choose_move(

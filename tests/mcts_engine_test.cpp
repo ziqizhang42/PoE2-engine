@@ -340,3 +340,35 @@ TEST_CASE("mcts engine continues its tree within a game and starts anew after ne
   REQUIRE(diagnostics[2].contains(" reused 0 "));
   REQUIRE(output.str().contains(" nodes 3000 pv "));
 }
+
+TEST_CASE("mcts engine searches to the handicap its position command names", "[mcts][engine]") {
+  const auto result_line = [](std::string_view position_command) {
+    MctsEngine engine{small_tree()};
+    std::istringstream input{std::string{position_command} + "\ngo nodes 2000\nquit\n"};
+    std::ostringstream output;
+    REQUIRE(poe2::engine_stdio::run_engine_stdio("mcts", engine, input, output) == 0);
+    std::string last;
+    std::istringstream lines{output.str()};
+    for (std::string line; std::getline(lines, line);) {
+      if (line.starts_with("info depth ")) {
+        last = line;
+      }
+    }
+    return last;
+  };
+
+  poe2::Position position;
+  for (const poe2::Square square : {poe2::Square{3, 3}, poe2::Square{2, 2}}) {
+    REQUIRE(poe2::apply_move(position, poe2::Move{.square = square}).accepted);
+  }
+  REQUIRE(poe2::format_move(poe2::Move{.square = {2, 2}}) == "c3");
+  poe2::mcts::Search search{small_tree()};
+  const std::optional<std::string> expected =
+      poe2::engine_stdio::format_info_result(poe2::mcts::engine_result(
+          search.search(position, poe2::engine::EngineLimits{.nodes = 2000}, 41), search));
+
+  const std::string standard = result_line("position startpos moves d4 c3");
+  REQUIRE(result_line("position startpos handicap 41 moves d4 c3") == expected);
+  REQUIRE(result_line("position startpos handicap 11 moves d4 c3") == standard);
+  REQUIRE(expected != standard);
+}

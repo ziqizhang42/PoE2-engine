@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "poe2/engine_stdio.hpp"
 #include "poe2/match_runner.hpp"
 
 namespace poe2::runner_cli {
@@ -482,6 +483,10 @@ class LedgerFileLock {
     suffix += "__basenet_";
     suffix += options.base_identity.net_id;
   }
+  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+    suffix += "__handicap_";
+    suffix += std::to_string(options.series.handicap_half_points);
+  }
 
   return suffix;
 }
@@ -597,6 +602,9 @@ void write_command_file(const fs::path& path, const EvalOptions& options,
   }
   if (options.series.go_limits.nodes.has_value()) {
     output << " --go-nodes " << *options.series.go_limits.nodes;
+  }
+  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+    output << " --handicap-half-points " << options.series.handicap_half_points;
   }
   if (options.series.sequential_stop) {
     output << " --sequential-stop";
@@ -772,6 +780,9 @@ void write_manifest_json(const fs::path& path, const EvalOptions& options,
          << "  \"base_engine_args\": \"" << json_escape(options.base_engine_args) << "\",\n"
          << "  \"new_engine_path\": \"" << json_escape(new_engine_path.string()) << "\",\n"
          << "  \"base_engine_path\": \"" << json_escape(base_engine_path.string()) << "\",\n";
+  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+    output << "  \"handicap_half_points\": " << options.series.handicap_half_points << ",\n";
+  }
   write_side_json(output, "new", options.new_net, options.new_identity);
   write_side_json(output, "base", options.base_net, options.base_identity);
   output << "  \"opening_book\": ";
@@ -1373,6 +1384,16 @@ void append_ledger_row(const fs::path& path, const EvalOptions& options,
       options.require_accept_alt = true;
       continue;
     }
+    if (argument == "--handicap-half-points") {
+      const std::optional<int> handicap =
+          index + 1 < argc ? engine_stdio::parse_handicap_half_points(argv[++index]) : std::nullopt;
+      if (!handicap.has_value()) {
+        throw std::invalid_argument{"--handicap-half-points requires an integer from 0 through " +
+                                    std::to_string(engine_stdio::kLargestHandicapHalfPoints)};
+      }
+      options.series.handicap_half_points = *handicap;
+      continue;
+    }
     if (parse_go_limit_option(argument, index, argc, argv, options.series.go_limits)) {
       continue;
     }
@@ -1412,6 +1433,10 @@ void append_ledger_row(const fs::path& path, const EvalOptions& options,
   }
   if (!options.series.shuffle_openings) {
     throw std::invalid_argument{"eval requires --shuffle-openings"};
+  }
+  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints && options.write_ledger) {
+    throw std::invalid_argument{
+        "--handicap-half-points requires --no-ledger: the ledger records standard games only"};
   }
   if (options.series.games / 2 > static_cast<int>(options.series.opening_book.lines.size())) {
     throw std::invalid_argument{"opening book does not contain enough unique openings for --games"};
@@ -1494,6 +1519,9 @@ int run_eval(int argc, char** argv) {
       << " sequential_alt_nelo=" << options.series.sequential_alt_nelo
       << " sequential_alpha=" << options.series.sequential_alpha
       << " sequential_beta=" << options.series.sequential_beta;
+  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+    log << " handicap_half_points=" << options.series.handicap_half_points;
+  }
   print_go_limits(options.series.go_limits, log);
   log << '\n';
   log << "engine engine_one " << options.series.engine_one_command << '\n';

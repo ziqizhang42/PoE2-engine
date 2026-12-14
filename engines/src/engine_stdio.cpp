@@ -48,6 +48,18 @@ void write_info(std::ostream& output, std::string_view text) {
 
 }  // namespace
 
+std::optional<int> parse_handicap_half_points(std::string_view text) noexcept {
+  int value = 0;
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  const auto result = std::from_chars(begin, end, value);
+  if (text.empty() || result.ec != std::errc{} || result.ptr != end || value < 0 ||
+      value > kLargestHandicapHalfPoints) {
+    return std::nullopt;
+  }
+  return value;
+}
+
 bool is_command(std::string_view line, std::string_view command) noexcept {
   return line == command ||
          (line.starts_with(command) && line.size() > command.size() && line[command.size()] == ' ');
@@ -57,9 +69,13 @@ bool is_position_command(std::string_view line) noexcept {
   return is_command(line, kCommandPosition);
 }
 
-std::string format_position_command(std::span<const std::string> moves) {
+std::string format_position_command(std::span<const std::string> moves, int handicap_half_points) {
   std::string command{kCommandPosition};
   command += " startpos";
+  if (handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+    command += " handicap ";
+    command += std::to_string(handicap_half_points);
+  }
 
   if (moves.empty()) {
     return command;
@@ -229,37 +245,55 @@ std::optional<EngineLimits> parse_go_limits(std::string_view command, std::ostre
   return limits;
 }
 
-bool set_position_from_command(std::string_view command, Position& position, std::ostream& output) {
+std::optional<PositionCommand> parse_position_command(std::string_view command,
+                                                      std::ostream& output) {
   std::istringstream input{std::string{command}};
 
   std::string token;
   input >> token;
   if (token != kCommandPosition) {
-    return false;
+    return std::nullopt;
   }
 
   input >> token;
   if (token != "startpos") {
     output << "info error unsupported_position\n";
-    return false;
+    return std::nullopt;
   }
 
-  Position next_position;
+  PositionCommand parsed;
   if (!(input >> token)) {
-    position = next_position;
-    return true;
+    return parsed;
+  }
+
+  if (token == "handicap") {
+    std::string value_text;
+    if (!(input >> value_text)) {
+      output << "info error missing_handicap\n";
+      return std::nullopt;
+    }
+    const std::optional<int> handicap = parse_handicap_half_points(value_text);
+    if (!handicap.has_value()) {
+      output << "info error malformed_handicap " << value_text << '\n';
+      return std::nullopt;
+    }
+    parsed.handicap_half_points = *handicap;
+    if (!(input >> token)) {
+      return parsed;
+    }
   }
 
   if (token != "moves") {
     output << "info error expected_moves\n";
-    return false;
+    return std::nullopt;
   }
+  Position& next_position = parsed.position;
 
   while (input >> token) {
     const std::optional<Move> move = parse_move(token);
     if (!move.has_value()) {
       output << "info error malformed_history_move " << token << '\n';
-      return false;
+      return std::nullopt;
     }
 
     const MoveResult result = apply_move(next_position, *move);
@@ -267,12 +301,11 @@ bool set_position_from_command(std::string_view command, Position& position, std
       const std::string_view error =
           result.error.has_value() ? move_error_name(*result.error) : "unknown";
       output << "info error illegal_history_move " << token << ' ' << error << '\n';
-      return false;
+      return std::nullopt;
     }
   }
 
-  position = next_position;
-  return true;
+  return parsed;
 }
 
 int run_engine_stdio(std::string_view name, Engine& engine) {
@@ -311,7 +344,15 @@ int run_engine_stdio(std::string_view name, Engine& engine, std::istream& input,
       continue;
     }
     if (is_position_command(line)) {
-      static_cast<void>(set_position_from_command(line, position, output));
+      std::optional<PositionCommand> parsed = parse_position_command(line, output);
+      if (!parsed.has_value()) {
+        continue;
+      }
+      if (!engine.set_handicap(parsed->handicap_half_points)) {
+        output << "info error unsupported_handicap " << parsed->handicap_half_points << '\n';
+        continue;
+      }
+      position = parsed->position;
       continue;
     }
     if (is_command(line, kCommandGo)) {
