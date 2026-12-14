@@ -13,17 +13,17 @@ BASE_ENGINE ?=
 NEW_ENGINE_ARGS ?=
 BASE_ENGINE_ARGS ?=
 BASE ?=
-BOOK ?= eval/openings/holdout-v2.txt
+BOOK ?= eval/openings/holdout-v3.txt
 KIND ?= gate
-SMOKE_BOOK ?= eval/openings/development-v2.txt
+SMOKE_BOOK ?= eval/openings/development-v3.txt
 OPENING_SEED ?=
 GAMES ?= 2000
 SMOKE_GAMES ?= 100
 WORKERS ?= 1
 TIMEOUT_MS ?= 1000
 GO_MOVETIME_MS ?= 100
-# The ledger and the balanced books are 5.5 points' (docs/evaluation.md).
-HANDICAP_HALF_POINTS ?= 11
+# The v3 books are balanced for 7 points, and the v2 books for 5.5 (docs/evaluation.md).
+HANDICAP_HALF_POINTS ?= 14
 SEQUENTIAL_NULL ?= 0
 SEQUENTIAL_ALT ?= 20
 SEQUENTIAL_ALPHA ?= 0.05

@@ -161,32 +161,43 @@ foreach(handicap 41 standard)
   endif()
 endforeach()
 
-# A balanced book is played only to the handicap it was balanced for: 5.5 points for the v2 books.
-foreach(handicap 11 14)
-  execute_process(
-    COMMAND "${RUNNER}" eval
-            --new-build "${BUILD_DIR}"
-            --base "${BUILD_DIR}"
-            --new-engine poe2_greedy
-            --base-engine poe2_greedy
-            --games 2
-            --go-depth 1
-            --opening-book "${SOURCE_DIR}/eval/openings/holdout-v2.txt"
-            --shuffle-openings
-            --run-root "${TEST_ROOT}/balanced-${handicap}"
-            --no-ledger
-            --kind smoke
-            --handicap-half-points ${handicap}
-    RESULT_VARIABLE result
-    OUTPUT_VARIABLE runner_output
-    ERROR_VARIABLE runner_error
-  )
-  string(FIND "${runner_error}" "is balanced for a handicap of 11 half-points, not 14" refused)
-  if(handicap EQUAL 11 AND NOT result EQUAL 0)
-    message(FATAL_ERROR "eval refused a balanced book at its handicap\n${runner_error}")
+# A balanced book is played only to the handicap it was balanced for: 5.5 points for the v2 books
+# and 7 for the v3 books.
+foreach(book v2 v3)
+  if(book STREQUAL "v2")
+    set(own 11)
+    set(other 14)
+  else()
+    set(own 14)
+    set(other 11)
   endif()
-  if(handicap EQUAL 14 AND (result EQUAL 0 OR refused EQUAL -1 OR
-                            EXISTS "${TEST_ROOT}/balanced-14"))
-    message(FATAL_ERROR "eval played a balanced book to another handicap\n${runner_error}")
-  endif()
+  foreach(handicap ${own} ${other})
+    execute_process(
+      COMMAND "${RUNNER}" eval
+              --new-build "${BUILD_DIR}"
+              --base "${BUILD_DIR}"
+              --new-engine poe2_greedy
+              --base-engine poe2_greedy
+              --games 2
+              --go-depth 1
+              --opening-book "${SOURCE_DIR}/eval/openings/holdout-${book}.txt"
+              --shuffle-openings
+              --run-root "${TEST_ROOT}/balanced-${book}-${handicap}"
+              --no-ledger
+              --kind smoke
+              --handicap-half-points ${handicap}
+      RESULT_VARIABLE result
+      OUTPUT_VARIABLE runner_output
+      ERROR_VARIABLE runner_error
+    )
+    string(FIND "${runner_error}"
+           "is balanced for a handicap of ${own} half-points, not ${other}" refused)
+    if(handicap EQUAL own AND NOT result EQUAL 0)
+      message(FATAL_ERROR "eval refused a balanced book at its handicap\n${runner_error}")
+    endif()
+    if(handicap EQUAL other AND (result EQUAL 0 OR refused EQUAL -1 OR
+                                 EXISTS "${TEST_ROOT}/balanced-${book}-${handicap}"))
+      message(FATAL_ERROR "eval played a balanced book to another handicap\n${runner_error}")
+    endif()
+  endforeach()
 endforeach()

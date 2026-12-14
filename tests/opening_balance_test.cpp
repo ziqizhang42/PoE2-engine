@@ -1,5 +1,7 @@
 #include "poe2/opening_balance.hpp"
 
+#include <algorithm>
+#include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
@@ -431,48 +433,102 @@ TEST_CASE("committed balanced books satisfy their selection invariants", "[openi
   const auto load = [&](std::string_view name) {
     return poe2::match_runner::load_opening_book((root / name).string());
   };
-  const std::unordered_set<std::string> old_development =
-      canonical_positions(load("development.txt"));
-  const std::unordered_set<std::string> old_holdout = canonical_positions(load("holdout.txt"));
-
-  REQUIRE(poe2::match_runner::file_digest((root / "development-v2.txt").string()) ==
-          "fnv1a64:7d1344d4c57abc5e");
-  REQUIRE(poe2::match_runner::file_digest((root / "holdout-v2.txt").string()) ==
-          "fnv1a64:b4beb9fe1c802219");
-
-  std::unordered_set<std::string> seen;
-  for (const auto& [name, two_ply, forbidden] :
-       {std::tuple{"development-v2.txt", 54, &old_holdout},
-        std::tuple{"holdout-v2.txt", 64, &old_development}}) {
-    INFO(name);
-    const poe2::match_runner::OpeningBook book = load(name);
-    std::map<int, int> lengths;
-    for (const std::string& position : canonical_positions(book)) {
-      REQUIRE(seen.insert(position).second);
-      REQUIRE_FALSE(forbidden->contains(position));
+  const auto positions_of = [&](std::initializer_list<std::string_view> names) {
+    std::unordered_set<std::string> positions;
+    for (const std::string_view name : names) {
+      positions.merge(canonical_positions(load(name)));
     }
-    for (const poe2::match_runner::OpeningLine& line : book.lines) {
-      ++lengths[static_cast<int>(line.moves.size())];
-    }
-    REQUIRE(lengths.at(2) == two_ply);
-    for (const int plies : {4, 6, 8, 10, 12, 14}) {
-      REQUIRE(lengths.at(plies) == 657);
-    }
-    REQUIRE(lengths.size() == 7);
+    return positions;
+  };
 
-    std::ifstream input{root / name};
-    std::string text;
-    int checked = 0;
-    while (std::getline(input, text)) {
-      const std::size_t lead = text.find("  # score=");
-      if (text.starts_with('#') || lead == std::string::npos) {
-        continue;
+  struct CommittedBook {
+    std::string_view name;
+    std::string_view digest;
+    int handicap_half_points;
+    int two_ply;
+    int per_length;
+    // Positions of the other side's earlier books, which this book may not hold.
+    std::unordered_set<std::string> forbidden;
+    // Openings of each length from plausible lines, when the book has them.
+    std::map<int, int> plausible;
+  };
+  const std::map<int, int> v3_plausible{{4, 0},    {6, 330},  {8, 330},
+                                        {10, 330}, {12, 330}, {14, 330}};
+  const std::array generations{
+      std::array{
+          CommittedBook{"development-v2.txt",
+                        "fnv1a64:7d1344d4c57abc5e",
+                        11,
+                        54,
+                        657,
+                        positions_of({"holdout.txt"}),
+                        {}},
+          CommittedBook{"holdout-v2.txt",
+                        "fnv1a64:b4beb9fe1c802219",
+                        11,
+                        64,
+                        657,
+                        positions_of({"development.txt"}),
+                        {}},
+      },
+      std::array{
+          CommittedBook{"development-v3.txt", "fnv1a64:d1b664e0e3d476d2", 14, 62, 660,
+                        positions_of({"holdout.txt", "holdout-v2.txt"}), v3_plausible},
+          CommittedBook{"holdout-v3.txt", "fnv1a64:b7a265b28939bafc", 14, 62, 660,
+                        positions_of({"development.txt", "development-v2.txt"}), v3_plausible},
+      },
+  };
+
+  for (const auto& generation : generations) {
+    std::unordered_set<std::string> seen;
+    for (const CommittedBook& committed : generation) {
+      INFO(committed.name);
+      REQUIRE(poe2::match_runner::file_digest((root / committed.name).string()) ==
+              committed.digest);
+      const poe2::match_runner::OpeningBook book = load(committed.name);
+      REQUIRE(book.balanced_for_half_points == committed.handicap_half_points);
+      for (const std::string& position : canonical_positions(book)) {
+        REQUIRE(seen.insert(position).second);
+        REQUIRE_FALSE(committed.forbidden.contains(position));
       }
-      const std::size_t value = text.find("lead=", lead);
-      REQUIRE(value != std::string::npos);
-      REQUIRE(std::abs(std::stod(text.substr(value + 5))) < 2.0);
-      ++checked;
+      std::map<int, int> lengths;
+      for (const poe2::match_runner::OpeningLine& line : book.lines) {
+        ++lengths[static_cast<int>(line.moves.size())];
+      }
+      REQUIRE(lengths.at(2) == committed.two_ply);
+      for (const int plies : {4, 6, 8, 10, 12, 14}) {
+        REQUIRE(lengths.at(plies) == committed.per_length);
+      }
+      REQUIRE(lengths.size() == 7);
+
+      std::ifstream input{root / committed.name};
+      std::string text;
+      int checked = 0;
+      std::map<int, int> plausible;
+      while (std::getline(input, text)) {
+        const std::size_t lead = text.find("  # score=");
+        if (text.starts_with('#') || lead == std::string::npos) {
+          continue;
+        }
+        const std::size_t value = text.find("lead=", lead);
+        REQUIRE(value != std::string::npos);
+        REQUIRE(std::abs(std::stod(text.substr(value + 5))) < 2.0);
+        if (text.find(" source=plausible", lead) != std::string::npos) {
+          ++plausible[static_cast<int>(std::ranges::count(text.substr(0, lead), ' ')) + 1];
+        }
+        ++checked;
+      }
+      REQUIRE(checked == static_cast<int>(book.lines.size()));
+      for (const auto& [plies, count] : committed.plausible) {
+        INFO(plies);
+        if (count > 0) {
+          REQUIRE(plausible[plies] == count);
+        } else {
+          REQUIRE(plausible[plies] > 0);
+          REQUIRE(plausible[plies] < committed.per_length / 2);
+        }
+      }
+      REQUIRE(plausible.size() == committed.plausible.size());
     }
-    REQUIRE(checked == static_cast<int>(book.lines.size()));
   }
 }

@@ -1,0 +1,32 @@
+# poe2 opening lead correction
+# predicted first-player lead after the handicap = intercept + slope * points,
+# where points is the first player's search score in points;
+# correction_<plies>=<intercept> <slope> <openings fitted>
+# fitted on 12630 games of 6315 openings from 1 runs:
+#   20261214T212504Z__000347-1e83a01a7c22__minimax_poe2_minimax__vs__000347-1e83a01a7c22__minimax_poe2_minimax__handicap_14 fnv1a64:bb542b5d10f3d46b
+# held-out check: fitted on 3163 openings, tested on 3152 (split by canonical position hash); leads in points after the handicap
+#   2 plies: openings 164, search +0.73, corrected +0.44, games +0.27, corrected minus games +0.17 (se 0.11), kept 37.2%
+#   4 plies: openings 507, search +1.10, corrected +1.02, games +0.96, corrected minus games +0.06 (se 0.07), kept 31.6%
+#   6 plies: openings 481, search +0.81, corrected +0.83, games +0.79, corrected minus games +0.04 (se 0.06), kept 44.1%
+#   8 plies: openings 511, search +1.01, corrected +1.10, games +0.99, corrected minus games +0.12 (se 0.06), kept 45.0%
+#   10 plies: openings 489, search +0.50, corrected +0.46, games +0.39, corrected minus games +0.07 (se 0.07), kept 46.4%
+#   12 plies: openings 515, search +0.90, corrected +0.90, games +0.72, corrected minus games +0.18 (se 0.07), kept 47.2%
+#   14 plies: openings 485, search +1.38, corrected +1.21, games +1.35, corrected minus games -0.14 (se 0.06), kept 44.1%
+#   all: corrected minus games +0.06 (se 0.03), residual sd 1.43
+#   kept |corrected| < 2.00: 42.7% of openings; outright pairs 0.0% of 1347 (every opening: 0.0% of 3152); first player wins 41.6% and draws 23.8% of 2694 games
+#   uncorrected |search| < 2.00: 36.5% of openings; first player wins 39.4% and draws 26.3% of 2302 games
+engine_version=0.17.1
+net_name=run2/g000
+net_id=167376a49b9f
+net_sha256=167376a49b9fd585f6bc5211b118aefac0a321eb6f7f7663af7d73a14d5a91f6
+node_search=2
+handicap_half_points=14
+nodes=200000
+hash_mb=16
+correction_2=-0.306398 0.903752 315
+correction_4=-0.055749 0.945164 1000
+correction_6=0.044628 0.945413 1000
+correction_8=0.070603 0.958709 1000
+correction_10=-0.054543 0.961084 1000
+correction_12=-0.049413 0.945412 1000
+correction_14=-0.062520 0.973578 1000

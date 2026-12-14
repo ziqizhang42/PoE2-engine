@@ -44,7 +44,7 @@ This target:
 Default gate settings:
 
 ```text
-BOOK=eval/openings/holdout-v2.txt
+BOOK=eval/openings/holdout-v3.txt
 KIND=gate
 GAMES=2000
 WORKERS=1
@@ -54,10 +54,10 @@ SEQUENTIAL_ALPHA=0.05
 SEQUENTIAL_BETA=0.05
 GO_MOVETIME_MS=100
 TIMEOUT_MS=1000
-HANDICAP_HALF_POINTS=11
+HANDICAP_HALF_POINTS=14
 ```
 
-Gates and smoke runs play to 5.5 points, the game's handicap through 0.17, not to its 7 points, because the balanced books they use by default were made for 5.5 points and are refused at any other handicap ([Balanced Books](#balanced-books), [runner.md](runner.md#eval-mode)). The ledger records each run's handicap in its last column, `handicap_half_points`.
+Gates and smoke runs play to the game's 7 points on the v3 books, which were balanced for it. Through 0.17 they played to 5.5 points on the v2 books, which are refused at any other handicap: a run on them passes `HANDICAP_HALF_POINTS=11` too ([Balanced Books](#balanced-books), [runner.md](runner.md#eval-mode)). The ledger records each run's handicap in its last column, `handicap_half_points`, and a result at one handicap cannot be compared with one at the other.
 
 The gate uses a generalized sequential probability ratio test with normalized-Elo hypotheses. Each opening pair contributes one of five candidate score rates: `0`, `0.25`, `0.5`, `0.75`, or `1`; the quarter-score bins occur when one game of a pair is a draw, which a handicap of a whole number of points allows. `accept_alt` crosses the upper log-likelihood boundary, `accept_null` crosses the lower boundary, and `continue` means the game budget ended without either crossing. The existing anytime-valid betting confidence sequence and evidence against an even score are still reported, but they do not control the gate decision.
 
@@ -138,7 +138,7 @@ NEW=build/by-commit/NEW_BUILD_ID/release
   --base-engine minimax/poe2_minimax \
   --preset release \
   --kind comparison \
-  --opening-book eval/openings/holdout-v2.txt \
+  --opening-book eval/openings/holdout-v3.txt \
   --shuffle-openings \
   --games 2000 \
   --workers 6 \
@@ -150,7 +150,14 @@ Without `--sequential-stop` every game is played. A comparison describes a diffe
 
 ## Opening Suites
 
-Each corpus is divided into a development book and a holdout book. `eval-smoke` uses the development book and `eval-gate` the holdout book of the balanced corpus ([Balanced Books](#balanced-books)):
+Each corpus is divided into a development book and a holdout book. `eval-smoke` uses the development book and `eval-gate` the holdout book of the balanced corpus for 7 points ([Balanced Books](#balanced-books)):
+
+```text
+eval/openings/development-v3.txt
+eval/openings/holdout-v3.txt
+```
+
+The balanced corpus for 5.5 points, the default through 0.17, stays committed. Every gate and comparison up to 0.18.0 used it, and the training recipes from before then name it:
 
 ```text
 eval/openings/development-v2.txt
@@ -164,7 +171,7 @@ eval/openings/development.txt
 eval/openings/holdout.txt
 ```
 
-A score on one corpus cannot be compared with a score on the other: the same difference between two engines shows as about twice the normalized Elo on the balanced books. Every row of `eval/results.csv` names its book and the book's digest, and every row of `models/index.csv` and `models/comparisons.csv` names its book.
+A score on one corpus cannot be compared with a score on another: the same difference between two engines shows as about twice the normalized Elo on the balanced books as on the rule-generated ones, and the v2 and v3 books are played to different handicaps. Every row of `eval/results.csv` names its book and the book's digest, and every row of `models/index.csv` and `models/comparisons.csv` names its book.
 
 Regenerate both rule-generated books atomically with:
 
@@ -198,31 +205,81 @@ make eval-gate BASE=build/by-commit/BASE_BUILD_ID/release/engines/poe2_greedy NE
 
 ### Balanced Books
 
-In the rule-generated books the opening often decides the game: the first player's mean final lead varies by about 8.6 points from one opening to another, so in matches between two close engines only about 7% of side-swapped pairs are won twice by the same engine. The other pairs say nothing about which engine is stronger. The balanced books keep only openings that a fixed-node search predicts to be close to even:
+In the rule-generated books the opening often decides the game: the first player's mean final lead varies by about 8.6 points from one opening to another, so in matches between two close engines only about 7% of side-swapped pairs are won twice by the same engine. The other pairs say nothing about which engine is stronger. The balanced books keep only openings that a fixed-node search predicts to be close to even at the handicap they are played to:
 
 ```text
-eval/openings/development-v2.txt
-eval/openings/holdout-v2.txt
-eval/openings/balance-correction-v2.txt
+eval/openings/development-v3.txt
+eval/openings/holdout-v3.txt
+eval/openings/balance-correction-v3.txt
 ```
 
-They are the default books of `eval-gate`, `eval-smoke`, and training recipes that name no book. The gate's alternative stays at 20 normalized Elo, which on these books is a difference about half as large as on the rule-generated ones: a gate accepts a real improvement about 2.3 times sooner, takes as long as before to reject a change with no effect, and passes smaller gains. `SEQUENTIAL_ALT=40` is the same real difference as 20 was on the rule-generated books.
+The v3 books are balanced for 7 points, the game's handicap, and are the default books of `eval-gate` and `eval-smoke` since 0.18.0. The v2 books, `development-v2.txt`, `holdout-v2.txt`, and `balance-correction-v2.txt`, are balanced for 5.5 points, the game's handicap through 0.17; they were those defaults until then and remain the books of training recipes that name none. A book's header names its handicap (`# handicap_half_points=14`; a balanced book without the line, as the v2 books, is for 11), and eval and series refuse to play it to another ([runner.md](runner.md#eval-mode)). The gate's alternative stays at 20 normalized Elo, which on the v2 books was a difference about half as large as on the rule-generated ones: a gate accepted a real improvement about 2.3 times sooner, took as long as before to reject a change with no effect, and passed smaller gains. `SEQUENTIAL_ALT=40` was the same real difference as 20 on the rule-generated books.
 
 `poe2_runner openings generate-balanced` builds both books:
 
-1. Candidates are every 2-ply position and, for each deeper length, random legal lines under the score-gap rule of the rule corpus, drawn from a stream of their own seeded by `--seed` and the length. Positions equal under the 8 board symmetries are one position, within each book and across the two.
-2. Each candidate is searched by the engine for a fixed node budget, after `newgame` so the table starts empty. The score, in half-points from the side to move, already includes the handicap, which is 5.5 points, the game's through 0.17, whatever the game's is now: the books and the correction are for games to 5.5 points.
-3. The raw search over-rates the first player, by about 3 points at 2 to 6 plies and about 1 point at 8 to 14. A per-length line, lead = intercept + slope × points, maps the score to the first player's expected final lead after the handicap. Without it the kept openings would be won by the first player only about 28% of the time.
-4. A candidate passes when the predicted lead is below `--threshold` points in size (default 2). Each book keeps every passing 2-ply opening, of which there are only about 60, and the first `--per-length` passing openings of each deeper length in stream order.
-5. An opening that is in a previous book stays on that book's side, so the new holdout book has no position the development book exposed to tuning, and the new development book has none from the holdout book. Every 2-ply position is in one of the previous books, so 2-ply openings keep their old side. Other openings are split by a hash of the seed and the position.
+1. Candidates are every 2-ply position and, for each deeper length, lines from the sources `--sources` names, each drawn from a stream of its own seeded by `--seed` and the length:
+   - `random` (the default, and the v2 books' only source): random legal lines under the score-gap rule of the rule corpus.
+   - `plausible`: lines an engine might play. At each ply the engine searches every distinct move (moves that turn or mirror into each other once) for `--plausible-nodes` nodes (10,000), after clearing its table at the line's start, and the line plays a move drawn uniformly from the best `--plausible-moves` (4) whose scores are within `--plausible-window` points (2) of the best. The score-gap rule applies to the finished line. Lines are drawn in batches until the length's quota is filled or 1,000 lines in a row add no new position: at 4 plies there are only about 113 plausible positions.
 
-The correction comes from match results. `poe2_runner openings fit-balance` reads the `games.csv` of each finished run, takes each opening's mean final lead over its normal games, searches the opening the same way, and fits the line for each length by least squares. It writes the constants together with the engine version, the net, how the engine searches a node budget ([nets.md](nets.md)), the node budget, and the table size, since the constants only hold for that search; `generate-balanced` takes the node budget and table size from the file and refuses an engine that plays another net or searches a node budget another way. Both commands give the same output for any `--workers`.
+   Positions equal under the 8 board symmetries are one position, within each book, across the two, and across the sources.
+2. Each candidate is searched by the engine for a fixed node budget, after `newgame` so the table starts empty. The score, in half-points from the side to move, includes the handicap the correction was fitted at, which the books are then balanced for.
+3. A per-length line, lead = intercept + slope × points, maps the score to the first player's expected final lead after the handicap. For the v2 books, searched by v0.3.2 with `run1/g002`, the raw search over-rated the first player by about 3 points at 2 to 6 plies and about 1 point at 8 to 14, and without the line the kept openings would have been won by the first player only about 28% of the time. For the v3 books, searched with `run2/g000`, it hardly does: the intercepts are within 0.3 points of 0 and the slopes 0.90 to 0.97.
+4. A candidate passes when the predicted lead is below `--threshold` points in size (default 2). Each book keeps every passing 2-ply opening, of which there are only about 60, and at each deeper length the first `--per-length` passing openings, shared evenly among the sources, in stream order. Plausible lines are drawn first, and random lines make up whatever share they leave unfilled. The header gives each length's count of openings and candidates by source, and each opening line ends with its source.
+5. An opening that is in a previous book (`--previous-development` and `--previous-holdout`, each as often as needed) stays on that book's side, so a new holdout book has no position a development book exposed to tuning, and a new development book has none from a holdout book. Every 2-ply position is in one of the rule-generated books, so 2-ply openings keep their old side. Other openings are split by a hash of the seed and the position.
 
-`fit-balance` also checks the rule on openings it did not fit: it fits on half of the openings, split by position hash, and reports on the other half the bias of the corrected prediction by length, the share of openings kept, the share of outright pairs on kept and on all openings, and how often the first player won on kept openings. The file records this check. For `balance-correction-v2.txt`, fitted on 18 matches on `development.txt` (40,998 games, 8,451 openings) between v0.3.2 builds playing `run1/g002`: the rule kept 20.4% of held-out openings, outright pairs were 27.2% on kept openings against 7.8% on all, and the first player won 48.9% of games on kept openings.
+The correction comes from match results. `poe2_runner openings fit-balance` reads the `games.csv` of each finished run, takes each opening's mean final lead over its normal games, searches the opening the same way, and fits the line for each length by least squares. The runs must all be played to one handicap, which the correction records (as `handicap_half_points` when it is not 11) and searches at. It writes the constants together with the engine version, the net, how the engine searches a node budget ([nets.md](nets.md)), the node budget, and the table size, since the constants only hold for that search; `generate-balanced` takes the node budget, table size, and handicap from the file and refuses an engine that plays another net or searches a node budget another way. Both commands give the same output for any `--workers`.
 
-Each book's header records the seed, the engine version and net the correction was fitted with, how that engine searched a node budget when it is not the first way, the node budget, the table size, the correction file with its digest and constants, the threshold, the quota, the previous books with their digests, and for each length the number of openings kept, of candidates searched, and of openings inherited from a previous book. Each opening line ends with its search score and predicted lead as a comment.
+`poe2_runner openings generate-candidates` writes the openings to play for a correction: every 2-ply position and `--per-length` unfiltered lines at each deeper length, shared among `--sources` (`random,plausible` by default) as in a balanced book, each line ending with its source.
 
-Regenerate both books byte for byte from the root of a checkout of the `v0.4.0` tag (about 3 minutes with 8 workers; the paths are recorded as given, so use these):
+`fit-balance` also checks the rule on openings it did not fit: it fits on half of the openings, split by position hash, and reports on the other half the bias of the corrected prediction by length, the share of openings kept, the share of outright pairs on kept and on all openings, and how often the first player won on kept openings. The file records this check.
+
+- `balance-correction-v2.txt` was fitted on 18 matches on `development.txt` (40,998 games, 8,451 openings) between v0.3.2 builds playing `run1/g002` at 100 ms a move: the rule kept 20.4% of held-out openings, outright pairs were 27.2% on kept openings against 7.8% on all, and the first player won 48.9% of games on kept openings.
+- `balance-correction-v3.txt` was fitted on one match of the minimax of 0.17.1 (`run2/g000`) against itself, to 7 points at 600,000 nodes a move, about the nodes of a 100 ms move, on 6,315 candidates of `generate-candidates` (seed 20261214, 1,000 lines a length from 4 to 14 plies, half of each source, and the 315 2-ply openings): 12,630 games. A fixed node count makes the games the same on any machine and under any load, and so the two games of a pair are one game played twice, which makes the check's share of outright pairs 0. The rule kept 42.7% of held-out openings, its bias was +0.06 points (standard error 0.03), and the first player scored 53.5% on kept openings (41.6% wins and 23.8% draws). Plausible lines passed far more often than random ones (74% against 21%) and ended in more draws (17 to 24% against 3 to 6%); the line predicted their leads 0.14 points too low and random lines' 0.11 too high ([research log](research-log.md), 2026-12-14).
+
+Each book's header records the seed, the sources and the plausible lines' settings when there are plausible lines, the engine version and net the correction was fitted with, how that engine searched a node budget when it is not the first way, the handicap when it is not 11, the node budget, the table size, the correction file with its digest and constants, the threshold, the quota, the previous books with their digests, and for each length the number of openings kept, of candidates searched, and of openings inherited from a previous book. Each opening line ends with its search score and predicted lead as a comment, and its source when the book has plausible lines.
+
+Regenerate the v3 books byte for byte from the root of a checkout of the `v0.18.0` tag (about 13 minutes with 12 workers; the correction's and previous books' paths are recorded as given, so use these):
+
+```bash
+cmake --preset release && cmake --build --preset release
+build/release/runner/poe2_runner openings generate-balanced \
+  --development-out eval/openings/development-v3.txt \
+  --holdout-out eval/openings/holdout-v3.txt \
+  --correction eval/openings/balance-correction-v3.txt \
+  --engine build/release/engines/minimax/poe2_minimax \
+  --plies 2,4,6,8,10,12,14 \
+  --per-length 660 \
+  --threshold 2 \
+  --max-score-gap 4 \
+  --seed 20261215 \
+  --sources random,plausible \
+  --previous-development eval/openings/development.txt \
+  --previous-development eval/openings/development-v2.txt \
+  --previous-holdout eval/openings/holdout.txt \
+  --previous-holdout eval/openings/holdout-v2.txt \
+  --workers 12
+```
+
+The v3 correction's games were played on these openings, from the same checkout:
+
+```bash
+build/release/runner/poe2_runner openings generate-candidates \
+  --out fit-candidates.txt \
+  --engine build/release/engines/minimax/poe2_minimax \
+  --plies 2,4,6,8,10,12,14 \
+  --per-length 1000 \
+  --max-score-gap 4 \
+  --seed 20261214 \
+  --workers 12
+build/release/runner/poe2_runner eval \
+  --new-build build/release --base build/release \
+  --new-engine minimax/poe2_minimax --base-engine minimax/poe2_minimax \
+  --opening-book fit-candidates.txt --shuffle-openings --games 12630 \
+  --workers 12 --go-nodes 600000 --timeout-ms 10000 \
+  --handicap-half-points 14 --kind balance-fit --no-ledger
+```
+
+Regenerate the v2 books byte for byte from the root of a checkout of the `v0.4.0` tag (about 3 minutes with 8 workers):
 
 ```bash
 cmake --preset release && cmake --build --preset release
@@ -241,7 +298,7 @@ build/release/runner/poe2_runner openings generate-balanced \
   --workers 8
 ```
 
-The engine must be one whose fixed-node search matches v0.3.2 with `run1/g002`; v0.4.0 is the last release whose search does. Later builds reduce late moves in fixed-node searches too and would score the candidates differently, so the command refuses them for this correction. The books stay in use as they are: a gate reads the file and never regenerates it. Refit the correction from finished matches on the development book, for example when the champion's net changes, and give the new correction and books new names so earlier results stay comparable:
+The v2 correction needs an engine whose fixed-node search matches v0.3.2 with `run1/g002`; v0.4.0 is the last release whose search does, and the command refuses later builds for it. The v3 correction needs an engine that plays `run2/g000` and searches a node budget the second way, as 0.18.0 does. The books stay in use as they are: a gate reads the file and never regenerates it. Refit the correction from finished matches on candidate openings, for example when the champion's net changes, and give the new correction and books new names so earlier results stay comparable:
 
 ```bash
 build/release/runner/poe2_runner openings fit-balance \
@@ -250,7 +307,7 @@ build/release/runner/poe2_runner openings fit-balance \
   --nodes 200000 \
   --hash-mb 16 \
   --workers 8 \
-  --out eval/openings/balance-correction-v3.txt
+  --out eval/openings/balance-correction-v4.txt
 ```
 
 `--run` accepts only directories with a `summary.json`, so unfinished runs are not read. Only lengths with at least `--min-openings` fitted openings (default 30) get constants.
@@ -307,7 +364,7 @@ NEW_BUILD=build/by-commit/NEW_BUILD_ID/release
   --new-engine poe2_greedy \
   --base-engine poe2_random_legal \
   --base-engine-args '--seed 1' \
-  --opening-book eval/openings/holdout-v2.txt \
+  --opening-book eval/openings/holdout-v3.txt \
   --shuffle-openings \
   --games 2000 \
   --workers 8 \

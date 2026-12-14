@@ -125,10 +125,14 @@ TEST_CASE("a balanced book is played only to the handicap it was balanced for", 
           "malformed", "# generator=search-balanced-corpus\n# handicap_half_points=x\na1 b1\n"),
       std::invalid_argument);
 
-  for (const std::string_view name : {"development-v2.txt", "holdout-v2.txt"}) {
+  for (const auto& [name, handicap] :
+       {std::pair{"development-v2.txt", poe2::kReferenceHandicapHalfPoints},
+        std::pair{"holdout-v2.txt", poe2::kReferenceHandicapHalfPoints},
+        std::pair{"development-v3.txt", poe2::kStandardHandicapHalfPoints},
+        std::pair{"holdout-v3.txt", poe2::kStandardHandicapHalfPoints}}) {
     const poe2::match_runner::OpeningBook book = poe2::match_runner::load_opening_book(
         (std::filesystem::path{POE2_SOURCE_DIR} / "eval" / "openings" / name).string());
-    REQUIRE(book.balanced_for_half_points == poe2::kReferenceHandicapHalfPoints);
+    REQUIRE(book.balanced_for_half_points == handicap);
   }
 }
 

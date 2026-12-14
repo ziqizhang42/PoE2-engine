@@ -26,10 +26,30 @@
   winning at 7 points are rough early in a game.
 - The results ledger records each run's handicap in a new last column, `handicap_half_points`, and
   `eval` writes it at any handicap; the rows from before get 11, 5.5 points, which they were all
-  played to. An eval run to a handicap other than 5.5 points names it in its manifest and run ID.
-  A balanced book is played only to the handicap it was balanced for, which its header names, and
-  one that names none was balanced for 5.5 points, so the balanced books refuse 7. `make eval-gate`
-  and `make eval-smoke` still play to 5.5 points on them ([docs/evaluation.md](docs/evaluation.md)).
+  played to. An eval run to a handicap other than 5.5 points names it in its manifest and run ID
+  ([docs/evaluation.md](docs/evaluation.md#saved-runs)).
+
+### Opening books
+
+- New balanced books for 7 points, `development-v3.txt` and `holdout-v3.txt`, are the books of
+  `make eval-gate` and `make eval-smoke`, which now play to 7 points (`HANDICAP_HALF_POINTS=14`).
+  Half of each length's 660 openings from 6 plies on come from plausible lines, each move drawn from
+  the best few of a short search, and half from random lines as before; at 4 plies, where there are
+  only about 113 plausible positions, random lines fill the rest. Their correction,
+  `balance-correction-v3.txt`, was fitted on 12,630 games of 0.17.1's minimax against itself to 7
+  points, and is close to no correction at all: the current search hardly over-rates the first
+  player, where v0.3.2's did by 3 points. On held-out openings its bias was +0.06 points, and the
+  first player scored 53.5% on the openings it keeps
+  ([docs/evaluation.md](docs/evaluation.md#balanced-books), [research log](docs/research-log.md),
+  2026-12-14). A score on them cannot be compared with one on the v2 books.
+- A balanced book names the handicap it was balanced for in its header, one without the line was
+  balanced for 5.5 points, and `eval` and `series` refuse to play it to another, so the v2 books
+  play only to 5.5 points (`HANDICAP_HALF_POINTS=11`).
+- The opening tools work at any handicap: `fit-balance` reads it from the runs' manifests and
+  records it in the correction, and `generate-balanced` balances for the correction's.
+  `generate-balanced` takes `--sources random,plausible` and the plausible lines' settings, keeps a
+  quota for each length and source, and takes several previous books a side.
+  `generate-candidates` writes the unfiltered openings to play for a correction.
 - MCTS self-play can draw each game's handicap from a range: `poe2_mcts_data` takes
   `--handicap-min-half-points` and `--handicap-max-half-points` (0 through 100, both 11 by
   default), plays and judges each game to its handicap, and records it in a byte that was reserved,

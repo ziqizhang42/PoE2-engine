@@ -4,6 +4,66 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-14: which openings are even at 7 points, and are plausible lines better candidates?
+
+The game moved to 7 points, and the v2 books were balanced for 5.5 with a correction fitted on
+v0.3.2's timed matches with `run1/g002`, so the gates needed new books. The owner chose
+candidates half from random lines, as before, and half from plausible lines, moves an engine might
+play: at each ply every distinct move searched for 10,000 nodes, and one drawn from the best 4
+within 2 points of the best. Quotas are kept by length and source, and the window stays 2 points
+([evaluation.md](evaluation.md#balanced-books)).
+
+**Plausible positions are few early.** At 4 plies the plausible lines reach only 113 distinct
+positions before 1,000 lines in a row add none; from 6 plies on they reached the 500 a length the
+fit asked for, and the 876 to 964 a length the two books searched.
+
+**The fit.** Minimax at 1e83a01 (0.17.1's search, `run2/g000`) played itself to 7 points at
+600,000 nodes a move on 6,315 candidates (`generate-candidates`, seed 20261214): the 315 2-ply
+openings and 1,000 lines a length from 4 to 14 plies, half of each source (at 4 plies 113 plausible
+and 887 random). A fixed node count was chosen over 100 ms a move so that the games do not depend on
+the machine's load; with it the two games of a pair are the same game. Leads are the first
+player's final lead after 7 points, one game an opening:
+
+| Plies | Source | Openings | Mean lead | First player wins | Draws |
+|---|---|---:|---:|---:|---:|
+| 2 | every opening | 315 | +0.39 | 49.5% | 12.7% |
+| 4 | plausible | 113 | +1.12 | 58.4% | 23.9% |
+| 4 | random | 887 | +0.78 | 53.8% | 4.6% |
+| 6 | plausible | 500 | +1.08 | 58.6% | 17.0% |
+| 6 | random | 500 | +0.28 | 46.4% | 6.0% |
+| 8 | plausible | 500 | +0.81 | 54.2% | 19.2% |
+| 8 | random | 500 | +1.36 | 53.2% | 3.6% |
+| 10 | plausible | 500 | +0.50 | 48.2% | 22.0% |
+| 10 | random | 500 | +0.92 | 51.4% | 3.2% |
+| 12 | plausible | 500 | +0.48 | 49.4% | 19.8% |
+| 12 | random | 500 | +1.26 | 51.0% | 3.2% |
+| 14 | plausible | 500 | +0.34 | 45.0% | 20.8% |
+| 14 | random | 500 | +1.82 | 52.4% | 3.0% |
+
+**The search no longer over-rates the first player.** `fit-balance` at 200,000 nodes gave
+intercepts within 0.31 points of 0 and slopes 0.90 to 0.97 at every length, where v2's intercepts
+were -3.1 to -2.3 points at 2 to 6 plies. On held-out openings the corrected prediction's bias was
++0.06 points (standard error 0.03, residual spread 1.43 points), the window kept 42.7% of them, and
+the first player scored 53.5% on those (41.6% wins, 23.8% draws).
+
+**By source** (the correction applied to every fitted opening, so in sample):
+
+| Source | Openings | Bias of the prediction | Kept within 2 points | First player's score on kept |
+|---|---:|---:|---:|---:|
+| plausible | 2,613 | -0.14 (0.02) | 73.6% | 58.0% |
+| random | 3,387 | +0.11 (0.03) | 21.3% | 46.8% |
+| 2-ply | 315 | +0.00 (0.09) | 39.4% | 61.7% |
+
+The books then searched 436 to 495 plausible candidates for 330 openings of a length and book, and
+1,327 to 2,352 random ones.
+
+**Conclusions.** One correction a length serves both sources: their biases are a tenth of the
+window. Plausible lines are three and a half times as likely to be even, and their games are drawn
+four to six times as often, which is what lines an engine would play should look like, but a drawn
+pair says nothing about which engine is stronger. Whether the v3 books separate engines sooner than
+v2's did is not measured, and cannot be read from gates at the two handicaps; a match of two
+engines of known difference on each source's openings would answer it.
+
 ## 2026-12-14: what is the empty board worth with best play?
 
 The rules give Player 2 5.5 points without a measurement behind them, and the balanced books keep
