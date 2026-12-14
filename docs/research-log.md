@@ -25,6 +25,8 @@ Simulations a second, medians of 10 searches of 1 s, 256 MiB tree, the three bui
 
 Two, four, and eight threads now run 1.36, 2.0, and 2.4 to 2.5 times one thread's simulations, 3 to 13% more than at 5418b32, and 1.5, 1.35, and 1.1 to 1.2 times 0.17.0's threads.
 
+Its gate against 5418b32 (`000333-6a36f5823cb2` against `000331-5418b32cfc77`), on one thread as gates are: 1,004 to 996, 50.2% (49.5% to 50.9%), undecided after all 2,000 games, as for a search that is the same. Four threads against 0.17.0's four threads (`000324-de89c881381e`), 400 games at 100 ms on the shuffled `holdout-v2` book, 2 at a time, nothing in the ledger: 207 to 193, 51.7% (47.5% to 56.2%), an estimated 23 normalized Elo.
+
 Not kept or not tried:
 
 - Pruning on all threads at once. Its sweeps already run near the memory's speed, and compacting the tree in place cannot be split among threads without a second copy or a sequential step, so the gain was estimated at about 4% on four threads, for a change that every pruning would depend on.

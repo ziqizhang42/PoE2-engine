@@ -4,7 +4,7 @@
 
 1. Set the repository version in `CMakeLists.txt` and update `CHANGELOG.md`. The training tools read their version from `CMakeLists.txt`.
 
-   - The middle number is for new capabilities in the engine or tools. The last is for a release without them: a bug fix or a new built-in net.
+   - The middle number is for new capabilities in the engine or tools. The last is for a release without them: a bug fix, a new built-in net, or a speed-up that returns the same results, as in 0.17.1.
    - `poe2-train handoff --apply` already raised the last number when it installed a net ([nets.md](nets.md#the-built-in-net)), so two engines with different built-in nets never share a version. Prefer installing a net on a tagged release, so that the next release changes only the net.
    - The release section's heading names the version, the date, and the built-in net, as in `## 0.3.1 - 2026-11-17 · net run1/g001`. Since MCTS got a built-in net of its own in 0.17.0, the heading names it after minimax's: `## 0.17.0 - 2026-12-13 · net run2/g000 · mcts net mcts2/g000`.
    - When the release holds more than one gated change, play and record one comparison against the previous release ([evaluation.md](evaluation.md#release-comparison)) and quote it in the release section.
