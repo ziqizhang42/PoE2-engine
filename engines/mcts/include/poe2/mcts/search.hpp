@@ -212,7 +212,10 @@ class Nodes final {
  private:
   Node* nodes_;
   std::size_t capacity_;
-  std::size_t size_ = 0;
+  // On a cache line of its own: threads claim places with every position they add, and each
+  // claim took the line from the others, which read the nodes' address beside it with every node
+  // they touched (64 bytes, the line of x86-64 and of this machine's Arm and WebAssembly hosts).
+  alignas(64) std::size_t size_ = 0;
 };
 
 using TreeNodes = Nodes<TreeNode>;

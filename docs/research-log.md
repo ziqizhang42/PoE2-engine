@@ -4,6 +4,35 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-14: why did MCTS's threads gain less from the speed-up than one thread, and what can be removed?
+
+Most of a simulation on threads goes to moving the tree's cache lines from core to core, which the speed-up did not touch, and two costs of the threads alone could go. Counted with `perf stat` over 3 million simulations of PUCT with its net after `d4 c3` (256 MiB tree, the speed-up's commit 5418b32), a simulation took 19.7 thousand instructions in 5.8 thousand cycles on one thread and 23.1 thousand in 11.5 thousand cycles on four. Loads served by another core's cache or by L3 (`ls_dmnd_fills_from_sys.local_ccx`) rose from 5 a simulation to 68, which at about 90 cycles each is the difference. Every simulation writes the visits and the result of each node on its path, so the next thread through those nodes, or through their siblings while it chooses among them, fetches the lines from the core that wrote them. UCB1 with random playouts, which adds one node a simulation and plays out longer, took 38 such loads a simulation and ran 2.5 times one thread's simulations on four. AMD's instruction-based sampling of four threads showed three costs of their own:
+
+- the threads sorted a position's children by prior when they added them, 8% of their samples, where one thread sorts them only when it comes back, which most positions never see (1.6% of one thread's samples);
+- each claim of places in the tree took the cache line that also held the address of the nodes, which every thread reads with every node it touches;
+- pruning, which the calling thread does alone while the others wait, took 0.28 to 0.30 s of every 3 million simulations on 2, 4, and 8 threads and on 64 and 256 MiB trees: 16% of the time on four threads and 21% on eight. It reads the whole tree three times, for the histogram of visits (30% of it), the marking (30%), and the compaction (40%), each at about 1.2 ms for 64 MiB, close to the memory's speed.
+
+Kept: the threads add a position's children unsorted, with the one of highest prior first, as one thread does, and the first thread to come back once that child has a visit sorts the others, marking the node as a thread adding children does, so that the others judge it by the net meanwhile; and the count of the tree's nodes has a cache line of its own. One thread runs the same instructions as before, to the last digit over 3 million simulations, and returns what 0.17.0 returns: the 614 native searches and the 108 late positions in 9 settings, new and continued, in the release and the debug build, and the package's 5,128 analyses. `make tsan-check` passed, and the threads' tests 30 times in each build.
+
+Simulations a second, medians of 10 searches of 1 s, 256 MiB tree, the three builds taking turns:
+
+| Threads | `d4 c3`, 0.17.0 | 5418b32 | now | 10 stones, 0.17.0 | 5418b32 | now |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.493M | 0.907M | 0.906M | 0.509M | 0.958M | 0.963M |
+| 2 | 0.812M | 1.090M | 1.229M | 0.878M | 1.206M | 1.308M |
+| 4 | 1.334M | 1.651M | 1.812M | 1.456M | 1.810M | 1.945M |
+| 8 | 1.880M | 2.090M | 2.257M | 2.036M | 2.239M | 2.306M |
+
+Two, four, and eight threads now run 1.36, 2.0, and 2.4 to 2.5 times one thread's simulations, 3 to 13% more than at 5418b32, and 1.5, 1.35, and 1.1 to 1.2 times 0.17.0's threads.
+
+Not kept or not tried:
+
+- Pruning on all threads at once. Its sweeps already run near the memory's speed, and compacting the tree in place cannot be split among threads without a second copy or a sequential step, so the gain was estimated at about 4% on four threads, for a change that every pruning would depend on.
+- Marking the kept nodes during the histogram with the previous pruning's threshold, redone when the threshold differs: consecutive thresholds were the same about half the time, so it would save about 15% of pruning.
+- Writing the vector code that compares children once for every target, a class of 1, 2, or 4 doubles over the intrinsics, instead of separately for AVX2, SSE2, and WebAssembly: in four forms it ran 0.3 to 2.1% more cycles on one thread over 3 million simulations, with the same number of operations dispatched (different registers and branches), so the separate versions stay.
+
+What remains is the moving of lines: 44, 66, and 110 loads from other cores a simulation on 2, 4, and 8 threads, against 4.9 on one. A layout that keeps the visits apart from the rest of a node would not reduce it much, since a thread fetches every line another has written since, however the nodes are packed.
+
 ## 2026-12-13: where did MCTS spend its time, and how much faster can it search with the same results?
 
 Profiled natively on 0.17.0 (`perf record`, one thread, 64 MiB tree, searches of 1 s), PUCT with its net spent 58% of its time choosing children, comparing every child of each node on its way down with scalar divisions, the unvisited ones too; 12 to 17% making moves in a copy of the position; 11 to 12% in the net; 4 to 7% pruning; and 2 to 3% in `exp`. UCB1 with random playouts spent 73% choosing children, each square root a library call because it may set `errno`, and about 7% each playing out and making moves. In WebAssembly there was one more cause. Link-time optimization and Binaryen had inlined both searches into `Analyzer::analyze`, one function of 214 KB (the next largest is 18 KB), which browsers run unoptimized for much of a search on a new engine: Node's first search of a new engine ran 0.337M simulations a second, 0.420M once optimized, and 0.320M with its baseline compiler alone. The harness creates a new engine for every search, as a site does for its first analysis.

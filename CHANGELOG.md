@@ -4,7 +4,7 @@
 
 ### MCTS engine
 
-- MCTS searches faster, with the same results at a fixed number of simulations: natively on one thread, PUCT with the built-in net runs 1.9 times 0.17.0's simulations a second (0.97 million after `d4 c3`), UCB1 with random playouts 1.4 times (1.45 million), and four threads with the net 1.25 times. It goes down the tree on the board's bits, judges a leaf by the net from them, orders a node's children by prior only when the node is reached again, and compares children with vector instructions ([research log](docs/research-log.md)).
+- MCTS searches faster, with the same results at a fixed number of simulations: natively on one thread, PUCT with the built-in net runs 1.9 times 0.17.0's simulations a second (0.97 million after `d4 c3`), UCB1 with random playouts 1.4 times (1.45 million), and two, four, and eight threads with the net 1.5, 1.35, and 1.1 to 1.2 times. It goes down the tree on the board's bits, judges a leaf by the net from them, orders a node's children by prior only when the node is reached again, on threads too, and compares children with vector instructions; threads no longer pass between them the cache line that holds the tree's address with every place they take in it ([research log](docs/research-log.md)).
 
 ### Browser package
 

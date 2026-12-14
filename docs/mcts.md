@@ -238,8 +238,13 @@ mean, which a child not yet visited counts. A position's children are added by t
 reach it: it marks the node with a compare-and-swap, asks the net, takes the places of all the
 children in a row with another compare-and-swap, writes them, and links them to the node last,
 with release. A thread that reaches the node before the link judges it by the net, as a node whose
-children did not fit is judged. The node's move, its number of children, and its draws share one
-64-bit word, so that the count is set, and a draw added, atomically, and a node still takes 32
+children did not fit is judged. The children are written as one thread writes them, unsorted with
+the one of highest prior first, and the first thread to come back once that child has a visit
+sorts the others: it marks the node as the adding thread did, sorts, records with release that
+they are sorted, and unmarks the node, while other threads judge the node by the net. Sorting
+every position's children when they are added cost the threads a twelfth of their time, most of it
+for positions never reached again. The node's move, its number of children, and its draws share
+one 64-bit word, so that the count is set, and a draw added, atomically, and a node still takes 32
 bytes. The calling thread prunes the tree when a thread found no room, or when the room left might
 not hold a position's children, the point at which one thread prunes. Through 0.16.0 PUCT searched
 on one thread.
@@ -388,8 +393,10 @@ against the one before: [mcts-training.md](mcts-training.md).
 With its built-in net, PUCT runs 0.97 million simulations a second on one thread after `d4 c3`
 and 1.02 million after 10 stones, and UCB1 with random playouts 1.45 and 1.40 million (the release
 build on the development machine, searches of one second, 64 MiB tree, 2026-12-13; 0.17.0 ran
-0.52, 0.54, 1.00, and 1.00 million, with the same results at a fixed number of simulations). Four
-threads with the net run 1.66 and 1.81 million ([research log](research-log.md), 2026-12-13).
+0.52, 0.54, 1.00, and 1.00 million, with the same results at a fixed number of simulations). Two,
+four, and eight threads with the net run 1.23, 1.81, and 2.26 million after `d4 c3` and 1.31, 1.95,
+and 2.31 million after 10 stones, 1.36, 2.0, and 2.4 to 2.5 times one thread on the same 256 MiB
+tree ([research log](research-log.md), 2026-12-14).
 
 Earlier, on 2026-12-09, the release build ran 0.61 to 0.83 million simulations a second on one
 thread with playouts. With minimax's net as its value it ran 0.23 to 0.34 million from the empty

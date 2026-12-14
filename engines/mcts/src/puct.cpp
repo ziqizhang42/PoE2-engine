@@ -25,7 +25,7 @@ namespace poe2::mcts::detail {
 
 namespace {
 
-// The first child of a node whose children a thread is adding: until they are published, other
+// The first child of a node whose children a thread is adding or sorting: until it is done, other
 // threads judge the node as a leaf.
 inline constexpr std::uint32_t kAddingChildren = kNoNode - 1;
 
@@ -164,7 +164,11 @@ class PuctSearch final {
 
     for (Children children = children_now(node); children.count != 0;
          children = children_now(node)) {
-      node = select_child_on_threads(node, children);
+      const std::uint32_t child = select_child_on_threads(node, children);
+      if (child == kNoNode) {
+        break;
+      }
+      node = child;
       std::atomic_ref<std::uint64_t>{nodes_[node].visits}.fetch_add(1, std::memory_order_relaxed);
       bits[static_cast<std::size_t>(mover)] |= Bitboard{1} << shared_move_index(node);
       mover ^= 1;
@@ -427,8 +431,9 @@ class PuctSearch final {
     return Children{.first = node.first_child, .count = node.child_count()};
   }
 
-  // While threads may be adding children. A node's first child is published last, with release,
-  // so a thread that reads it with acquire sees the count and the children whole.
+  // While threads may be adding or sorting children. A node's first child is published last,
+  // with release, so a thread that reads it with acquire sees the count and the children whole;
+  // the mark that they are sorted is published with release too, after the sorted children.
   [[nodiscard]] Children children_now(std::uint32_t node) const noexcept {
     PuctNode& shared = nodes_[node];
     const std::uint32_t first =
@@ -436,7 +441,8 @@ class PuctSearch final {
     if (first >= kAddingChildren) {
       return {};
     }
-    const std::uint64_t packed = load(shared.move_children_draws);
+    const std::uint64_t packed =
+        std::atomic_ref<std::uint64_t>{shared.move_children_draws}.load(std::memory_order_acquire);
     return Children{.first = first,
                     .count = static_cast<std::uint32_t>((packed >> PuctNode::kChildCountShift) &
                                                         PuctNode::kChildCountMask),
@@ -468,7 +474,8 @@ class PuctSearch final {
     if (expand) {
       const auto first = static_cast<std::uint32_t>(nodes_.size());
       nodes_[node].set_children(first, children);
-      add_children_unsorted(eval, first);
+      add_children_unsorted(eval, first,
+                            [this](const PuctNode& child) { nodes_.push_back(child); });
     }
     return judge_by_net(eval.value_logit, side_to_move);
   }
@@ -497,11 +504,10 @@ class PuctSearch final {
         full_.store(true, std::memory_order_relaxed);
       } else {
         std::uint32_t index = first;
-        add_children_sorted(
-            eval, [this, &index](const PuctNode& child) { nodes_.write(index++, child); });
+        add_children_unsorted(
+            eval, first, [this, &index](const PuctNode& child) { nodes_.write(index++, child); });
         std::atomic_ref<std::uint64_t>{nodes_[node].move_children_draws}.fetch_or(
-            (std::uint64_t{count} << PuctNode::kChildCountShift) | PuctNode::kChildrenSortedBit,
-            std::memory_order_relaxed);
+            std::uint64_t{count} << PuctNode::kChildCountShift, std::memory_order_relaxed);
         first_child.store(first, std::memory_order_release);
       }
     }
@@ -520,15 +526,17 @@ class PuctSearch final {
     return Judgement{.player_one_win = side_to_move == Player::kOne ? chance : 1.0 - chance};
   }
 
-  // Adds a position's children without sorting, placing the highest-prior child (lowest square on
-  // tie) at `first`. The remaining children are sorted lazily on the second selection.
-  void add_children_unsorted(const LeafEvaluation& eval, std::uint32_t first) {
+  // Gives `add` a position's children, which go from `first`, without sorting them, and then places
+  // the highest-prior child (lowest square on tie) at `first`. The remaining children are sorted
+  // lazily on the second selection.
+  template <typename Add>
+  void add_children_unsorted(const LeafEvaluation& eval, std::uint32_t first, Add&& add) {
     std::uint32_t best_index = first;
     float best_prior = -1.0F;
     for (std::size_t i = 0; i < eval.move_count; ++i) {
       const float prior = eval.priors[i];
-      nodes_.push_back(PuctNode{.prior = prior,
-                                .move_children_draws = static_cast<std::uint64_t>(eval.moves[i])});
+      add(PuctNode{.prior = prior,
+                   .move_children_draws = static_cast<std::uint64_t>(eval.moves[i])});
       if (prior > best_prior) {
         best_prior = prior;
         best_index = first + static_cast<std::uint32_t>(i);
@@ -848,15 +856,50 @@ class PuctSearch final {
   }
 
   // As select_child(), with the visits that simulations in flight counted on their way down: each
-  // counts as a loss until its result comes back. A child's prior never changes once published.
-  [[nodiscard]] std::uint32_t select_child_on_threads(std::uint32_t parent,
-                                                      const Children& children) const noexcept {
+  // counts as a loss until its result comes back. kNoNode while another thread sorts the children,
+  // when the caller judges the node as a leaf. A child's prior never changes once its place is
+  // final: the first child's from the start, the others' once they are sorted.
+  [[nodiscard]] std::uint32_t select_child_on_threads(std::uint32_t parent, Children children) {
+    if (!children.sorted) {
+      const PuctNode& first_child = nodes_[children.first];
+      if (options_.puct * static_cast<double>(first_child.prior) > kStrictPriorMargin) [[likely]] {
+        if (load(first_child.visits) == 0) {
+          return children.first;
+        }
+        if (!sort_children_on_threads(parent, children)) {
+          return kNoNode;
+        }
+        children.sorted = true;
+      }
+    }
+
     const PuctNode& node = nodes_[parent];
     const auto parent_visits = static_cast<double>(static_cast<std::int64_t>(load(node.visits)));
     const double exploration = options_.puct * std::sqrt(parent_visits);
     const double first_play =
         1.0 - (load(node.win_sum) / parent_visits) - options_.first_play_reduction;
     return select_from_children<true>(children, exploration, first_play, children.sorted);
+  }
+
+  // Sorts a node's children after the first, as select_child() does, unless another thread has,
+  // and returns true, or false while another thread sorts them. The first child of a node that is
+  // sorted passes the margin, so no thread selects or reads the others while they are unsorted,
+  // and they are all unvisited; while the node is marked as having its children added, no thread
+  // reaches them.
+  bool sort_children_on_threads(std::uint32_t parent, const Children& children) noexcept {
+    const std::atomic_ref<std::uint32_t> first_child{nodes_[parent].first_child};
+    std::uint32_t first = children.first;
+    if (!first_child.compare_exchange_strong(first, kAddingChildren, std::memory_order_acquire,
+                                             std::memory_order_relaxed)) {
+      return false;
+    }
+    const std::atomic_ref<std::uint64_t> packed{nodes_[parent].move_children_draws};
+    if ((packed.load(std::memory_order_relaxed) & PuctNode::kChildrenSortedBit) == 0) {
+      sort_unvisited_tail(children.first + 1, children.end());
+      packed.fetch_or(PuctNode::kChildrenSortedBit, std::memory_order_release);
+    }
+    first_child.store(children.first, std::memory_order_release);
+    return true;
   }
 
   void back_up(std::span<const std::uint32_t> path, const Judgement& judgement) noexcept {
