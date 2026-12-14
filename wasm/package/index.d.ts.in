@@ -16,9 +16,9 @@ export const supportedBoardSizes: readonly [3, 5, 7];
 /**
  * What Player 2 starts with on each board when a request does not say, in half-points: on 3x3
  * and 5x5 twice the value of the empty board, so that perfect play draws, and on 7x7 the game's
- * 5.5 points.
+ * 7 points, the best estimate of its value.
  */
-export const defaultHandicapHalfPoints: { readonly 3: 14; readonly 5: 16; readonly 7: 11 };
+export const defaultHandicapHalfPoints: { readonly 3: 14; readonly 5: 16; readonly 7: 14 };
 
 export interface AnalysisRequest {
   /**
@@ -51,7 +51,7 @@ export interface AnalysisRequest {
   readonly boardSize?: BoardSize;
   /**
    * What Player 2 starts with, in half-points: an integer from 0 through 1000. The default
-   * depends on the board, `defaultHandicapHalfPoints[boardSize]`: 14 on 3x3, 16 on 5x5, and 11
+   * depends on the board, `defaultHandicapHalfPoints[boardSize]`: 14 on 3x3, 16 on 5x5, and 14
    * on 7x7. It shifts every evaluation and changes no move.
    */
   readonly handicapHalfPoints?: number;

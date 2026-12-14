@@ -91,13 +91,15 @@ Useful options:
 - `--go-depth <n>`: include `depth <n>` in every `go` command sent to engines.
 - `--go-movetime-ms <ms>`: include `movetime <ms>` in every `go` command sent to engines.
 - `--go-nodes <n>`: include `nodes <n>` in every `go` command sent to engines.
-- `--handicap-half-points <n>`: play every game to Player 2's handicap of `n` half-points, 0
-  through 1000, instead of the game's 11 (`match` takes it too). The engines are told it in each
-  `position` command, and a game is won by Player 1 only with more half-points than Player 2's
-  points and the handicap together, so Player 2 wins a tie. An engine that cannot play to a
-  handicap refuses it, which ends the game as a protocol error. `minimax` plays the same moves at
-  every handicap, since a handicap moves every line's margin alike, and reports its scores against
-  the handicap; `mcts` searches for the chance of winning against it.
+- `--handicap-half-points <n>`: play every game to Player 2's handicap of `n` half-points, 0 through
+  1000, instead of the game's 14, 7 points (`match` takes it too). The engines are told it in each
+  `position` command. A game is won by the side with more half-points once the handicap is added to
+  Player 2's points, and with equal half-points it is a draw, which the result lines report as
+  `winner=none` and which scores half a point. Through 0.17 the game's handicap was 11, which ruled
+  out a draw. An engine that cannot play to a handicap refuses it, which ends the game as a protocol
+  error. `minimax` plays the same moves at every handicap, since a handicap moves every line's
+  margin alike, and reports its scores against the handicap; `mcts` searches for the chance of
+  winning against it.
 - `--fixed-sides`: keep engine one as player one for every game.
 - `--summary-only`: suppress per-game result lines for larger local runs.
 - `--verbose-games`: print the full one-game move/state log for every game.
@@ -113,7 +115,7 @@ Decisions are directional for engine one. `accept_alt` crosses the upper GSPRT b
 
 When an opening book is provided, series mode never wraps around. It fails before starting if the requested games need more unique openings than the book contains. With alternating sides, each opening is used for the adjacent swapped-side game before advancing, and sequential stopping is checked only after the pair is complete.
 
-With alternating sides, the statistical unit is the completed opening pair, not an individual game. Normal pairs contribute an engine-one score rate of `0`, `0.5`, or `1`. Diagnostic no-winner outcomes occupy the remaining pentanomial bins. Abnormal games and incomplete pairs are excluded from inference. With `--fixed-sides`, individual normal games remain the statistical units.
+With alternating sides, the statistical unit is the completed opening pair, not an individual game. Normal pairs contribute an engine-one score rate of `0`, `0.25`, `0.5`, `0.75`, or `1`: a game with no winner, a draw, scores half a point. Through 0.17 the game's handicap of 5.5 points ruled out draws, so only the first, middle, and last bins held pairs. Abnormal games and incomplete pairs are excluded from inference. With `--fixed-sides`, individual normal games remain the statistical units.
 
 Parallel workers always execute a whole side-swapped pair as one work unit. Results are committed in opening order, regardless of which worker finishes first, and sequential stopping is evaluated after each committed pair. Once a boundary or invalid game stops the series, already-running later pairs are allowed to finish and are discarded; `games_discarded` reports that speculative work. No post-boundary result enters the analysis, and wasted work is limited to at most two games per other worker. For deterministic, isolated engines this produces the same cutoff prefix as a one-worker run. The runner does not interrupt an engine in the middle of a search.
 
@@ -146,12 +148,15 @@ Every eval run supplies both `--new-engine <name>` and `--base-engine <name>`. U
 
 The manifest also records the threads each engine searches with and the size of its table in bytes, as the engine reports them (`id threads` and `id hash-bytes`, [nets.md](nets.md)): `new_threads`, `new_hash_bytes`, `base_threads`, and `base_hash_bytes`. They are `null` for an engine from before 0.9.0, which reports neither. The ledger has no columns for them; its `new_engine_args` and `base_engine_args` hold the `--threads` and `--hash-mb` each side was given.
 
-`--handicap-half-points <n>` plays the run to another handicap, as in series mode. Such a run
-requires `--no-ledger`, since the ledger records games at the standard handicap only; its manifest
-records `handicap_half_points`, its run ID ends with `__handicap_<n>`, and its command names the
-option. A run at the standard handicap writes none of these, as before. The derived opening seed
-does not depend on the handicap, so runs of one pair of builds at several handicaps play the same
-openings.
+`--handicap-half-points <n>` plays the run to a handicap, as in series mode; without it eval plays
+to the game's 7 points. The ledger has no column for the handicap, and every row in it is a run to
+5.5 points, the game's handicap through 0.17, so eval writes the ledger only at 11 and any other
+handicap, the game's 7 points included, requires `--no-ledger`. `make eval-gate` and `make
+eval-smoke` pass 11 (`HANDICAP_HALF_POINTS`), as do the balanced books
+([evaluation.md](evaluation.md#balanced-books)). A run to another handicap than 11 records
+`handicap_half_points` in its manifest, its run ID ends with `__handicap_<n>`, and its command names
+the option; a run to 11 writes none of these, as before. The derived opening seed does not depend on
+the handicap, so runs of one pair of builds at several handicaps play the same openings.
 
 Eval mode requires an even game budget, alternating sides, a shuffled opening book, and enough unique openings. If `--opening-seed` is omitted, eval derives it from both build IDs, the opening-book digest, and the eval kind, and from the SHA-256 of each net file given. Any abnormal game invalidates the run immediately, writes partial artifacts, excludes that game from inference, and returns status `3`.
 
@@ -212,7 +217,7 @@ readyok
 Before a move, the runner sends the full move history:
 
 ```text
-position startpos moves a1 b1 c1
+position startpos handicap 14 moves a1 b1 c1
 go
 ```
 
@@ -224,19 +229,15 @@ bestmove d1
 
 Engines may print `info ...` lines. The runner ignores all lines until it sees a `bestmove` line or the timeout expires.
 
-A game to another handicap than the standard 11 half-points names it before the moves, in
-half-points from 0 through 1000:
-
-```text
-position startpos handicap 41 moves a1 b1 c1
-```
-
-A `position` command without one is a game to the standard handicap, so engines from before
-handicaps keep playing standard games. An engine given a handicap it cannot play replies
-`info error unsupported_handicap <n>` and keeps its previous position; a malformed one gets
-`info error malformed_handicap <text>`. The stdio helper's engines accept only the standard
-handicap unless they say otherwise (`Engine::set_handicap`); `minimax`, `mcts`, and the simple
-engines accept any.
+The runner names every game's handicap before the moves, as above, in half-points from 0 through
+1000. A `position` command without one is a game to the standard handicap, 14 half-points (7
+points). Through 0.17 it was 11 (5.5 points), and the runner left the handicap out of a game to 11.
+The released engines, through 0.17.1, understand no handicap, so they cannot play in a later runner,
+and a later engine in their runner plays to 7 points while the runner judges its games to 5.5. An
+engine given a handicap it cannot play replies `info error unsupported_handicap <n>` and keeps its
+previous position; a malformed one gets `info error malformed_handicap <text>`. The stdio helper's
+engines accept only the standard handicap unless they say otherwise (`Engine::set_handicap`);
+`minimax`, `mcts`, and the simple engines accept any.
 
 Engines using the stdio helper can also accept optional `go` limits:
 

@@ -71,11 +71,8 @@ bool is_position_command(std::string_view line) noexcept {
 
 std::string format_position_command(std::span<const std::string> moves, int handicap_half_points) {
   std::string command{kCommandPosition};
-  command += " startpos";
-  if (handicap_half_points != kPlayerTwoHandicapHalfPoints) {
-    command += " handicap ";
-    command += std::to_string(handicap_half_points);
-  }
+  command += " startpos handicap ";
+  command += std::to_string(handicap_half_points);
 
   if (moves.empty()) {
     return command;

@@ -51,7 +51,7 @@ using poe2::mcts::SearchOptions;
   search.new_game();
   std::vector<std::string> lines;
   const poe2::mcts::SearchResult result = search.search(
-      position, limits, poe2::kPlayerTwoHandicapHalfPoints,
+      position, limits, poe2::kStandardHandicapHalfPoints,
       [&](const poe2::mcts::SearchResult& report) {
         const std::optional<std::string> fields =
             poe2::engine_stdio::format_result_fields(poe2::mcts::engine_result(report, search));
@@ -369,6 +369,6 @@ TEST_CASE("mcts engine searches to the handicap its position command names", "[m
 
   const std::string standard = result_line("position startpos moves d4 c3");
   REQUIRE(result_line("position startpos handicap 41 moves d4 c3") == expected);
-  REQUIRE(result_line("position startpos handicap 11 moves d4 c3") == standard);
+  REQUIRE(result_line("position startpos handicap 14 moves d4 c3") == standard);
   REQUIRE(expected != standard);
 }

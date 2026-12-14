@@ -26,7 +26,7 @@ inline constexpr std::string_view kResponseBestMove = "bestmove";
 inline constexpr std::string_view kNoMove = "none";
 
 // A position command may name Player 2's handicap in half-points, from 0 through this, as the
-// browser package's requests may; without one the game is the standard one.
+// browser package's requests may; without one the game is to kStandardHandicapHalfPoints.
 inline constexpr int kLargestHandicapHalfPoints = 1000;
 
 using EngineLimits = poe2::engine::EngineLimits;
@@ -39,10 +39,10 @@ using InfoSink = poe2::engine::InfoSink;
 [[nodiscard]] std::optional<int> parse_handicap_half_points(std::string_view text) noexcept;
 [[nodiscard]] bool is_position_command(std::string_view line) noexcept;
 
-// Names the handicap only when it is not the standard one, so that a standard game's commands
-// are those of engines that know no handicap.
+// Always names the handicap: what a command without one means changed with the standard (5.5
+// points through 0.17, 7 since), so a game never depends on which an engine assumes.
 [[nodiscard]] std::string format_position_command(
-    std::span<const std::string> moves, int handicap_half_points = kPlayerTwoHandicapHalfPoints);
+    std::span<const std::string> moves, int handicap_half_points = kStandardHandicapHalfPoints);
 [[nodiscard]] std::string format_go_command(const EngineLimits& limits);
 [[nodiscard]] std::string format_bestmove(Move move);
 [[nodiscard]] std::string format_no_move();
@@ -55,7 +55,7 @@ using InfoSink = poe2::engine::InfoSink;
 
 struct PositionCommand {
   Position position;
-  int handicap_half_points = kPlayerTwoHandicapHalfPoints;
+  int handicap_half_points = kStandardHandicapHalfPoints;
 };
 
 [[nodiscard]] std::optional<PositionCommand> parse_position_command(std::string_view command,

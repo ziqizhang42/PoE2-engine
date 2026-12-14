@@ -24,6 +24,7 @@ function(run_net_eval label)
             --run-root "${TEST_ROOT}/${label}"
             --kind smoke
             --ledger "${TEST_ROOT}/${label}-results.csv"
+            --handicap-half-points 11
     RESULT_VARIABLE result
     OUTPUT_VARIABLE runner_output
     ERROR_VARIABLE runner_error

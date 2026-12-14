@@ -281,7 +281,7 @@ void read_identity_line(std::string_view line, EngineIdentity& identity) {
       const GameResult result{
           .scores = move_result.game_result->scores,
           .winner =
-              leader_after_handicap(move_result.game_result->scores, options.handicap_half_points),
+              winner_after_handicap(move_result.game_result->scores, options.handicap_half_points),
       };
       if (options.verbose) {
         print_final(result, output);

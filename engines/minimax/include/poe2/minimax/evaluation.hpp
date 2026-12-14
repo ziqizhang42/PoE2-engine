@@ -10,7 +10,8 @@ namespace poe2::minimax {
 struct PatternGainTables;
 
 // Returns the final-piece-count-normalized score difference from the side-to-move perspective.
-// Values are measured in half-points so Player Two's 5.5-point handicap remains exact.
+// Values are measured in half-points, after the reference handicap (kReferenceHandicapHalfPoints),
+// which the engine shifts to the game's.
 [[nodiscard]] Score evaluate(const Position& position) noexcept;
 
 // Returns the exact minimax value after the next two placements, using evaluate() at the resulting

@@ -37,28 +37,28 @@ Each simulation takes four steps from the position being searched:
    - `net` with a net of minimax's designs (`--net`): the net's score, the same one minimax's
      leaves use, as the margin. The chance of
      winning is read from the score by the curve below. With 2 empty squares or fewer the score
-     is the result of perfect play, so the chance is 1 or 0.
+     is the result of perfect play, so the chance is 1, 0, or a half for a draw.
    - `net` with a net of an MCTS design, the built-in net or one named by `--net`: as PUCT judges ([PUCT](#puct)), a full board
      by its result and any other position by the net's value, its chance of winning. The net
      gives no margin, so this needs `--objective win`, and the engine reports no margins and
      no score.
 4. **Back up.** Add the result to every node on the way down.
 
-Every node keeps both results of its simulations, whatever the objective: the sum of the chances
-of winning and the sum of the final margins, in half-points after Player 2's handicap, each for
-the player who made the move into the node. The handicap is the one the protocol's `position`
-command names, 11 half-points, the game's, unless it names another from 0 through 1,000
+Every node keeps both results of its simulations, whatever the objective: the sum of the chances of
+winning and the sum of the final margins, in half-points after Player 2's handicap, each for the
+player who made the move into the node. The handicap is the one the protocol's `position` command
+names, from 0 through 1,000 half-points, and the game's 14, 7 points, when it names none
 ([runner.md](runner.md#engine-stdio-protocol)); `Search::search` takes the browser package's. A
 handicap shifts every final margin, so with playouts it changes which games are won and so the
 search. An MCTS net reads the handicap too, in the side to move's margin, its value's input, so a
-search with one judges both finished games and the net's positions against the handicap it is
-given, from -1,000 to 1,000 half-points. The nets learned from games with 11, so with another their
-value extrapolates from margins they never saw: the built-in net's value hardly reads the margin
-before ply 9, so in the opening its chance barely moves with the handicap (from the empty board,
-Player 1's is 68 to 70% at every handicap from 0.5 to 20.5 points), and later it moves about twice
-as far as its games' results at other handicaps would ([research log](research-log.md),
-2026-12-14). Through 0.12.0 a search with an MCTS net refused any handicap but 11. The objective
-chooses which of the two selection uses:
+search with one judges both finished games and the net's positions against the handicap it is given,
+from -1,000 to 1,000 half-points. The nets learned from games with 11, 5.5 points, the game's
+handicap through 0.17, so with another, the game's 7 points included, their value extrapolates from
+margins they never saw: the built-in net's value hardly reads the margin before ply 9, so in the
+opening its chance barely moves with the handicap (from the empty board, Player 1's is 68 to 70% at
+every handicap from 0.5 to 20.5 points), and later it moves about twice as far as its games' results
+at other handicaps would ([research log](research-log.md), 2026-12-14). Through 0.12.0 a search with
+an MCTS net refused any handicap but 11. The objective chooses which of the two selection uses:
 
 - `win`, the default: the mean is the node's mean chance of winning.
 - `margin`: the mean is the node's mean margin divided by the range of final margins the

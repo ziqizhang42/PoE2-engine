@@ -30,7 +30,7 @@ struct MatchOptions {
   engine::EngineLimits go_limits;
   std::vector<std::string> opening_moves;
   // Player 2's handicap in half-points: the engines are told it and the winner is judged by it.
-  int handicap_half_points = kPlayerTwoHandicapHalfPoints;
+  int handicap_half_points = kStandardHandicapHalfPoints;
   bool verbose = true;
 };
 
@@ -81,7 +81,7 @@ struct SeriesOptions {
   int workers = 1;
   std::chrono::milliseconds move_timeout = kDefaultMoveTimeout;
   engine::EngineLimits go_limits;
-  int handicap_half_points = kPlayerTwoHandicapHalfPoints;
+  int handicap_half_points = kStandardHandicapHalfPoints;
   OpeningBook opening_book;
   bool shuffle_openings = false;
   std::optional<std::uint64_t> opening_seed;

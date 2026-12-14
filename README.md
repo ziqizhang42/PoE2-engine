@@ -3,7 +3,7 @@
 An engine for **Powers of Exponent 2 (PoE2)**, a two-player game on a 7x7 board. Players take
 turns placing a piece on an empty cell until the board is full. Every maximal line of a
 player's pieces, in any of the four directions, scores `2^(length-1)`. The second player
-starts with 5.5 points, and the higher total wins ([rules](docs/rules.md)).
+starts with 7 points, the higher total wins, and equal totals draw ([rules](docs/rules.md)).
 
 The engine is a minimax search with a small learned evaluator, called a net. Each new net is
 trained on positions labeled by searches that use the net before it, and is installed only

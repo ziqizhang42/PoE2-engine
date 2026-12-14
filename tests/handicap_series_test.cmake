@@ -43,9 +43,9 @@ run_series(standard)
 run_series(none --handicap-half-points 0)
 run_series(hopeless --handicap-half-points 1000)
 
-string(FIND "${standard}" "handicap_half_points=" named)
-if(NOT named EQUAL -1)
-  message(FATAL_ERROR "a standard series named its handicap:\n${standard}")
+string(FIND "${standard}" "handicap_half_points=14" named)
+if(named EQUAL -1)
+  message(FATAL_ERROR "a standard series did not name its handicap:\n${standard}")
 endif()
 string(FIND "${hopeless}" "handicap_half_points=1000" named)
 if(named EQUAL -1)
@@ -65,15 +65,17 @@ if(all_to_player_two EQUAL -1)
   message(FATAL_ERROR "player one won against 500 points:\n${hopeless}")
 endif()
 
-# Without a handicap Player 1 wins with more points, and Player 2 still wins a tie.
+# Without a handicap the player with more points wins, and equal points are a draw.
 string(REGEX MATCHALL "winner=[a-z_]+ p1=[0-9]+ p2=[0-9]+" none_games "${none}")
 foreach(game IN LISTS none_games)
   string(REGEX MATCH "winner=([a-z_]+) p1=([0-9]+) p2=([0-9]+)" parts "${game}")
   set(winner "${CMAKE_MATCH_1}")
   if(CMAKE_MATCH_2 GREATER CMAKE_MATCH_3)
     set(expected engine_one)
-  else()
+  elseif(CMAKE_MATCH_2 LESS CMAKE_MATCH_3)
     set(expected engine_two)
+  else()
+    set(expected none)
   endif()
   if(NOT winner STREQUAL expected)
     message(FATAL_ERROR "without a handicap ${game} should be won by ${expected}:\n${none}")
@@ -140,4 +142,26 @@ execute_process(
 )
 if(result EQUAL 0 OR EXISTS "${TEST_ROOT}/ledger.csv")
   message(FATAL_ERROR "eval recorded a handicap game in a ledger\n${runner_output}")
+endif()
+
+# The ledger records 5.5-point games only, so an eval at the standard handicap must not write it.
+execute_process(
+  COMMAND "${RUNNER}" eval
+          --new-build "${BUILD_DIR}"
+          --base "${BUILD_DIR}"
+          --new-engine poe2_greedy
+          --base-engine poe2_greedy
+          --games 2
+          --go-depth 1
+          --opening-book "${SOURCE_DIR}/eval/openings/development.txt"
+          --shuffle-openings
+          --run-root "${TEST_ROOT}/standard-ledger"
+          --ledger "${TEST_ROOT}/standard-ledger.csv"
+          --kind smoke
+  RESULT_VARIABLE result
+  OUTPUT_VARIABLE runner_output
+  ERROR_VARIABLE runner_error
+)
+if(result EQUAL 0 OR EXISTS "${TEST_ROOT}/standard-ledger.csv")
+  message(FATAL_ERROR "eval recorded a 7-point game in the 5.5-point ledger\n${runner_output}")
 endif()

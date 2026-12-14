@@ -9,7 +9,13 @@ namespace poe2 {
 
 constexpr int kBoardSize = 7;
 constexpr int kCellCount = kBoardSize * kBoardSize;
-constexpr int kPlayerTwoHandicapHalfPoints = 11;
+// Player 2's handicap in half-points when a game names none: 7 points, the empty board's value as
+// best estimated (docs/research-log.md, 2026-12-14), so that best play draws.
+constexpr int kStandardHandicapHalfPoints = 14;
+// The handicap that minimax's evaluation, MCTS's playouts, and the nets trained so far measure
+// margins against, the standard through 0.17: a search to another handicap shifts its scores by
+// the difference, so its moves do not depend on the standard.
+constexpr int kReferenceHandicapHalfPoints = 11;
 
 using Bitboard = std::uint64_t;
 using Score = int;
@@ -167,7 +173,8 @@ class Position final {
 
 struct GameResult {
   ScoreByPlayer scores;
-  Player winner = Player::kTwo;
+  // Empty for a draw.
+  std::optional<Player> winner;
 };
 
 [[nodiscard]] Score score(const Board& board, Player player) noexcept;
@@ -180,13 +187,13 @@ struct GameResult {
                                                 Square square) noexcept;
 [[nodiscard]] PositionHash update_position_hash(PositionHash hash, Player player,
                                                 int move_index) noexcept;
-[[nodiscard]] Player leader_after_handicap(ScoreByPlayer scores) noexcept;
-// Player 2 wins a tie: Player 1 leads only with more half-points than Player 2's and the handicap.
-[[nodiscard]] Player leader_after_handicap(ScoreByPlayer scores, int handicap_half_points) noexcept;
+// The player with more half-points once Player 2's handicap is added, or none, a draw, when they
+// are equal.
+[[nodiscard]] std::optional<Player> winner_after_handicap(
+    ScoreByPlayer scores, int handicap_half_points = kStandardHandicapHalfPoints) noexcept;
+// A full board's result at the standard handicap.
 [[nodiscard]] std::optional<GameResult> result_if_full(const Board& board) noexcept;
 [[nodiscard]] std::optional<GameResult> result_if_full(const Position& position) noexcept;
-[[nodiscard]] std::optional<Player> winner_if_full(const Board& board) noexcept;
-[[nodiscard]] std::optional<Player> winner_if_full(const Position& position) noexcept;
 
 }  // namespace poe2
 

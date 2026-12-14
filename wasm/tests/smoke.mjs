@@ -72,7 +72,7 @@ assert.deepEqual(
   {
   ok: true,
   bestMove: "g7",
-  evaluationHalfPoints: 41,
+  evaluationHalfPoints: 38,
   completedDepth: 2,
   nodes: 16,
   principalVariation: ["g7", "f7"],
@@ -219,7 +219,14 @@ const builtInMctsNetInfo = {
   design: builtInMctsNet.design,
 };
 assert.deepEqual(policyValue.info.net, builtInMctsNetInfo);
-const mctsRequest = { moves: ["d4", "a1", "c4"], searchTimeMs: 600000, maxNodes: 20000, multiPv: 3 };
+// At the standard through 0.17, 5.5 points, at which the native figures below were taken.
+const mctsRequest = {
+  moves: ["d4", "a1", "c4"],
+  searchTimeMs: 600000,
+  maxNodes: 20000,
+  multiPv: 3,
+  handicapHalfPoints: 11,
+};
 const policyUpdates = [];
 const policyResult = policyValue.analyze(mctsRequest, { onProgress: (update) => policyUpdates.push(update) });
 assert.deepEqual(
@@ -260,9 +267,9 @@ policyThreads.dispose();
 // With evaluator "random-playouts" an engine searches as through 0.16.0 with search "mcts": by UCB1
 // with random playouts, which give a mean margin too. A search with a simulation limit gives what
 // the native engine gives: `poe2_mcts --selection ucb1 --value playout` with `go nodes 20000`
-// after d4 a1 c4 plays e4 with Player 2's win rate 0.3027 and mean margin -28.30, depth 3,
-// seldepth 4, and the principal variation e4 f2 c3 c1, after 29 progress lines, the last at 11359
-// simulations. Evaluations and win rates are Player 1's.
+// after `position startpos handicap 11 moves d4 a1 c4` plays e4 with Player 2's win rate 0.3027
+// and mean margin -28.30, depth 3, seldepth 4, and the principal variation e4 f2 c3 c1, after 29
+// progress lines, the last at 11359 simulations. Evaluations and win rates are Player 1's.
 const playouts = { wasmUrl: wasmPath, search: "mcts", evaluator: "random-playouts" };
 const mcts = await createEngine(playouts);
 assert.deepEqual([mcts.info.search, mcts.info.threads, mcts.info.hashMb], ["mcts", 1, 64]);
@@ -302,7 +309,10 @@ assert.deepEqual(nextUpdates.map((update) => update.nodes), [4203, 4367, 10061, 
 mcts.reset();
 assert.deepEqual(mcts.analyze(mctsRequest), mctsResult);
 mcts.reset();
-assert.deepEqual(mcts.analyze({ moves: mctsRequest.moves, maxNodes: 20000, multiPv: 3 }), mctsResult);
+assert.deepEqual(
+  mcts.analyze({ moves: mctsRequest.moves, maxNodes: 20000, multiPv: 3, handicapHalfPoints: 11 }),
+  mctsResult,
+);
 // maxDepth stops MCTS at the simulation that brings its average depth there.
 mcts.reset();
 const shallow = mcts.analyze({ ...mctsRequest, maxDepth: 2 });
@@ -472,7 +482,7 @@ assert.deepEqual(
   },
   {
     bestMove: "f3",
-    evaluationHalfPoints: 1,
+    evaluationHalfPoints: -2,
     completedDepth: 4,
     nodes: 4293,
     principalVariation: ["f3", "e3", "f6", "b4"],
@@ -507,7 +517,7 @@ assert.deepEqual(
   },
   {
     bestMove: "c4",
-    evaluationHalfPoints: -7,
+    evaluationHalfPoints: -10,
     completedDepth: 4,
     nodes: 8418,
     principalVariation: ["c4", "e4", "e3", "c6"],
@@ -677,7 +687,7 @@ const { supportedBoardSizes, defaultHandicapHalfPoints, TableLoadError } = await
 );
 assert.deepEqual(supportedBoardSizes, [3, 5, 7]);
 assert(Object.isFrozen(supportedBoardSizes));
-assert.deepEqual(defaultHandicapHalfPoints, { 3: 14, 5: 16, 7: 11 });
+assert.deepEqual(defaultHandicapHalfPoints, { 3: 14, 5: 16, 7: 14 });
 assert(Object.isFrozen(defaultHandicapHalfPoints));
 assert.deepEqual(engine.info.boardSizes, [7]);
 assert(Object.isFrozen(engine.info.boardSizes));
@@ -723,7 +733,7 @@ for (const handicapHalfPoints of [-1, 1001, 0.5, "11", null]) {
   }
 }
 
-// A handicap shifts every 7x7 evaluation and changes nothing else; 11 is the default.
+// A handicap shifts every 7x7 evaluation and changes nothing else; 14 is the default.
 const shiftedBy = (result, shift) => ({
   ...result,
   evaluationHalfPoints: result.evaluationHalfPoints + shift,
@@ -738,7 +748,7 @@ for (const handicapHalfPoints of [0, 11, 12, 1000]) {
   const fresh = await createEngine({ wasmUrl: wasmPath });
   assert.deepEqual(
     fresh.analyze({ ...threeLines, boardSize: 7, handicapHalfPoints }),
-    shiftedBy(standardHandicap, 11 - handicapHalfPoints),
+    shiftedBy(standardHandicap, 14 - handicapHalfPoints),
   );
 }
 

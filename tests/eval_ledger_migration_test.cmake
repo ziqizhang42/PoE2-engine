@@ -26,6 +26,7 @@ execute_process(
           --run-root "${TEST_ROOT}/runs"
           --kind smoke
           --ledger "${TEST_ROOT}/results.csv"
+          --handicap-half-points 11
   RESULT_VARIABLE result
   OUTPUT_VARIABLE runner_output
   ERROR_VARIABLE runner_error
@@ -88,6 +89,7 @@ execute_process(
           --run-root "${TEST_ROOT}/previous-runs"
           --kind smoke
           --ledger "${previous_ledger}"
+          --handicap-half-points 11
   RESULT_VARIABLE previous_result
   OUTPUT_VARIABLE previous_output
   ERROR_VARIABLE previous_error
@@ -128,6 +130,7 @@ execute_process(
           --run-root "${TEST_ROOT}/workers-runs"
           --kind smoke
           --ledger "${workers_ledger}"
+          --handicap-half-points 11
   RESULT_VARIABLE workers_result
   OUTPUT_VARIABLE workers_output
   ERROR_VARIABLE workers_error

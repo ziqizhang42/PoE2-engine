@@ -3,7 +3,7 @@
 # one search of the position after the moves on the first line, to depth 4.
 d4 c3 e5 c5 d3 d5
 # net, best move, evaluation in half points (Player 1's), nodes, principal variation
-run2/g000 e4 5 8292 e4 c4 c2 f5
-run1/g002 c4 9 8390 c4 e4 c6 b5
-run1/g001 c4 11 6708 c4 e4 f3 c6
-run1/g000 c4 10 6699 c4 e4 e2 c6
+run2/g000 e4 2 8292 e4 c4 c2 f5
+run1/g002 c4 6 8390 c4 e4 c6 b5
+run1/g001 c4 8 6708 c4 e4 f3 c6
+run1/g000 c4 7 6699 c4 e4 e2 c6

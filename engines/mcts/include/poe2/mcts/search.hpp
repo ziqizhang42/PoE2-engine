@@ -299,7 +299,7 @@ class Search final {
   // net's value reads too; a search with an MCTS net throws std::invalid_argument for a handicap
   // beyond kLargestNetHandicapHalfPoints either way.
   [[nodiscard]] SearchResult search(const Position& position, const engine::EngineLimits& limits,
-                                    int handicap_half_points = kPlayerTwoHandicapHalfPoints,
+                                    int handicap_half_points = kStandardHandicapHalfPoints,
                                     const ProgressSink& progress = {});
 
   // Forgets the tree, so that the next search starts a new one, as a new Search's does.
@@ -314,7 +314,7 @@ class Search final {
   PuctNodes puct_nodes_;
   // The position and handicap of the tree's root, once a search has built a tree.
   std::optional<Position> tree_root_;
-  int tree_handicap_half_points_ = kPlayerTwoHandicapHalfPoints;
+  int tree_handicap_half_points_ = kStandardHandicapHalfPoints;
 };
 
 }  // namespace poe2::mcts

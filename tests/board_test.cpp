@@ -482,7 +482,6 @@ TEST_CASE("position terminal result uses cached scores", "[position][game]") {
   REQUIRE(position_value.scores.player_one == board_value.scores.player_one);
   REQUIRE(position_value.scores.player_two == board_value.scores.player_two);
   REQUIRE(position_value.winner == board_value.winner);
-  REQUIRE(poe2::winner_if_full(position) == board_value.winner);
 }
 
 TEST_CASE("isolated pieces count as single-point lines", "[score]") {
@@ -667,29 +666,34 @@ TEST_CASE("score of pieces matches full scoring", "[score]") {
   }
 }
 
-TEST_CASE("player two handicap is represented exactly in half-points", "[score]") {
-  REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 4}) == poe2::Player::kOne);
-  REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 5}) == poe2::Player::kTwo);
+TEST_CASE("the standard handicap is 7 points, and equal half-points after it are a draw",
+          "[score]") {
+  REQUIRE(poe2::kStandardHandicapHalfPoints == 14);
+  REQUIRE(poe2::winner_after_handicap({.player_one = 10, .player_two = 2}) == poe2::Player::kOne);
+  REQUIRE_FALSE(poe2::winner_after_handicap({.player_one = 10, .player_two = 3}).has_value());
+  REQUIRE(poe2::winner_after_handicap({.player_one = 10, .player_two = 4}) == poe2::Player::kTwo);
 }
 
-TEST_CASE("another handicap moves the winner's threshold and player two wins a tie", "[score]") {
-  REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 5},
-                                      poe2::kPlayerTwoHandicapHalfPoints) == poe2::Player::kTwo);
-  REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 5}, 9) ==
-          poe2::Player::kOne);
-  REQUIRE(poe2::leader_after_handicap({.player_one = 10, .player_two = 5}, 10) ==
+TEST_CASE("another handicap moves the winner's threshold, and an even one allows a draw",
+          "[score]") {
+  REQUIRE(poe2::winner_after_handicap({.player_one = 10, .player_two = 5}, 11) ==
           poe2::Player::kTwo);
-  REQUIRE(poe2::leader_after_handicap({.player_one = 30, .player_two = 9}, 41) ==
+  REQUIRE(poe2::winner_after_handicap({.player_one = 10, .player_two = 4}, 11) ==
           poe2::Player::kOne);
-  REQUIRE(poe2::leader_after_handicap({.player_one = 30, .player_two = 10}, 41) ==
+  REQUIRE(poe2::winner_after_handicap({.player_one = 10, .player_two = 5}, 9) ==
+          poe2::Player::kOne);
+  REQUIRE_FALSE(poe2::winner_after_handicap({.player_one = 10, .player_two = 5}, 10).has_value());
+  REQUIRE(poe2::winner_after_handicap({.player_one = 30, .player_two = 9}, 41) ==
+          poe2::Player::kOne);
+  REQUIRE(poe2::winner_after_handicap({.player_one = 30, .player_two = 10}, 41) ==
           poe2::Player::kTwo);
-  REQUIRE(poe2::leader_after_handicap({.player_one = 5, .player_two = 5}, 0) == poe2::Player::kTwo);
+  REQUIRE_FALSE(poe2::winner_after_handicap({.player_one = 5, .player_two = 5}, 0).has_value());
 }
 
-TEST_CASE("winner is only available for full boards", "[game]") {
+TEST_CASE("a result is only available for full boards", "[game]") {
   poe2::Board board;
 
-  REQUIRE_FALSE(poe2::winner_if_full(board).has_value());
+  REQUIRE_FALSE(poe2::result_if_full(board).has_value());
 
   for (int row = 0; row < poe2::kBoardSize; ++row) {
     for (int col = 0; col < poe2::kBoardSize; ++col) {
@@ -698,5 +702,10 @@ TEST_CASE("winner is only available for full boards", "[game]") {
   }
 
   REQUIRE(board.is_full());
-  REQUIRE(poe2::winner_if_full(board) == poe2::Player::kOne);
+  const std::optional<poe2::GameResult> result = poe2::result_if_full(board);
+  REQUIRE(result.has_value());
+  if (!result.has_value()) {
+    return;
+  }
+  REQUIRE(result->winner == poe2::Player::kOne);
 }

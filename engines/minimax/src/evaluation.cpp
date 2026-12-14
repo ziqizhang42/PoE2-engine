@@ -11,7 +11,7 @@ namespace {
 
 constexpr Score kConservativeMaximumPlayerScore =
     4 * kCellCount * (Score{1} << (kBoardSize - 1)) + kCellCount;
-static_assert(6 * kConservativeMaximumPlayerScore + kPlayerTwoHandicapHalfPoints <=
+static_assert(6 * kConservativeMaximumPlayerScore + kReferenceHandicapHalfPoints <=
               std::numeric_limits<Score>::max());
 
 }  // namespace
@@ -21,7 +21,7 @@ Score evaluate(const Position& position) noexcept {
   const Score player_two_stones = position.ply() / 2;
   const Score player_one_half_points = (position.score(Player::kOne) - player_one_stones + 25) * 2;
   const Score player_two_half_points =
-      (position.score(Player::kTwo) - player_two_stones + 24) * 2 + kPlayerTwoHandicapHalfPoints;
+      (position.score(Player::kTwo) - player_two_stones + 24) * 2 + kReferenceHandicapHalfPoints;
   const Score player_one_advantage = player_one_half_points - player_two_half_points;
 
   return position.side_to_move() == Player::kOne ? player_one_advantage : -player_one_advantage;

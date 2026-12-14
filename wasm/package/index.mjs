@@ -45,8 +45,9 @@ export const supportedBoardSizes = Object.freeze([3, 5, 7]);
 
 // What Player 2 starts with on each board when a request does not say, as the engine's
 // default_handicap_half_points gives it: on a solved board twice the value of the empty board, so
-// that perfect play draws, and on the 7x7 board the game's 5.5 points.
-export const defaultHandicapHalfPoints = Object.freeze({ 3: 14, 5: 16, 7: 11 });
+// that perfect play draws, and on the 7x7 board the game's 7 points, the best estimate of its
+// value.
+export const defaultHandicapHalfPoints = Object.freeze({ 3: 14, 5: 16, 7: 14 });
 
 export class EngineLoadError extends Error {
   constructor(reason, code = "unsupported_browser") {

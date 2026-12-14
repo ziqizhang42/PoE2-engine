@@ -15,10 +15,12 @@ handicap:
 | 4x4   | 0     | every first move 0 |
 | 5x5   | 8     | c3 8, b2 7, c2 7, b1 2, c1 2, a1 -1 |
 
-A first move stands for the moves it turns or mirrors into. With the 5.5-point handicap
-Player 1 wins 3x3 by 1.5 and 5x5 by 2.5, and Player 2 wins 4x4 by 5.5. So the browser package
-gives Player 2 a board's value when a request names no handicap, 7 points on 3x3 and 8 on 5x5,
-and perfect play draws ([wasm.md](wasm.md#evaluations-and-handicaps)).
+A first move stands for the moves it turns or mirrors into. With 5.5 points, 7x7's handicap
+through 0.17, Player 1 wins 3x3 by 1.5 and 5x5 by 2.5, and Player 2 wins 4x4 by 5.5. So the
+browser package gives Player 2 a board's value when a request names no handicap, 7 points on
+3x3 and 8 on 5x5, and perfect play draws ([wasm.md](wasm.md#evaluations-and-handicaps)). The
+7x7 board is not solved; its handicap of 7 points is the best estimate of its value
+([rules](rules.md)).
 
 On a board with an even side, Player 2 can answer every move on the square opposite it
 through the centre, which ends with equal scores, so the value is at most 0. On a board with

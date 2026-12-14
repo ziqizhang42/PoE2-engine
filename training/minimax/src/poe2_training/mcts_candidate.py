@@ -13,6 +13,7 @@ import numpy as np
 
 from .mcts_net import (
     CELL_COUNT,
+    PLAYER_TWO_HANDICAP_HALF_POINTS,
     MctsNetParameters,
     encode_mcts_net,
     integer_outputs,
@@ -172,7 +173,9 @@ def _search_once(engine: Path, arguments: list[str], openings: list[str],
                  nodes: int) -> tuple[list[str], float]:
     script = ["poe2"]
     for opening in openings:
-        script += ["newgame", f"position startpos moves {opening}", f"go nodes {nodes}"]
+        script += ["newgame",
+                   f"position startpos handicap {PLAYER_TWO_HANDICAP_HALF_POINTS} moves {opening}",
+                   f"go nodes {nodes}"]
     script.append("quit")
     started = time.perf_counter()
     completed = subprocess.run([str(engine), *arguments], input="\n".join(script) + "\n",

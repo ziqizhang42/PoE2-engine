@@ -28,6 +28,10 @@ using detail::LineReadStatus;
 
 constexpr std::chrono::milliseconds kEngineLineTimeout{60000};
 constexpr std::string_view kCorrectionPrefix = "correction_";
+// The balanced books and their correction (balance-correction-v2.txt) were fitted to 5.5-point
+// games: the tools search openings and read finished games' leads at that handicap until new
+// books are fitted at the standard.
+constexpr int kBookHandicapHalfPoints = kReferenceHandicapHalfPoints;
 
 [[nodiscard]] std::vector<std::string> split_words(std::string_view text) {
   std::istringstream input{std::string{text}};
@@ -153,7 +157,7 @@ void expect_line(EngineProcess& engine, std::string_view expected) {
 
 [[nodiscard]] int search_score(EngineProcess& engine, std::uint64_t nodes,
                                const std::vector<std::string>& moves) {
-  std::string position = "position startpos";
+  std::string position = "position startpos handicap " + std::to_string(kBookHandicapHalfPoints);
   if (!moves.empty()) {
     position += " moves " + format_opening_moves(moves);
   }
@@ -404,7 +408,7 @@ std::vector<OpeningRecord> collect_opening_records(
       const int lead_half_points =
           (2 * (parse_number<int>(fields[player_one_column], "player_one_score") -
                 parse_number<int>(fields[player_two_column], "player_two_score"))) -
-          kPlayerTwoHandicapHalfPoints;
+          kBookHandicapHalfPoints;
       ++record.games;
       record.lead_half_points += lead_half_points;
       record.first_player_wins += lead_half_points > 0 ? 1 : 0;

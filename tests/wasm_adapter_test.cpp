@@ -103,14 +103,14 @@ TEST_CASE("WASM adapter normalizes search results to Player 1 and reuses its has
 
   const poe2::wasm::AnalysisSuccess first = require_success(analyzer.analyze(request));
   REQUIRE(first.best_move == "g7");
-  REQUIRE(first.evaluation_half_points == 41);
+  REQUIRE(first.evaluation_half_points == 38);
   REQUIRE(first.completed_depth == 2);
   REQUIRE(first.nodes == 16);
   REQUIRE(first.principal_variation == std::vector<std::string>{"g7", "f7"});
   REQUIRE(first.lines.size() == 1);
   REQUIRE(first.lines.front().rank == 1);
   REQUIRE(first.lines.front().move == "g7");
-  REQUIRE(first.lines.front().evaluation_half_points == 41);
+  REQUIRE(first.lines.front().evaluation_half_points == 38);
   REQUIRE(first.lines.front().principal_variation == std::vector<std::string>{"g7", "f7"});
   REQUIRE(std::find(first.lines.front().equivalent_moves.begin(),
                     first.lines.front().equivalent_moves.end(),
@@ -167,7 +167,7 @@ TEST_CASE("WASM adapter preserves Player 1 search scores when Player 1 is to mov
       }));
 
   REQUIRE(result.best_move == "g7");
-  REQUIRE(result.evaluation_half_points == 69);
+  REQUIRE(result.evaluation_half_points == 66);
   REQUIRE(result.completed_depth == 1);
   REQUIRE(result.nodes == 4);
   REQUIRE(result.principal_variation == std::vector<std::string>{"g7"});
@@ -453,7 +453,11 @@ TEST_CASE("WASM adapter calls a result exact when the search reached the end of 
     const poe2::engine::EngineResult reply =
         played_out.run(after_move, poe2::engine::EngineLimits{.depth = poe2::kCellCount}, {});
     REQUIRE(reply.exact);
-    REQUIRE(reply.score == line.evaluation_half_points);
+    REQUIRE(reply.score.has_value());
+    // The search scores against the reference handicap, the analysis against the standard one.
+    REQUIRE(reply.score.value_or(0) + poe2::kReferenceHandicapHalfPoints -
+                poe2::kStandardHandicapHalfPoints ==
+            line.evaluation_half_points);
   }
 
   // A depth limit short of the end of the game gives an estimate; one that reaches it does not.
@@ -529,7 +533,7 @@ TEST_CASE("WASM adapter analyzes with the two-ply closure, which reads no net",
   // `poe2_minimax --evaluator two-ply-closure` gives these, and smoke.mjs requires them of the
   // browser package.
   REQUIRE(result.best_move == "c4");
-  REQUIRE(result.evaluation_half_points == -7);
+  REQUIRE(result.evaluation_half_points == -10);
   REQUIRE(result.nodes == 8418);
   REQUIRE(result.completed_depth == 4);
   REQUIRE(result.principal_variation == std::vector<std::string>{"c4", "e4", "e3", "c6"});
@@ -613,8 +617,6 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS's random playouts when 
     REQUIRE(line.win_rate.has_value());
     REQUIRE(line.win_rate >= 0.0);
     REQUIRE(line.win_rate <= 1.0);
-    // Margins are odd against the default handicap of 11 half-points, so no game draws.
-    REQUIRE(line.draw_rate == 0.0);
     REQUIRE(std::ranges::find(line.equivalent_moves, line.move) != line.equivalent_moves.end());
     REQUIRE_FALSE(line.exact);
     // Each line follows its own move's most visited replies.
@@ -623,6 +625,7 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS's random playouts when 
           return poe2::format_move(candidate.move) == line.move;
         });
     REQUIRE(root_move != expected.root_moves.end());
+    REQUIRE(line.draw_rate == root_move->draw_rate);
     std::vector<std::string> expected_line;
     for (const poe2::Move step : root_move->principal_variation) {
       expected_line.push_back(poe2::format_move(step));

@@ -394,11 +394,13 @@ TEST_CASE("minimax plays the same moves at any handicap and moves its scores to 
   const std::string player_two = search_output("position startpos moves d4");
   const std::string player_two_handicapped =
       search_output("position startpos handicap 41 moves d4");
-  REQUIRE(score_of(player_two_handicapped) == score_of(player_two) + 30);
+  REQUIRE(score_of(player_two_handicapped) ==
+          score_of(player_two) + (41 - poe2::kStandardHandicapHalfPoints));
   REQUIRE(without_score(player_two_handicapped) == without_score(player_two));
 
   const std::string player_one = search_output("position startpos");
   const std::string player_one_handicapped = search_output("position startpos handicap 1");
-  REQUIRE(score_of(player_one_handicapped) == score_of(player_one) + 10);
+  REQUIRE(score_of(player_one_handicapped) ==
+          score_of(player_one) + (poe2::kStandardHandicapHalfPoints - 1));
   REQUIRE(without_score(player_one_handicapped) == without_score(player_one));
 }

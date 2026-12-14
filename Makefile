@@ -22,6 +22,8 @@ SMOKE_GAMES ?= 100
 WORKERS ?= 1
 TIMEOUT_MS ?= 1000
 GO_MOVETIME_MS ?= 100
+# The ledger and the balanced books are 5.5 points' (docs/evaluation.md).
+HANDICAP_HALF_POINTS ?= 11
 SEQUENTIAL_NULL ?= 0
 SEQUENTIAL_ALT ?= 20
 SEQUENTIAL_ALPHA ?= 0.05
@@ -196,6 +198,7 @@ eval-gate: require-base require-eval-engines git-test
 	  --workers $(WORKERS) \
 	  --timeout-ms $(TIMEOUT_MS) \
 	  --go-movetime-ms $(GO_MOVETIME_MS) \
+	  --handicap-half-points $(HANDICAP_HALF_POINTS) \
 	  --sequential-stop \
 	  --sequential-null $(SEQUENTIAL_NULL) \
 	  --sequential-alt $(SEQUENTIAL_ALT) \
@@ -219,4 +222,5 @@ eval-smoke: require-base require-eval-engines git-test
 	  --games $(SMOKE_GAMES) \
 	  --workers $(WORKERS) \
 	  --timeout-ms $(TIMEOUT_MS) \
-	  --go-movetime-ms $(GO_MOVETIME_MS)
+	  --go-movetime-ms $(GO_MOVETIME_MS) \
+	  --handicap-half-points $(HANDICAP_HALF_POINTS)

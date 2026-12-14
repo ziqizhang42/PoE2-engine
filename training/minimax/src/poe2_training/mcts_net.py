@@ -38,6 +38,9 @@ CELL_COUNT = BOARD_SIZE * BOARD_SIZE
 PHASE_COUNT = 7
 PLIES_PER_PHASE = 7
 SQUARE_CLASS_COUNT = 10
+# The handicap MCTS self-play plays and records its games to, and the value reads margins against
+# (kSelfPlayHandicapHalfPoints in engines/mcts/include/poe2/mcts/selfplay.hpp): 5.5 points, the
+# standard its corpora were played to, until self-play records a handicap.
 PLAYER_TWO_HANDICAP_HALF_POINTS = 11
 MAXIMUM_VALUE_INTERCEPT = 1 << 24
 LINE_KNOTS = (0, 28, 49)

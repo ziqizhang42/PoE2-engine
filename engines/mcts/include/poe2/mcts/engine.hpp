@@ -40,7 +40,7 @@ class MctsEngine final : public engine::Engine {
 
  private:
   Search search_;
-  int handicap_half_points_ = kPlayerTwoHandicapHalfPoints;
+  int handicap_half_points_ = kStandardHandicapHalfPoints;
 };
 
 }  // namespace poe2::mcts

@@ -241,7 +241,7 @@ extern template AnalysisResponse analyze_solved<5>(solved::Analyzer<5>&, const A
 [[nodiscard]] int largest_multi_pv(int board_size) noexcept;
 // What Player 2 starts with when a request does not say. On a solved board it is twice the value
 // of the empty board (docs/solved-boards.md), so that perfect play draws; on the 7x7 board it is
-// the game's 5.5 points.
+// the game's 7 points, the best estimate of its value.
 [[nodiscard]] int default_handicap_half_points(int board_size) noexcept;
 // The squares of a board as the messages name them, for example "a1-g7".
 [[nodiscard]] std::string square_range(int board_size);

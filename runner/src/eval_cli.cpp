@@ -35,6 +35,10 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::chrono::milliseconds kDefaultMoveTime{100};
+// eval/results.csv has no handicap column, and every row in it was played to 5.5 points, the
+// standard until 0.17: a run writes the ledger only at that handicap, and names its handicap in
+// its ID, command, and records whenever it is another, as runs from before 7 points did not.
+constexpr int kLedgerHandicapHalfPoints = kReferenceHandicapHalfPoints;
 
 struct EvalOptions {
   match_runner::SeriesOptions series;
@@ -483,7 +487,7 @@ class LedgerFileLock {
     suffix += "__basenet_";
     suffix += options.base_identity.net_id;
   }
-  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints) {
     suffix += "__handicap_";
     suffix += std::to_string(options.series.handicap_half_points);
   }
@@ -603,7 +607,7 @@ void write_command_file(const fs::path& path, const EvalOptions& options,
   if (options.series.go_limits.nodes.has_value()) {
     output << " --go-nodes " << *options.series.go_limits.nodes;
   }
-  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints) {
     output << " --handicap-half-points " << options.series.handicap_half_points;
   }
   if (options.series.sequential_stop) {
@@ -780,7 +784,7 @@ void write_manifest_json(const fs::path& path, const EvalOptions& options,
          << "  \"base_engine_args\": \"" << json_escape(options.base_engine_args) << "\",\n"
          << "  \"new_engine_path\": \"" << json_escape(new_engine_path.string()) << "\",\n"
          << "  \"base_engine_path\": \"" << json_escape(base_engine_path.string()) << "\",\n";
-  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints) {
     output << "  \"handicap_half_points\": " << options.series.handicap_half_points << ",\n";
   }
   write_side_json(output, "new", options.new_net, options.new_identity);
@@ -1434,9 +1438,10 @@ void append_ledger_row(const fs::path& path, const EvalOptions& options,
   if (!options.series.shuffle_openings) {
     throw std::invalid_argument{"eval requires --shuffle-openings"};
   }
-  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints && options.write_ledger) {
+  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints && options.write_ledger) {
     throw std::invalid_argument{
-        "--handicap-half-points requires --no-ledger: the ledger records standard games only"};
+        "eval at a handicap other than 11 half-points requires --no-ledger: the ledger records "
+        "5.5-point games only"};
   }
   if (options.series.games / 2 > static_cast<int>(options.series.opening_book.lines.size())) {
     throw std::invalid_argument{"opening book does not contain enough unique openings for --games"};
@@ -1519,7 +1524,7 @@ int run_eval(int argc, char** argv) {
       << " sequential_alt_nelo=" << options.series.sequential_alt_nelo
       << " sequential_alpha=" << options.series.sequential_alpha
       << " sequential_beta=" << options.series.sequential_beta;
-  if (options.series.handicap_half_points != kPlayerTwoHandicapHalfPoints) {
+  if (options.series.handicap_half_points != kLedgerHandicapHalfPoints) {
     log << " handicap_half_points=" << options.series.handicap_half_points;
   }
   print_go_limits(options.series.go_limits, log);

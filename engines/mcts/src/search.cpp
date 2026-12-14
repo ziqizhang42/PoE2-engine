@@ -97,7 +97,7 @@ struct Outcome {
 
   const Bitboard player_one = side_to_move == Player::kOne ? movers : kBoardMask & ~movers;
   return 2 * (score_of_pieces(player_one) - score_of_pieces(kBoardMask & ~player_one)) -
-         kPlayerTwoHandicapHalfPoints;
+         kReferenceHandicapHalfPoints;
 }
 
 class TreeSearch final {
@@ -113,7 +113,7 @@ class TreeSearch final {
         root_{root},
         random_{options.seed ^ root.hash()},
         handicap_half_points_{handicap_half_points},
-        handicap_shift_{kPlayerTwoHandicapHalfPoints - handicap_half_points} {
+        handicap_shift_{kReferenceHandicapHalfPoints - handicap_half_points} {
     const std::optional<std::uint32_t> reused =
         previous_root.has_value() ? node_of(*previous_root) : std::nullopt;
     if (!reused.has_value()) {

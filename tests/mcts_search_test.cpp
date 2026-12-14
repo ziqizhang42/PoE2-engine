@@ -82,7 +82,7 @@ constexpr std::initializer_list<Value> kValues{Value::kPlayout, Value::kNet};
 
 [[nodiscard]] Score player_one_margin(const Position& position) {
   const poe2::ScoreByPlayer scores = position.scores();
-  return 2 * (scores.player_one - scores.player_two) - poe2::kPlayerTwoHandicapHalfPoints;
+  return 2 * (scores.player_one - scores.player_two) - poe2::kStandardHandicapHalfPoints;
 }
 
 // The final margin for the side to move under perfect play by both sides.
@@ -722,7 +722,7 @@ TEST_CASE("mcts judges a game against the handicap it is given", "[mcts][search]
   const EngineLimits limits{.nodes = 3000};
   for (const Value value : kValues) {
     Search search{small_tree(Objective::kWin, value)};
-    REQUIRE(search.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints) ==
+    REQUIRE(search.search(position, limits, poe2::kStandardHandicapHalfPoints) ==
             search.search(position, limits));
 
     // With the margin objective selection reads only differences of margins, so a handicap
@@ -731,7 +731,9 @@ TEST_CASE("mcts judges a game against the handicap it is given", "[mcts][search]
     const SearchResult standard = margin.search(position, limits);
     const SearchResult shifted = margin.search(position, limits, 31);
     REQUIRE(shifted.root_moves.size() == standard.root_moves.size());
-    const double shift = position.side_to_move() == poe2::Player::kOne ? -20.0 : 20.0;
+    const double to_player_two = 31.0 - poe2::kStandardHandicapHalfPoints;
+    const double shift =
+        position.side_to_move() == poe2::Player::kOne ? -to_player_two : to_player_two;
     for (std::size_t index = 0; index < standard.root_moves.size(); ++index) {
       REQUIRE(shifted.root_moves[index].move == standard.root_moves[index].move);
       REQUIRE(shifted.root_moves[index].visits == standard.root_moves[index].visits);
@@ -754,7 +756,7 @@ TEST_CASE("mcts judges a game against the handicap it is given", "[mcts][search]
   constexpr int kLargest = poe2::mcts::kLargestNetHandicapHalfPoints;
   for (const SearchOptions& options : {ucb1_with_mcts_net(), puct()}) {
     Search with_mcts_net{options};
-    REQUIRE(with_mcts_net.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints) ==
+    REQUIRE(with_mcts_net.search(position, limits, poe2::kStandardHandicapHalfPoints) ==
             with_mcts_net.search(position, limits));
     for (const int handicap : {12, kLargest, -kLargest}) {
       REQUIRE(with_mcts_net.search(position, limits, handicap).simulations == 3000);
@@ -775,7 +777,7 @@ TEST_CASE("mcts reports what it would return, without changing the search", "[mc
 
     std::vector<SearchResult> reports;
     const SearchResult reported =
-        search.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints,
+        search.search(position, limits, poe2::kStandardHandicapHalfPoints,
                       [&reports](const SearchResult& report) { reports.push_back(report); });
     REQUIRE(reported == unreported);
 
@@ -805,7 +807,7 @@ TEST_CASE("mcts reports at least every progress interval", "[mcts][search]") {
   const auto start = std::chrono::steady_clock::now();
   const SearchResult result = search.search(
       position, EngineLimits{.move_time = std::chrono::milliseconds{1300}},
-      poe2::kPlayerTwoHandicapHalfPoints,
+      poe2::kStandardHandicapHalfPoints,
       [&times](const SearchResult&) { times.push_back(std::chrono::steady_clock::now()); });
   const auto end = std::chrono::steady_clock::now();
   REQUIRE(result.simulations > 0);
@@ -830,7 +832,7 @@ TEST_CASE("mcts counts the draws a handicap allows", "[mcts][search][handicap]")
   const std::vector<ExactMove> exact = exact_moves(last_move);
   REQUIRE(exact.size() == 1);
   const bool player_one = last_move.side_to_move() == poe2::Player::kOne;
-  const int drawn = poe2::kPlayerTwoHandicapHalfPoints +
+  const int drawn = poe2::kStandardHandicapHalfPoints +
                     (player_one ? exact.front().margin : -exact.front().margin);
   for (const SearchOptions& options :
        {small_tree(Objective::kWin, Value::kPlayout), small_tree(Objective::kWin, Value::kNet),
@@ -851,7 +853,7 @@ TEST_CASE("mcts counts the draws a handicap allows", "[mcts][search][handicap]")
   const EngineLimits limits{.nodes = 3000};
   Search search{small_tree(Objective::kWin, Value::kPlayout)};
   for (const poe2::mcts::RootMove& move :
-       search.search(position, limits, poe2::kPlayerTwoHandicapHalfPoints).root_moves) {
+       search.search(position, limits, poe2::kReferenceHandicapHalfPoints).root_moves) {
     REQUIRE(move.draw_rate == 0.0);
   }
   const SearchResult even = search.search(position, limits, 10);
@@ -868,7 +870,8 @@ TEST_CASE("mcts counts the draws a handicap allows", "[mcts][search][handicap]")
   REQUIRE(draws > 0);
 
   Search with_puct{puct()};
-  for (const poe2::mcts::RootMove& move : with_puct.search(position, limits).root_moves) {
+  for (const poe2::mcts::RootMove& move :
+       with_puct.search(position, limits, poe2::kReferenceHandicapHalfPoints).root_moves) {
     REQUIRE(move.draw_rate == 0.0);
   }
 
@@ -877,7 +880,7 @@ TEST_CASE("mcts counts the draws a handicap allows", "[mcts][search][handicap]")
   const Position late = random_position(5, poe2::kCellCount - 5);
   const std::vector<ExactMove> late_moves = exact_moves(late);
   const Score best = std::ranges::max(late_moves, {}, &ExactMove::margin).margin;
-  const int level = poe2::kPlayerTwoHandicapHalfPoints +
+  const int level = poe2::kStandardHandicapHalfPoints +
                     (late.side_to_move() == poe2::Player::kOne ? best : -best);
   std::uint64_t late_draws = 0;
   for (const poe2::mcts::RootMove& move :
@@ -1024,7 +1027,7 @@ TEST_CASE("mcts starts a new tree for a position its tree does not hold", "[mcts
     (void)search.search(before, limits);
     const SearchResult result = search.search(other, limits);
     REQUIRE(result.reused_visits == 0);
-    REQUIRE(result == new_search(other, poe2::kPlayerTwoHandicapHalfPoints));
+    REQUIRE(result == new_search(other, poe2::kStandardHandicapHalfPoints));
   }
 
   // After one simulation the tree holds one move, so a position after any other is new.
@@ -1038,7 +1041,7 @@ TEST_CASE("mcts starts a new tree for a position its tree does not hold", "[mcts
   REQUIRE(elsewhere.play(poe2::square_from_index(std::countr_zero(others))));
   const SearchResult fresh = search.search(elsewhere, limits);
   REQUIRE(fresh.reused_visits == 0);
-  REQUIRE(fresh == new_search(elsewhere, poe2::kPlayerTwoHandicapHalfPoints));
+  REQUIRE(fresh == new_search(elsewhere, poe2::kStandardHandicapHalfPoints));
 
   (void)search.search(before, limits);
   REQUIRE(search.search(before, limits, 12) == new_search(before, 12));
@@ -1068,7 +1071,7 @@ TEST_CASE("mcts reports a reused tree after its first simulation", "[mcts][searc
 
   std::vector<SearchResult> reports;
   const SearchResult result =
-      search.search(position, EngineLimits{.nodes = 2000}, poe2::kPlayerTwoHandicapHalfPoints,
+      search.search(position, EngineLimits{.nodes = 2000}, poe2::kStandardHandicapHalfPoints,
                     [&reports](const SearchResult& report) { reports.push_back(report); });
   REQUIRE_FALSE(reports.empty());
   REQUIRE(reports.front().simulations == 1);
@@ -1229,7 +1232,7 @@ TEST_CASE("mcts on threads reports its progress and stops at its time limit",
     const auto start = std::chrono::steady_clock::now();
     const SearchResult result =
         search.search(position, EngineLimits{.move_time = std::chrono::milliseconds{300}},
-                      poe2::kPlayerTwoHandicapHalfPoints,
+                      poe2::kStandardHandicapHalfPoints,
                       [&reports](const SearchResult& report) { reports.push_back(report); });
     REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::milliseconds{2000});
     REQUIRE(result.simulations > 1000);
@@ -1281,7 +1284,7 @@ TEST_CASE("mcts on threads stops its helpers when a report throws", "[mcts][sear
        {on_threads(4, small_tree(Objective::kWin, Value::kPlayout)), on_threads(4, puct())}) {
     Search search{options};
     REQUIRE_THROWS_AS(
-        search.search(position, EngineLimits{.nodes = 1000000}, poe2::kPlayerTwoHandicapHalfPoints,
+        search.search(position, EngineLimits{.nodes = 1000000}, poe2::kStandardHandicapHalfPoints,
                       [](const SearchResult&) { throw std::runtime_error{"stop"}; }),
         std::runtime_error);
     const SearchResult result = search.search(position, EngineLimits{.nodes = 2000});
@@ -1326,7 +1329,7 @@ TEST_CASE("mcts stops as when its time runs out once its stop signal changes",
     const auto start = std::chrono::steady_clock::now();
     const SearchResult result = search.search(
         position, stoppable(EngineLimits{.move_time = std::chrono::minutes{1}}, word, 1),
-        poe2::kPlayerTwoHandicapHalfPoints, [&](const SearchResult& report) {
+        poe2::kStandardHandicapHalfPoints, [&](const SearchResult& report) {
           if (!stopped_after.has_value()) {
             word.store(2);
             stopped_after = report.simulations;

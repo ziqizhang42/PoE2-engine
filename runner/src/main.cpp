@@ -198,9 +198,7 @@ bool parse_handicap_option(std::string_view argument, int& index, int argc, char
 }
 
 void print_handicap(int handicap_half_points, std::ostream& output) {
-  if (handicap_half_points != poe2::kPlayerTwoHandicapHalfPoints) {
-    output << " handicap_half_points=" << handicap_half_points;
-  }
+  output << " handicap_half_points=" << handicap_half_points;
 }
 
 void print_go_limits(const poe2::engine::EngineLimits& limits, std::ostream& output) {

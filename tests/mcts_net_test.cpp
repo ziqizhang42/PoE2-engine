@@ -89,9 +89,10 @@ namespace {
   return positions;
 }
 
-[[nodiscard]] NetOutput evaluate(const MctsNet& net, const Position& position) {
+[[nodiscard]] NetOutput evaluate(const MctsNet& net, const Position& position,
+                                 int handicap_half_points = poe2::kStandardHandicapHalfPoints) {
   NetOutput output;
-  net.evaluate(std::span{&position, 1}, std::span{&output, 1});
+  net.evaluate(std::span{&position, 1}, std::span{&output, 1}, handicap_half_points);
   return output;
 }
 
@@ -178,7 +179,8 @@ TEST_CASE("every mcts net design evaluates its reference positions exactly", "[m
       }
       std::string trailing;
       REQUIRE_FALSE(static_cast<bool>(fields >> trailing));
-      REQUIRE(evaluate(*loaded.mcts, position) == expected);
+      // The trainer wrote these values with margins at self-play's handicap.
+      REQUIRE(evaluate(*loaded.mcts, position, poe2::kReferenceHandicapHalfPoints) == expected);
       ++checked;
     }
     REQUIRE(checked >= 1000);
@@ -400,10 +402,10 @@ TEST_CASE("an mcts net's priors share one over the legal moves and its value is 
 
 TEST_CASE("an mcts net's value reads the side to move's margin after the handicap", "[mcts][net]") {
   Position position;
-  REQUIRE(poe2::mcts::side_to_move_margin(position) == -poe2::kPlayerTwoHandicapHalfPoints);
+  REQUIRE(poe2::mcts::side_to_move_margin(position) == -poe2::kStandardHandicapHalfPoints);
   REQUIRE(position.play(poe2::Square{3, 3}));
   // Player 1 has one piece in no line, a point.
-  REQUIRE(poe2::mcts::side_to_move_margin(position) == poe2::kPlayerTwoHandicapHalfPoints - 2);
+  REQUIRE(poe2::mcts::side_to_move_margin(position) == poe2::kStandardHandicapHalfPoints - 2);
   REQUIRE(poe2::mcts::side_to_move_margin(position, 10) == 10 - 2);
 }
 
@@ -415,7 +417,7 @@ TEST_CASE("an mcts net reads another handicap only in the value's margin", "[mct
       const NetOutput standard = evaluate(*net, position);
       NetOutput same;
       net->evaluate(std::span{&position, 1}, std::span{&same, 1},
-                    poe2::kPlayerTwoHandicapHalfPoints);
+                    poe2::kStandardHandicapHalfPoints);
       REQUIRE(same == standard);
 
       // Player 2's handicap is Player 1's loss: the value moves by the ply's slope for each
@@ -426,7 +428,7 @@ TEST_CASE("an mcts net reads another handicap only in the value's margin", "[mct
         NetOutput shifted;
         net->evaluate(std::span{&position, 1}, std::span{&shifted, 1}, handicap);
         REQUIRE(shifted.policy_logits == standard.policy_logits);
-        const int margin_change = toward_mover * (handicap - poe2::kPlayerTwoHandicapHalfPoints);
+        const int margin_change = toward_mover * (handicap - poe2::kStandardHandicapHalfPoints);
         REQUIRE(shifted.value_logit == standard.value_logit + (slope * margin_change));
       }
     }

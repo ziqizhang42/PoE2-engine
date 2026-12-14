@@ -33,6 +33,7 @@ run_eval() {
     --run-root \"${TEST_ROOT}/$label\" \\
     --kind concurrency \\
     --ledger \"${ledger}\" \\
+    --handicap-half-points 11 \\
     >\"${TEST_ROOT}/$label.log\" 2>&1
 }
 run_eval one \"${TEST_ROOT}/candidate-a\" &

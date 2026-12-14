@@ -143,7 +143,7 @@ void set_best_line_aliases(AnalysisSuccess& success) {
       .completed_depth = result.completed_depth,
       .nodes = result.nodes,
   };
-  const Score handicap_shift = kPlayerTwoHandicapHalfPoints - handicap_half_points;
+  const Score handicap_shift = kReferenceHandicapHalfPoints - handicap_half_points;
   success.lines.reserve(result.lines.size());
   for (const minimax::AnalysisLine& source : result.lines) {
     const Score player_one_score = root_player == Player::kOne ? source.score : -source.score;
@@ -607,7 +607,7 @@ int default_handicap_half_points(int board_size) noexcept {
     case 5:
       return 16;
     default:
-      return kPlayerTwoHandicapHalfPoints;
+      return kStandardHandicapHalfPoints;
   }
 }
 

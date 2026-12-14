@@ -198,15 +198,15 @@ TEST_CASE("minimax evaluation normalizes final piece counts with the exact handi
   poe2::Position position;
 
   REQUIRE(position.side_to_move() == poe2::Player::kOne);
-  REQUIRE(poe2::minimax::evaluate(position) == 2 - poe2::kPlayerTwoHandicapHalfPoints);
+  REQUIRE(poe2::minimax::evaluate(position) == 2 - poe2::kReferenceHandicapHalfPoints);
 
   REQUIRE(position.play({0, 0}));
   REQUIRE(position.side_to_move() == poe2::Player::kTwo);
-  REQUIRE(poe2::minimax::evaluate(position) == poe2::kPlayerTwoHandicapHalfPoints - 2);
+  REQUIRE(poe2::minimax::evaluate(position) == poe2::kReferenceHandicapHalfPoints - 2);
 
   REQUIRE(position.play({6, 6}));
   REQUIRE(position.side_to_move() == poe2::Player::kOne);
-  REQUIRE(poe2::minimax::evaluate(position) == 2 - poe2::kPlayerTwoHandicapHalfPoints);
+  REQUIRE(poe2::minimax::evaluate(position) == 2 - poe2::kReferenceHandicapHalfPoints);
 }
 
 TEST_CASE("final-count normalization is exactly the expected parity correction",
@@ -220,7 +220,7 @@ TEST_CASE("final-count normalization is exactly the expected parity correction",
     const poe2::Position position = position_from_prefix(move_order, ply);
     const poe2::Score player_one_advantage =
         2 * (position.score(poe2::Player::kOne) - position.score(poe2::Player::kTwo)) -
-        poe2::kPlayerTwoHandicapHalfPoints;
+        poe2::kReferenceHandicapHalfPoints;
     const poe2::Score realized_value = position.side_to_move() == poe2::Player::kOne
                                            ? player_one_advantage
                                            : -player_one_advantage;

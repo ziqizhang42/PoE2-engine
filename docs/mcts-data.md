@@ -26,7 +26,8 @@ minimax's.
 ## Games
 
 Every game ends with the board full, and is recorded from the empty board unless it has start
-plies (below). Each recorded move is a search of `--simulations` simulations. Before ply `--temperature-plies` the move is drawn in proportion to
+plies (below). Games are played and judged to Player 2's handicap of 5.5 points, the game's through
+0.17 and the one every MCTS net so far learned from, not to the game's 7 points. Each recorded move is a search of `--simulations` simulations. Before ply `--temperature-plies` the move is drawn in proportion to
 the root's visits; from then on it is the most visited. Game `g` draws its moves from SplitMix64
 seeded with a mix of the corpus seed and `g`, and a search's result depends only on its position
 and settings ([mcts.md](mcts.md#limits)), so a game is the same whatever thread plays it and

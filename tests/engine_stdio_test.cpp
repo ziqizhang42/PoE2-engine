@@ -166,12 +166,15 @@ class HandicapEngine final : public poe2::engine_stdio::Engine {
 
 }  // namespace
 
-TEST_CASE("a position command names a handicap only when it is not the standard one",
+TEST_CASE("a position command always names its handicap, and one without is to the standard",
           "[engine_stdio]") {
   const std::array<std::string, 2> moves{"d4", "c3"};
-  REQUIRE(poe2::engine_stdio::format_position_command(moves) == "position startpos moves d4 c3");
-  REQUIRE(poe2::engine_stdio::format_position_command(moves, poe2::kPlayerTwoHandicapHalfPoints) ==
-          "position startpos moves d4 c3");
+  REQUIRE(poe2::engine_stdio::format_position_command(moves) ==
+          "position startpos handicap 14 moves d4 c3");
+  REQUIRE(poe2::engine_stdio::format_position_command(moves, poe2::kStandardHandicapHalfPoints) ==
+          "position startpos handicap 14 moves d4 c3");
+  REQUIRE(poe2::engine_stdio::format_position_command(moves, 11) ==
+          "position startpos handicap 11 moves d4 c3");
   REQUIRE(poe2::engine_stdio::format_position_command(moves, 41) ==
           "position startpos handicap 41 moves d4 c3");
   REQUIRE(poe2::engine_stdio::format_position_command({}, 0) == "position startpos handicap 0");
@@ -197,7 +200,7 @@ TEST_CASE("a position command names a handicap only when it is not the standard 
   REQUIRE(empty.position.ply() == 0);
 
   const poe2::engine_stdio::PositionCommand standard = parsed("position startpos moves d4");
-  REQUIRE(standard.handicap_half_points == poe2::kPlayerTwoHandicapHalfPoints);
+  REQUIRE(standard.handicap_half_points == poe2::kStandardHandicapHalfPoints);
   REQUIRE(standard.position.ply() == 1);
   REQUIRE(output.str().empty());
 }
@@ -230,7 +233,7 @@ TEST_CASE("engine stdio tells the engine each position's handicap and keeps a re
 
   REQUIRE(poe2::engine_stdio::run_engine_stdio("test", engine, input, output) == 0);
 
-  REQUIRE(engine.handicaps == std::vector<int>{41, poe2::kPlayerTwoHandicapHalfPoints});
+  REQUIRE(engine.handicaps == std::vector<int>{41, poe2::kStandardHandicapHalfPoints});
   REQUIRE(engine.plies == std::vector<int>{1, 2, 2});
   REQUIRE(output.str() ==
           "bestmove a1\nbestmove a1\ninfo error unsupported_handicap 500\nbestmove a1\n");

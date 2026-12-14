@@ -54,9 +54,12 @@ SEQUENTIAL_ALPHA=0.05
 SEQUENTIAL_BETA=0.05
 GO_MOVETIME_MS=100
 TIMEOUT_MS=1000
+HANDICAP_HALF_POINTS=11
 ```
 
-The gate uses a generalized sequential probability ratio test with normalized-Elo hypotheses. Each opening pair contributes one of five candidate score rates: `0`, `0.25`, `0.5`, `0.75`, or `1`; the quarter-score bins occur when one game has no winner. `accept_alt` crosses the upper log-likelihood boundary, `accept_null` crosses the lower boundary, and `continue` means the game budget ended without either crossing. The existing anytime-valid betting confidence sequence and evidence against an even score are still reported, but they do not control the gate decision.
+Gates and smoke runs play to 5.5 points, the game's handicap through 0.17, not to its 7 points: the ledger records 5.5-point runs only, and the balanced books were made for 5.5 points ([Balanced Books](#balanced-books), [runner.md](runner.md#eval-mode)).
+
+The gate uses a generalized sequential probability ratio test with normalized-Elo hypotheses. Each opening pair contributes one of five candidate score rates: `0`, `0.25`, `0.5`, `0.75`, or `1`; the quarter-score bins occur when one game of a pair is a draw, which a handicap of a whole number of points allows. `accept_alt` crosses the upper log-likelihood boundary, `accept_null` crosses the lower boundary, and `continue` means the game budget ended without either crossing. The existing anytime-valid betting confidence sequence and evidence against an even score are still reported, but they do not control the gate decision.
 
 Adjust them at the command line:
 
@@ -208,7 +211,7 @@ They are the default books of `eval-gate`, `eval-smoke`, and training recipes th
 `poe2_runner openings generate-balanced` builds both books:
 
 1. Candidates are every 2-ply position and, for each deeper length, random legal lines under the score-gap rule of the rule corpus, drawn from a stream of their own seeded by `--seed` and the length. Positions equal under the 8 board symmetries are one position, within each book and across the two.
-2. Each candidate is searched by the engine for a fixed node budget, after `newgame` so the table starts empty. The score, in half-points from the side to move, already includes the handicap.
+2. Each candidate is searched by the engine for a fixed node budget, after `newgame` so the table starts empty. The score, in half-points from the side to move, already includes the handicap, which is 5.5 points, the game's through 0.17, whatever the game's is now: the books and the correction are for games to 5.5 points.
 3. The raw search over-rates the first player, by about 3 points at 2 to 6 plies and about 1 point at 8 to 14. A per-length line, lead = intercept + slope × points, maps the score to the first player's expected final lead after the handicap. Without it the kept openings would be won by the first player only about 28% of the time.
 4. A candidate passes when the predicted lead is below `--threshold` points in size (default 2). Each book keeps every passing 2-ply opening, of which there are only about 60, and the first `--per-length` passing openings of each deeper length in stream order.
 5. An opening that is in a previous book stays on that book's side, so the new holdout book has no position the development book exposed to tuning, and the new development book has none from the holdout book. Every 2-ply position is in one of the previous books, so 2-ply openings keep their old side. Other openings are split by a hash of the seed and the position.

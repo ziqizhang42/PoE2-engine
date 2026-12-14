@@ -364,7 +364,7 @@ template <typename Tree>
 // Player one's final margin in half-points: twice the difference in points, less Player 2's
 // handicap.
 [[nodiscard]] inline Score final_margin(
-    const Position& position, int handicap_half_points = kPlayerTwoHandicapHalfPoints) noexcept {
+    const Position& position, int handicap_half_points = kStandardHandicapHalfPoints) noexcept {
   const ScoreByPlayer scores = position.scores();
   return 2 * (scores.player_one - scores.player_two) - handicap_half_points;
 }

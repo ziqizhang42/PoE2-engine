@@ -7,13 +7,15 @@ The rules of Powers of Exponent 2 are as follows:
 - The game is played on a rectangular grid of width 7 and height 7
 - The game starts with an empty grid
 - **Player 1** starts with a score of 0
-- **Player 2** starts with a handicap of 5.5 (effectively player 2 starts with +5 and wins ties).
+- **Player 2** starts with a handicap of 7 points, the value of the empty board with best play as
+  best estimated ([research log](research-log.md), 2026-12-14), so that best play draws. Through
+  engine 0.17 it was 5.5 points, which ruled out a draw.
 
 ### Gameplay
 
 - Players alternate turns, with **Player 1** going first
 - On each turn, a player places their digit (1 or 2, matching their player number) in an empty cell
-- The game continues until the board is completely filled (winner is the player with the higher score)
+- The game continues until the board is completely filled
 
 ### Scoring System
 
@@ -46,4 +48,5 @@ Examples:
 
 ### Winning Condition
 
-When the board fills completely, the player with the higher total score wins.
+When the board fills completely, the player with the higher total score, Player 2's handicap
+included, wins. Equal totals are a draw.

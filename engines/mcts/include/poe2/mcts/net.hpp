@@ -127,12 +127,12 @@ class MctsNet final {
 
   // Evaluates positions[i] into outputs[i], with Player 2's handicap, which the value reads in
   // the side to move's margin. Every position must have a legal move, and the handicap must lie
-  // within kLargestNetHandicapHalfPoints either way. Nets learn from games with the standard
-  // handicap, so with another the value extrapolates from margins they did not learn. A search
-  // passes one position at a time; a net that runs faster on many at once can take more without
-  // the search's interface changing.
+  // within kLargestNetHandicapHalfPoints either way. Nets learn from games at one handicap (the
+  // nets so far at kReferenceHandicapHalfPoints), so with another the value extrapolates from
+  // margins they did not learn. A search passes one position at a time; a net that runs faster on
+  // many at once can take more without the search's interface changing.
   void evaluate(std::span<const Position> positions, std::span<NetOutput> outputs,
-                int handicap_half_points = kPlayerTwoHandicapHalfPoints) const;
+                int handicap_half_points = kStandardHandicapHalfPoints) const;
 
   // Evaluates one position from its bitboards alone. When `with_policy` is true, populates
   // `out.moves` and `out.priors` in ascending square order.
@@ -165,7 +165,7 @@ class MctsNet final {
 
 // The side to move's margin in half-points after Player 2's handicap: the value's input.
 [[nodiscard]] Score side_to_move_margin(
-    const Position& position, int handicap_half_points = kPlayerTwoHandicapHalfPoints) noexcept;
+    const Position& position, int handicap_half_points = kStandardHandicapHalfPoints) noexcept;
 
 // The prior of each legal move, the softmax of the policy logits over the legal moves; 0 for
 // every other square.

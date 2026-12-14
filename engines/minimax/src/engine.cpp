@@ -47,7 +47,7 @@ engine::EngineResult MinimaxEngine::choose_move(const Position& position,
                                                 const engine::EngineLimits& limits,
                                                 const engine::InfoSink& info) {
   engine::EngineResult result = search_.run(position, limits, info);
-  const Score for_player_one = kPlayerTwoHandicapHalfPoints - handicap_half_points_;
+  const Score for_player_one = kReferenceHandicapHalfPoints - handicap_half_points_;
   const Score shift = position.side_to_move() == Player::kOne ? for_player_one : -for_player_one;
   if (result.score.has_value()) {
     *result.score += shift;

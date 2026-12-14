@@ -2,16 +2,41 @@
 
 ## Unreleased
 
+### Rules
+
+- Player 2's handicap is 7 points, where it was 5.5, and a game whose scores are equal after it is
+  a draw. 7 points is the best estimate of the empty board's value with best play: minimax playing
+  itself from the best first moves at 1 to 100 million positions a move ends 7 points ahead for
+  Player 1, and MCTS wins as Player 1 against 6.5 points and loses against 7.5. So with best play,
+  as far as is known, the game is a draw ([docs/rules.md](docs/rules.md),
+  [research log](docs/research-log.md), 2026-12-14).
+
 ### Runner and engines
 
-- Games can be played to another handicap than the game's 5.5 points: `poe2_runner match`,
-  `series`, and `eval` take `--handicap-half-points <n>` (0 through 1000), judge each game by it,
-  and tell the engines in the protocol's `position` command (`position startpos handicap <n>
-  moves ...`), which names it only when it is not the standard one, so standard games send what
-  they sent. `poe2_mcts` searches to the handicap it is given, and `poe2_minimax`, whose moves a
-  handicap does not change, reports its scores against it. An eval run at another handicap
-  requires `--no-ledger` and records the handicap in its manifest and run ID
-  ([docs/runner.md](docs/runner.md#engine-stdio-protocol)).
+- Games can be played to any handicap: `poe2_runner match`, `series`, and `eval` take
+  `--handicap-half-points <n>` (0 through 1000, the game's 14 by default) and judge each game by
+  it. A game with equal half-points has no winner and scores half a point. The runner tells the
+  engines the handicap in every `position` command (`position startpos handicap <n> moves ...`),
+  and a command without one means 7 points, so the released engines, through 0.17.1, which
+  understand no handicap, cannot play in this runner, and this release's engines in theirs would
+  play to 7 points while it judges to 5.5 ([docs/runner.md](docs/runner.md#engine-stdio-protocol)).
+- `poe2_minimax` plays the same moves at every handicap and reports its scores against it, so
+  against 7 points its scores are 3 half-points lower than 0.17.1's. `poe2_mcts` searches to the
+  handicap it is given. Its built-in net learned from games to 5.5 points, so its chances of
+  winning at 7 points are rough early in a game.
+- What is measured at 5.5 points stays there until it is measured again: `eval` writes the results
+  ledger only for a run to 5.5 points, and `make eval-gate` and `make eval-smoke` play to 5.5 points,
+  on the balanced books, which were made for 5.5 points. An eval run to another handicap requires
+  `--no-ledger` and records the handicap in its manifest and run ID. MCTS self-play and its trainer
+  play and learn at 5.5 points ([docs/evaluation.md](docs/evaluation.md)).
+
+### Browser package
+
+- On 7x7 the default `handicapHalfPoints` is 14, 7 points, where it was 11, and
+  `defaultHandicapHalfPoints[7]` says so. A request without a handicap evaluates 3 half-points
+  lower than in 0.17.1, with the same moves and node counts, and with MCTS the games that end level
+  count as draws (`drawRate`). A request that names 11 returns what 0.17.1 returned
+  ([docs/wasm.md](docs/wasm.md#evaluations-and-handicaps)).
 
 ## 0.17.1 - 2026-12-14 · net run2/g000 · mcts net mcts2/g000
 

@@ -87,7 +87,7 @@ class Engine {
   // Sets Player 2's handicap, in half-points, for the searches that follow; the protocol's
   // position command gives it. An engine that cannot play to another handicap refuses it.
   [[nodiscard]] virtual bool set_handicap(int half_points) {
-    return half_points == kPlayerTwoHandicapHalfPoints;
+    return half_points == kStandardHandicapHalfPoints;
   }
   // Extra handshake facts, each sent as "id <line>" after the engine name.
   [[nodiscard]] virtual std::vector<std::string> identity() const { return {}; }

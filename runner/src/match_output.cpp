@@ -105,8 +105,9 @@ void print_state(const Position& position, std::ostream& output) {
 
 void print_final(const GameResult& result, std::ostream& output) {
   output << "final"
-         << " p1=" << result.scores.player_one << " p2=" << result.scores.player_two
-         << " winner=" << player_name(result.winner) << '\n';
+         << " p1=" << result.scores.player_one << " p2=" << result.scores.player_two << " winner="
+         << (result.winner.has_value() ? player_name(*result.winner) : std::string_view{"none"})
+         << '\n';
 }
 
 void print_match_result(const MatchResult& result, std::ostream& output) {

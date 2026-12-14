@@ -20,6 +20,7 @@
 
 #include "poe2/board.hpp"
 #include "poe2/mcts/net.hpp"
+#include "poe2/mcts/selfplay.hpp"
 #include "poe2/move.hpp"
 
 namespace {
@@ -154,7 +155,8 @@ void run_benchmark(std::span<const poe2::Position> positions, const Options& opt
   const auto begin = std::chrono::steady_clock::now();
   for (std::uint64_t iteration = 0; iteration < options.iterations; ++iteration) {
     for (std::size_t index = 0; index < positions.size(); ++index) {
-      options.net->evaluate(positions.subspan(index, 1), std::span{outputs}.subspan(index, 1));
+      options.net->evaluate(positions.subspan(index, 1), std::span{outputs}.subspan(index, 1),
+                            poe2::mcts::selfplay::kSelfPlayHandicapHalfPoints);
       checksum += outputs[index].value_logit;
     }
   }
@@ -181,7 +183,8 @@ int run(int argc, char* argv[]) {
     return 0;
   }
   std::vector<poe2::mcts::NetOutput> outputs(positions.size());
-  options.net->evaluate(positions, outputs);
+  // The trainer compares these values with its own, which read margins at self-play's handicap.
+  options.net->evaluate(positions, outputs, poe2::mcts::selfplay::kSelfPlayHandicapHalfPoints);
   print_outputs(positions, outputs);
   return 0;
 }

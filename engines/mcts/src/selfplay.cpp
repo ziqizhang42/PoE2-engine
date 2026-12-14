@@ -419,7 +419,8 @@ void check_game(std::span<const GameRecord> records, std::uint64_t game, std::ui
     }
     (first ? player_one : player_two) |= move;
   }
-  const Score margin = detail::final_margin(position_of_stones(player_one, player_two));
+  const Score margin =
+      detail::final_margin(position_of_stones(player_one, player_two), kSelfPlayHandicapHalfPoints);
   if (margin != player_one_margin) {
     throw std::runtime_error{"self-play game " + std::to_string(game) +
                              " records a result that its moves do not give"};
@@ -505,7 +506,7 @@ template <typename Key>
   if (random.below(100) < kNoisySearchPercent) {
     return random_move(position, random);
   }
-  const SearchResult result = search.search(position, limits);
+  const SearchResult result = search.search(position, limits, kSelfPlayHandicapHalfPoints);
   if (!result.best_move.has_value()) {
     throw std::runtime_error{"a self-play search visited no move; give it more simulations"};
   }
@@ -529,7 +530,7 @@ template <typename Key>
   std::vector<GameRecord> records;
   records.reserve(static_cast<std::size_t>(kCellCount - position.ply()));
   while (!position.is_full()) {
-    const SearchResult result = search.search(position, limits);
+    const SearchResult result = search.search(position, limits, kSelfPlayHandicapHalfPoints);
     GameRecord record{
         .player_one = position.board().bits(Player::kOne),
         .player_two = position.board().bits(Player::kTwo),
@@ -567,7 +568,7 @@ template <typename Key>
     }
   }
 
-  const Score margin = detail::final_margin(position);
+  const Score margin = detail::final_margin(position, kSelfPlayHandicapHalfPoints);
   for (GameRecord& record : records) {
     const Score own = record.ply % 2 == 0 ? margin : -margin;
     record.final_margin = own;
@@ -950,7 +951,7 @@ FeatureRecord features_of(const PositionRecord& position_record) {
     features.own_gains[static_cast<std::size_t>(square)] = static_cast<std::int16_t>(own);
     features.opponent_gains[static_cast<std::size_t>(square)] = static_cast<std::int16_t>(opponent);
   }
-  features.margin = side_to_move_margin(position);
+  features.margin = side_to_move_margin(position, kSelfPlayHandicapHalfPoints);
   return features;
 }
 

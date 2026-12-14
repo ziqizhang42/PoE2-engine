@@ -54,6 +54,11 @@ struct SelfplayOptions {
 // Called with the number of games finished so far.
 using Progress = std::function<void(std::uint64_t)>;
 
+// Self-play plays, records, and checks its games to this handicap, and the MCTS trainer reads
+// their margins against it (training/minimax/src/poe2_training/mcts_net.py); neither records a
+// handicap yet, so both stay at 5.5 points, the standard their corpora were played to.
+inline constexpr int kSelfPlayHandicapHalfPoints = kReferenceHandicapHalfPoints;
+
 // One move of one game, from the point of view of the side to move. A game's records run from
 // its first recorded position, the empty board unless it has start plies, to the full board.
 struct GameRecord {

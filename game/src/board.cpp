@@ -659,14 +659,13 @@ PositionHash update_position_hash(PositionHash hash, Player player, int move_ind
   return hash ^ kZobristPieceHashes[player_index(player)][move_index] ^ kZobristSideToMoveHash;
 }
 
-Player leader_after_handicap(ScoreByPlayer scores) noexcept {
-  return leader_after_handicap(scores, kPlayerTwoHandicapHalfPoints);
-}
-
-Player leader_after_handicap(ScoreByPlayer scores, int handicap_half_points) noexcept {
+std::optional<Player> winner_after_handicap(ScoreByPlayer scores,
+                                            int handicap_half_points) noexcept {
   const int player_one_half_points = scores.player_one * 2;
   const int player_two_half_points = scores.player_two * 2 + handicap_half_points;
-
+  if (player_one_half_points == player_two_half_points) {
+    return std::nullopt;
+  }
   return player_one_half_points > player_two_half_points ? Player::kOne : Player::kTwo;
 }
 
@@ -678,7 +677,7 @@ std::optional<GameResult> result_if_full(const Board& board) noexcept {
   const ScoreByPlayer scores = score(board);
   return GameResult{
       .scores = scores,
-      .winner = leader_after_handicap(scores),
+      .winner = winner_after_handicap(scores),
   };
 }
 
@@ -690,26 +689,8 @@ std::optional<GameResult> result_if_full(const Position& position) noexcept {
   const ScoreByPlayer scores = position.scores();
   return GameResult{
       .scores = scores,
-      .winner = leader_after_handicap(scores),
+      .winner = winner_after_handicap(scores),
   };
-}
-
-std::optional<Player> winner_if_full(const Board& board) noexcept {
-  const std::optional<GameResult> result = result_if_full(board);
-  if (!result.has_value()) {
-    return std::nullopt;
-  }
-
-  return result->winner;
-}
-
-std::optional<Player> winner_if_full(const Position& position) noexcept {
-  const std::optional<GameResult> result = result_if_full(position);
-  if (!result.has_value()) {
-    return std::nullopt;
-  }
-
-  return result->winner;
 }
 
 }  // namespace poe2

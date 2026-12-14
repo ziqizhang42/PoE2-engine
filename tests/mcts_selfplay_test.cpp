@@ -124,8 +124,8 @@ TEST_CASE("a self-play game records every move with its search and the result",
     REQUIRE(position.play(poe2::square_from_index(record.move)));
   }
   const poe2::ScoreByPlayer scores = position.scores();
-  const int margin =
-      (2 * (scores.player_one - scores.player_two)) - poe2::kPlayerTwoHandicapHalfPoints;
+  const int margin = (2 * (scores.player_one - scores.player_two)) -
+                     poe2::mcts::selfplay::kSelfPlayHandicapHalfPoints;
   CHECK(records.front().final_margin == margin);
   CHECK(records[1].final_margin == -margin);
   CHECK(records.front().result == (margin > 0 ? 2 : 0));
@@ -318,7 +318,8 @@ TEST_CASE("feature records hold each empty square's gains and the side to move's
     const selfplay::FeatureRecord features = selfplay::features_of(position);
     const Position game_position = selfplay::position_of(record.player_one, record.player_two);
     const bool first = game_position.side_to_move() == poe2::Player::kOne;
-    CHECK(features.margin == poe2::mcts::side_to_move_margin(game_position));
+    CHECK(features.margin == poe2::mcts::side_to_move_margin(
+                                 game_position, poe2::mcts::selfplay::kSelfPlayHandicapHalfPoints));
     for (int square = 0; square < kCellCount; ++square) {
       const auto index = static_cast<std::size_t>(square);
       if ((game_position.legal_moves() & (Bitboard{1} << square)) == 0) {
@@ -332,7 +333,7 @@ TEST_CASE("feature records hold each empty square's gains and the side to move's
     }
   }
   CHECK(selfplay::features_of(selfplay::PositionRecord{}).margin ==
-        -poe2::kPlayerTwoHandicapHalfPoints);
+        -poe2::mcts::selfplay::kSelfPlayHandicapHalfPoints);
   CHECK_THROWS_AS(selfplay::position_of(0, 1), std::invalid_argument);
 }
 

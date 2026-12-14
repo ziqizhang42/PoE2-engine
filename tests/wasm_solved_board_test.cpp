@@ -487,7 +487,7 @@ TEST_CASE("a solved board's default handicap makes perfect play a draw", "[wasm]
   REQUIRE(poe2::wasm::default_handicap_half_points(3) == 2 * solver_3.margin(Position{}));
   REQUIRE(poe2::wasm::default_handicap_half_points(4) ==
           2 * searched_4x4_table().remaining_margin(Position{}));
-  REQUIRE(poe2::wasm::default_handicap_half_points(7) == poe2::kPlayerTwoHandicapHalfPoints);
+  REQUIRE(poe2::wasm::default_handicap_half_points(7) == poe2::kStandardHandicapHalfPoints);
 }
 
 TEST_CASE("the 5x5 board is analyzed exactly in its own notation", "[wasm][solved]") {
@@ -533,7 +533,7 @@ TEST_CASE("a handicap shifts every 7x7 evaluation and changes nothing else", "[w
     request.handicap_half_points = handicap;
     poe2::wasm::Analyzer analyzer;
     AnalysisSuccess shifted = require_success(analyzer.analyze(request));
-    const int shift = handicap - poe2::kPlayerTwoHandicapHalfPoints;
+    const int shift = handicap - poe2::kStandardHandicapHalfPoints;
     shifted.evaluation_half_points = shifted_by(shifted.evaluation_half_points, shift);
     for (AnalysisLine& line : shifted.lines) {
       REQUIRE_FALSE(line.exact);
