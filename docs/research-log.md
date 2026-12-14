@@ -44,6 +44,8 @@ Many of the loads that missed the caches also missed the processor's cache of pa
 
 With a 64 MiB tree one thread runs 1.02M and 1.06M with the net and 1.55M and 1.44M with random playouts, 1.98, 1.98, 1.54, and 1.44 times 0.17.0.
 
+Its gate against 6a36f58 (`000338-554f65fbbc34` against `000333-6a36f5823cb2`), on one thread: 1,008 to 992, 50.4% (49.7% to 51.2%), undecided after all 2,000 games, as for a speed-up of a few percent with the same results. Four threads against 0.17.0's four threads, 400 games as before: 215 to 185, 53.8% (49.2% to 58.6%), an estimated 45 normalized Elo. The release comparison against 0.17.0 on one thread: 1,140 to 860, 57.0% (55.1% to 59.2%), +88 normalized Elo, against 57.5% (55.6% to 59.6%) for 6a36f58, the same within the intervals.
+
 What remains is the reads of children that other threads have just changed. Writing a position's moves and priors when it is first reached, and a child's node only when a simulation first goes through it, would write and read far fewer lines and hold more of the search in the same tree; it changes when the tree is pruned, and so the results at a fixed number of simulations, which makes it a change of the search to gate, not a speed-up.
 
 ## 2026-12-14: why did MCTS's threads gain less from the speed-up than one thread, and what can be removed?
