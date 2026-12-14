@@ -123,10 +123,10 @@ if(named EQUAL -1)
 endif()
 
 # The ledger records each row's handicap, 14 when eval is given none.
-foreach(handicap 41 standard)
+foreach(handicap 41 unnamed)
   set(handicap_option "")
   set(expected_handicap 14)
-  if(NOT handicap STREQUAL "standard")
+  if(handicap MATCHES "^[0-9]+$")
     set(handicap_option --handicap-half-points ${handicap})
     set(expected_handicap ${handicap})
   endif()
