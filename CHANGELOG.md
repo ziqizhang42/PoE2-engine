@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.18.0 - 2026-12-14 · net run2/g000 · mcts net mcts2/g000
+
+The game's handicap is 7 points, where it was 5.5, and equal scores after it are a draw, and everything defaults to it: the engines, the runner, the browser package, and the gates, which play on new balanced opening books for 7 points. The built-in nets are unchanged, `run2/g000` (`167376a49b9f`) and `mcts2/g000` (`d88c80ac0089`), and so is how the engines search: minimax chooses the same moves at every handicap and returns 0.17.1's moves and node counts with scores 3 half-points lower, and a request that names 5.5 points (`handicapHalfPoints: 11`) returns what 0.17.1 returned. The runner tells the engines the handicap in every game and engines through 0.17.1 cannot play in it, so this release was compared with no earlier one: it is the base of later gates and comparisons.
 
 ### Rules
 
@@ -50,15 +52,15 @@
   `generate-balanced` takes `--sources random,plausible` and the plausible lines' settings, keeps a
   quota for each length and source, and takes several previous books a side.
   `generate-candidates` writes the unfiltered openings to play for a correction.
+
+### Training
+
 - MCTS self-play can draw each game's handicap from a range: `poe2_mcts_data` takes
   `--handicap-min-half-points` and `--handicap-max-half-points` (0 through 100, both 11 by
   default), plays and judges each game to its handicap, and records it in a byte that was reserved,
   so a corpus played to 5.5 points is the same as before byte for byte. Positions merge only with
   copies played to the same handicap. `poe2_mcts_infer` reads an optional handicap after a
   position's bitboards ([docs/mcts-data.md](docs/mcts-data.md#handicaps)).
-
-### Training
-
 - A recipe's gates and comparisons take `handicap_half_points`, minimax's and MCTS's alike. One that
   names none plays to 5.5 points, as every recipe did before, so the recorded runs keep their
   fingerprints and records; another handicap enters both, the run's manifest must name it, and
