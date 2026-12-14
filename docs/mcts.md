@@ -53,8 +53,12 @@ handicap shifts every final margin, so with playouts it changes which games are 
 search. An MCTS net reads the handicap too, in the side to move's margin, its value's input, so a
 search with one judges both finished games and the net's positions against the handicap it is
 given, from -1,000 to 1,000 half-points. The nets learned from games with 11, so with another their
-value extrapolates from margins they never saw. Through 0.12.0 a search with an MCTS net refused
-any handicap but 11. The objective chooses which of the two selection uses:
+value extrapolates from margins they never saw: the built-in net's value hardly reads the margin
+before ply 9, so in the opening its chance barely moves with the handicap (from the empty board,
+Player 1's is 68 to 70% at every handicap from 0.5 to 20.5 points), and later it moves about twice
+as far as its games' results at other handicaps would ([research log](research-log.md),
+2026-12-14). Through 0.12.0 a search with an MCTS net refused any handicap but 11. The objective
+chooses which of the two selection uses:
 
 - `win`, the default: the mean is the node's mean chance of winning.
 - `margin`: the mean is the node's mean margin divided by the range of final margins the

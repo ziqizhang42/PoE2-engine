@@ -4,6 +4,93 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-14: does MCTS play handicap games better with a net or a search that knows the handicap?
+
+The engines and the runner play at any handicap of Player 2 since 6f64f23 (`position startpos
+handicap <n>`, `--handicap-half-points`). MCTS then judges finished games against it, and its net
+reads it in the side to move's margin. The question was whether a net trained for handicaps, or a
+search that handles them, plays games at 0 to 20 points better than the built-in net, mcts2/g000,
+trained at 5.5 alone.
+
+The built-in net's value slope is about 0 through ply 8 (-0.003 to 0.007 logits a half-point),
+0.11 at ply 12, and 0.62 at ply 48. So in the opening a handicap hardly moves its value: from the
+empty board, 2,000 simulations give Player 1 68 to 70% at every handicap from 0.5 to 20.5 points.
+
+**Offline.** Every position of mcts2/g000's 10,000 self-play games was relabeled with its game's
+result at the 21 odd handicaps from 1 to 41 half-points: from the final margin, or for a position
+reached by several games from their final margins. At 11 the labels equal the recorded results.
+Validation value log loss, by handicap in points:
+
+| | 0.5 | 5.5 | 10.5 | 15.5 | 20.5 | mean of 21 |
+|---|---:|---:|---:|---:|---:|---:|
+| built-in net | 0.261 | 0.199 | 0.294 | 0.414 | 0.543 | 0.333 |
+| mcts-v1 refit to all 21 | 0.226 | 0.219 | 0.249 | 0.277 | 0.298 | 0.255 |
+| built-in net frozen, plus a handicap slope per ply | 0.242 | 0.199 | 0.276 | 0.353 | 0.417 | 0.296 |
+| the same, slope also by the 19 gain summaries | 0.242 | 0.199 | 0.275 | 0.349 | 0.415 | 0.294 |
+
+The refit is calibrated at every handicap but worse at the game's own. A handicap slope per ply,
+separate from the margin's, left the refit as it was (0.254). Freezing the net keeps 5.5 points
+exact but closes only half the gap; the rest needs the whole value refit.
+
+**Games, between close engines.** The refit (quantized, `615d438b1047`) against the built-in net,
+400 games at 100 ms on `holdout-v2`: at 5.5 points 182-218, 45.5% (40.0 to 50.7), -47 normalized
+Elo, accept_null; at 0.5 points 200-200, with 198 of 200 pairs split. Between two close engines on
+the balanced books Player 1's final margin is 5.5 ± 3.2 points, so far from 5.5 the colour decides
+every game.
+
+**Games, against weaker and stronger opponents.** So each variant played opponents whose strength
+makes a handicap game close: MCTS with random playouts (the gates' `playouts`, which the built-in
+net beats by about 6.5 points at 5.5) with the variant behind, and minimax with its built-in net
+(about 1 point stronger) with the variant behind or ahead. Fixed sides, 200 games a cell on the
+same `holdout-v2` openings, 100 ms a move; games the variant won:
+
+| Variant's side and opponent, Player 2's handicap | built-in net | refit | refit, dynamic | built-in, dynamic |
+|---|---:|---:|---:|---:|
+| P1, behind, playouts, 10.5 | 6 | 12 | 7 | 5 |
+| P1, behind, playouts, 15.5 | 0 | 0 | 0 | 0 |
+| P1, behind, playouts, 20.5 | 0 | 0 | 0 | 0 |
+| P2, behind, playouts, 0.5 | 9 | 9 | 5 | 8 |
+| P2, behind, playouts, 2.5 | 51 | 40 | 39 | 36 |
+| P1, behind, minimax, 7.5 | 44 | 35 | 35 | |
+| P2, behind, minimax, 2.5 | 19 | 17 | 18 | |
+| P2, ahead, minimax, 10.5 | 198 | 200 | 199 | 197 |
+| P1, ahead, minimax, 0.5 | 200 | 198 | 195 | 197 |
+
+"Dynamic" was an experimental search option, not kept: each simulation's result counted half
+against the game's handicap and half against the handicap at which the net's value makes the
+root even, taken anew when the root's chance against it left [0.25, 0.75] and only while the
+chance against the game's own lay outside that range. It is KataGo's dynamic score utility and
+the dynamic komi of Go programs, meant to keep a search's values from saturating when a game is
+far from even.
+
+No variant beat the built-in net. Over the five cells where the variant is behind against an
+opponent it can catch, the openings that the built-in net won and the other lost against the
+reverse: 65 to 49 for the refit (sign test p ≈ 0.16), 71 to 46 for the refit with the dynamic
+handicap (p ≈ 0.03), and 22 to 7 for the built-in net with it at 2.5 points (p ≈ 0.01).
+
+Two things explain it:
+
+- **Against playouts, the opponent sets the result.** Player 1's margins pile up just below the
+  line: with the built-in net, 80 of 200 games at 10.5 points ended exactly 10 ahead, and 101 at
+  15.5 ended 13 to 15 ahead. Minimax, whose margin as
+  Player 1 against playouts at 5.5 is 13.9 ± 11.1 points, won 7 of 200 at 10.5 with margins of
+  9.2 ± 1.9 and none above 10. Random playouts judge by the real handicap, and like any search for
+  the chance of winning they play their best when the result is in doubt: behind at 5.5 they give
+  away 14 points, ahead at 10.5 they defend the line.
+- **The built-in net already plays a handicap as a win-rate search should.** Behind, it spreads
+  its margins: against minimax at 7.5 points, 4.1 ± 4.1, where at 5.5 they are 4.8 ± 2.9. A tree
+  averages chances of winning, which is convex in the margin where a side is behind and concave
+  where it is ahead, so a handicap makes the search take risks or avoid them though it moves every
+  position at a ply alike. The dynamic handicap aims at the expected margin instead and plays more
+  solidly (4.9 ± 2.5 with the refit), so it wins less.
+
+Self-play at handicaps was not tried. Relabeling asks the same question if play does not change
+with the handicap, and it does (above). But that changes how the values are calibrated, and
+better calibration won no games here. Besides, a net learns its chances from the noisy games of
+self-play (final margins 21.5 points apart in standard deviation, against 3 in the engine's own
+games), so even a calibrated net's chance at a handicap is not the engine's chance. The scripts
+and logs are in `build/handicap/`; a match at a handicap other than 5.5 points has no ledger row.
+
 ## 2026-12-14: does 0.17.1's package search as fast as 0.17.0's?
 
 Minimax, which returns what 0.17.0 returned, yes: one thread, 0.17.1's positions a second against 0.17.0's, in 1 s searches on new engines after `d4 c3` and after 10 stones, from the released package (`make release-verify` at 794a4cb):
