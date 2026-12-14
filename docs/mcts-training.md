@@ -69,6 +69,7 @@ tables of the same names override them key by key:
 | | `workers` | 6 | threads that play games; not fingerprinted, since it changes no byte |
 | | `chunk_games` | 1000 | games of one chunk, the unit a stopped run resumes from |
 | | `tree_mb` | 64 | the search's tree memory |
+| | `handicap_min_half_points`, `handicap_max_half_points` | 11, 11 | the range each game's handicap is drawn from ([mcts-data.md](mcts-data.md#handicaps)) |
 | `search` | `selection` | `puct` | how a net searches, in self-play and in gates: `puct` with its priors and values, or `ucb1` with its values ([mcts.md](mcts.md#search)) |
 | | `puct` | 1.0 | PUCT's constant |
 | | `first_play_reduction` | 0 | PUCT's first-play reduction |
@@ -90,8 +91,8 @@ Self-play by `playouts` uses no search table, so a change to `[defaults.search]`
 the stages where a net searches: every candidate and gate, and the self-play of generations
 taught by a net. A recipe may not set the constants of the selection it does not use. The
 settings added after `mcts1` (`selection`, `exploration`, `design`, the gate's
-`handicap_half_points`) enter fingerprints and records only when they differ from their
-defaults, so `mcts1` keeps its own.
+`handicap_half_points`, and self-play's handicap range, which enters both as a pair) enter
+fingerprints and records only when they differ from their defaults, so `mcts1` keeps its own.
 
 For `mcts-v1`, training standardizes the 19 gain summaries by their count-weighted mean and
 spread over the train split, so that one L2 strength suits summaries of every range, and turns

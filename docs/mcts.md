@@ -338,7 +338,9 @@ are the softmax of the legal moves' logits; both are computed in floating point 
 logits, so they are the same in every build only as far as `std::exp` is.
 
 `poe2_mcts_infer --net <file>` reads positions as minimax's inference tool does (player-one and
-player-two bitboards in hex, one position a line, each with a move to make) and prints each
+player-two bitboards in hex, one position a line, each with a move to make), each optionally
+followed by the handicap its margin is read against, in half-points from 0 to 100 (11 when absent,
+as for self-play records, [mcts-data.md](mcts-data.md#handicaps)), and prints each
 position's value logit and then the policy logit of each legal move, in square order.
 `--iterations <n>` times n passes over the positions instead. `tests/fixtures/mcts-nets/<design>/`
 holds a reference net and 1,000 positions with their outputs, and the tests require every design
@@ -350,8 +352,8 @@ the training package from the rules (`poe2_training.mcts_net`), apart from the e
 The skeleton's design: deliberately tiny, so that the training pipeline can be built and tested
 end to end before the net matters. Its inputs are what the rules give for the position: each empty
 square's gain, the points the side to move or the opponent would score by taking it, and the side
-to move's margin, twice its points less the opponent's, with Player 2's handicap of 11
-half-points.
+to move's margin, twice its points less the opponent's, with Player 2's handicap, the one the
+search plays to (in self-play data, the game's).
 
 - The phase is the ply (stones on the board) divided by 7, rounded down: 0 through 6.
 - The squares fall into 10 classes under the board's turns and mirrors, numbered in the order the

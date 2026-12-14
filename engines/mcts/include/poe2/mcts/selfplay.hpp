@@ -33,6 +33,12 @@ enum class Split : std::uint8_t {
 
 [[nodiscard]] std::string_view split_name(Split split) noexcept;
 
+// The handicap of a corpus that names none, 5.5 points: every corpus made before self-play drew
+// handicaps was played to it. A record stores its game's handicap less this, so that their records
+// stay what they were.
+inline constexpr int kSelfPlayHandicapHalfPoints = kReferenceHandicapHalfPoints;
+inline constexpr int kLargestSelfPlayHandicapHalfPoints = 100;
+
 struct SelfplayOptions {
   std::string corpus_id;
   std::uint64_t seed = 0;
@@ -45,6 +51,10 @@ struct SelfplayOptions {
   // drawn for the game from a fixed mix and are not recorded; the search plays the rest. With 0
   // every game starts from the empty board.
   std::uint32_t start_plies = 0;
+  // Each game's handicap, drawn uniformly from this range of half-points for the game; its
+  // searches, margins, and results use it.
+  int handicap_min_half_points = kSelfPlayHandicapHalfPoints;
+  int handicap_max_half_points = kSelfPlayHandicapHalfPoints;
   std::size_t workers = 1;
   // The search that plays both sides, without a time limit. A search's result depends only on the
   // position and these options, so a position is searched alike in every game.
@@ -53,11 +63,6 @@ struct SelfplayOptions {
 
 // Called with the number of games finished so far.
 using Progress = std::function<void(std::uint64_t)>;
-
-// Self-play plays, records, and checks its games to this handicap, and the MCTS trainer reads
-// their margins against it (training/minimax/src/poe2_training/mcts_net.py); neither records a
-// handicap yet, so both stay at 5.5 points, the standard their corpora were played to.
-inline constexpr int kSelfPlayHandicapHalfPoints = kReferenceHandicapHalfPoints;
 
 // One move of one game, from the point of view of the side to move. A game's records run from
 // its first recorded position, the empty board unless it has start plies, to the full board.
@@ -69,6 +74,8 @@ struct GameRecord {
   std::uint8_t move = 0;
   // Half-points: 2 for a win, 1 for a draw, 0 for a loss.
   std::uint8_t result = 0;
+  // The game's handicap in half-points.
+  int handicap_half_points = kSelfPlayHandicapHalfPoints;
   // The final margin in half-points after the handicap.
   std::int32_t final_margin = 0;
   // The root's mean chance of a win over its children's visits.
@@ -78,8 +85,8 @@ struct GameRecord {
   friend bool operator==(const GameRecord&, const GameRecord&) = default;
 };
 
-// Every copy of one position, turned and mirrored ones included, merged in the orientation of its
-// canonical key.
+// Every copy of one position played to one handicap, turned and mirrored ones included, merged in
+// the orientation of its canonical key.
 struct PositionRecord {
   Bitboard player_one = 0;
   Bitboard player_two = 0;
@@ -88,6 +95,7 @@ struct PositionRecord {
   std::int32_t final_margin_sum = 0;
   std::uint8_t ply = 0;
   Split split = Split::kTrain;
+  int handicap_half_points = kSelfPlayHandicapHalfPoints;
   double root_value_sum = 0.0;
   std::array<std::uint32_t, kCellCount> visits{};
 
@@ -132,6 +140,8 @@ void validate(const SelfplayOptions& options);
                                std::uint64_t game_end, const Progress& progress = {});
 // Plays one game.
 [[nodiscard]] std::vector<GameRecord> play_game(const SelfplayOptions& options, std::uint64_t game);
+// The handicap a game is played to, from the seed and the game alone.
+[[nodiscard]] int game_handicap(const SelfplayOptions& options, std::uint64_t game) noexcept;
 
 // Merges the copies of each position and assigns its split. The chunks must cover every game
 // once and come from one build; the result does not depend on how the games were chunked.

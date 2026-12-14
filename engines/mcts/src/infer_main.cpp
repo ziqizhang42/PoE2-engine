@@ -28,8 +28,15 @@ namespace {
 constexpr std::string_view kUsage =
     "usage: poe2_mcts_infer --net <file> [--iterations <passes>]\n"
     "Reads hexadecimal player-one/player-two bitboards from stdin, one position a line, each with\n"
-    "a move to make. Prints each position's value logit, then the policy logit of each legal move\n"
-    "in square order, in units of 2^-10.\n";
+    "a move to make, and optionally the handicap in half-points (11 when absent). Prints each\n"
+    "position's value logit, then the policy logit of each legal move in square order, in units\n"
+    "of 2^-10.\n";
+
+// A position and the handicap its margin is read against.
+struct Input {
+  poe2::Position position;
+  int handicap_half_points = poe2::mcts::selfplay::kSelfPlayHandicapHalfPoints;
+};
 
 struct Options {
   std::shared_ptr<const poe2::mcts::MctsNet> net;
@@ -108,8 +115,8 @@ struct Options {
   return position;
 }
 
-[[nodiscard]] std::vector<poe2::Position> read_positions(std::istream& input) {
-  std::vector<poe2::Position> positions;
+[[nodiscard]] std::vector<Input> read_positions(std::istream& input) {
+  std::vector<Input> positions;
   std::string line;
   std::size_t line_number = 0;
   while (std::getline(input, line)) {
@@ -120,14 +127,25 @@ struct Options {
     std::istringstream fields{line};
     std::string player_one_text;
     std::string player_two_text;
+    std::string handicap_text;
     std::string trailing;
-    if (!(fields >> player_one_text >> player_two_text) || (fields >> trailing)) {
+    if (!(fields >> player_one_text >> player_two_text) ||
+        ((fields >> handicap_text) && (fields >> trailing))) {
       throw std::invalid_argument{"input line " + std::to_string(line_number) +
-                                  " must contain exactly two hexadecimal bitboards"};
+                                  " must contain two hexadecimal bitboards and at most a handicap"};
     }
-    positions.push_back(
-        reconstruct_position(parse_u64(player_one_text, 16, "player-one bitboard"),
-                             parse_u64(player_two_text, 16, "player-two bitboard")));
+    Input position{.position =
+                       reconstruct_position(parse_u64(player_one_text, 16, "player-one bitboard"),
+                                            parse_u64(player_two_text, 16, "player-two bitboard"))};
+    if (!handicap_text.empty()) {
+      const std::uint64_t handicap = parse_u64(handicap_text, 10, "handicap");
+      if (handicap > poe2::mcts::selfplay::kLargestSelfPlayHandicapHalfPoints) {
+        throw std::invalid_argument{"input line " + std::to_string(line_number) +
+                                    " has a handicap over 100 half-points"};
+      }
+      position.handicap_half_points = static_cast<int>(handicap);
+    }
+    positions.push_back(position);
   }
   if (positions.empty()) {
     throw std::invalid_argument{"stdin contained no positions"};
@@ -135,11 +153,19 @@ struct Options {
   return positions;
 }
 
-void print_outputs(std::span<const poe2::Position> positions,
-                   std::span<const poe2::mcts::NetOutput> outputs) {
-  for (std::size_t index = 0; index < positions.size(); ++index) {
+// Evaluates each position alone, against its own handicap.
+void evaluate(const Options& options, std::span<const Input> inputs,
+              std::span<poe2::mcts::NetOutput> outputs) {
+  for (std::size_t index = 0; index < inputs.size(); ++index) {
+    options.net->evaluate(std::span{&inputs[index].position, 1}, outputs.subspan(index, 1),
+                          inputs[index].handicap_half_points);
+  }
+}
+
+void print_outputs(std::span<const Input> inputs, std::span<const poe2::mcts::NetOutput> outputs) {
+  for (std::size_t index = 0; index < inputs.size(); ++index) {
     std::cout << outputs[index].value_logit;
-    for (poe2::Bitboard squares = positions[index].legal_moves(); squares != 0;
+    for (poe2::Bitboard squares = inputs[index].position.legal_moves(); squares != 0;
          squares &= squares - 1) {
       std::cout
           << ' '
@@ -149,15 +175,14 @@ void print_outputs(std::span<const poe2::Position> positions,
   }
 }
 
-void run_benchmark(std::span<const poe2::Position> positions, const Options& options) {
+void run_benchmark(std::span<const Input> positions, const Options& options) {
   std::vector<poe2::mcts::NetOutput> outputs(positions.size());
   std::int64_t checksum = 0;
   const auto begin = std::chrono::steady_clock::now();
   for (std::uint64_t iteration = 0; iteration < options.iterations; ++iteration) {
-    for (std::size_t index = 0; index < positions.size(); ++index) {
-      options.net->evaluate(positions.subspan(index, 1), std::span{outputs}.subspan(index, 1),
-                            poe2::mcts::selfplay::kSelfPlayHandicapHalfPoints);
-      checksum += outputs[index].value_logit;
+    evaluate(options, positions, outputs);
+    for (const poe2::mcts::NetOutput& output : outputs) {
+      checksum += output.value_logit;
     }
   }
   const auto end = std::chrono::steady_clock::now();
@@ -177,14 +202,13 @@ void run_benchmark(std::span<const poe2::Position> positions, const Options& opt
 
 int run(int argc, char* argv[]) {
   const Options options = parse_options(argc, argv);
-  const std::vector<poe2::Position> positions = read_positions(std::cin);
+  const std::vector<Input> positions = read_positions(std::cin);
   if (options.iterations > 0) {
     run_benchmark(positions, options);
     return 0;
   }
   std::vector<poe2::mcts::NetOutput> outputs(positions.size());
-  // The trainer compares these values with its own, which read margins at self-play's handicap.
-  options.net->evaluate(positions, outputs, poe2::mcts::selfplay::kSelfPlayHandicapHalfPoints);
+  evaluate(options, positions, outputs);
   print_outputs(positions, outputs);
   return 0;
 }

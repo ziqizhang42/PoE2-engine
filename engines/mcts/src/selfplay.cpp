@@ -48,6 +48,7 @@ constexpr std::string_view kManifestFileName = "manifest.json";
 
 constexpr std::uint64_t kGameSalt = 0x2545f4914f6cdd1dULL;
 constexpr std::uint64_t kSplitSalt = 0x6a09e667f3bcc909ULL;
+constexpr std::uint64_t kHandicapSalt = 0xbb67ae8584caa73bULL;
 // Of 100 buckets of the canonical key's hash, the first 10 are test and the next 10 validation.
 constexpr std::uint64_t kSplitBuckets = 100;
 constexpr std::uint64_t kTestBuckets = 10;
@@ -136,6 +137,21 @@ class ByteReader final {
   std::size_t offset_ = 0;
 };
 
+// A record stores its handicap as a signed byte less the handicap of a corpus that names none, so
+// that the records of such a corpus are the bytes they were when the byte was reserved.
+[[nodiscard]] std::uint8_t handicap_byte(int handicap_half_points) {
+  const int offset = handicap_half_points - kSelfPlayHandicapHalfPoints;
+  if (offset < std::numeric_limits<std::int8_t>::min() ||
+      offset > std::numeric_limits<std::int8_t>::max()) {
+    throw std::invalid_argument{"a self-play handicap does not fit its record"};
+  }
+  return static_cast<std::uint8_t>(static_cast<std::int8_t>(offset));
+}
+
+[[nodiscard]] int handicap_of_byte(std::uint8_t byte) noexcept {
+  return kSelfPlayHandicapHalfPoints + static_cast<std::int8_t>(byte);
+}
+
 void write_game_record(ByteWriter& writer, const GameRecord& record) {
   writer.u64(record.player_one);
   writer.u64(record.player_two);
@@ -143,7 +159,7 @@ void write_game_record(ByteWriter& writer, const GameRecord& record) {
   writer.u8(record.ply);
   writer.u8(record.move);
   writer.u8(record.result);
-  writer.u8(0);
+  writer.u8(handicap_byte(record.handicap_half_points));
   writer.i32(record.final_margin);
   writer.f64(record.root_value);
   for (const std::uint32_t visits : record.visits) {
@@ -159,9 +175,7 @@ void write_game_record(ByteWriter& writer, const GameRecord& record) {
   record.ply = reader.u8();
   record.move = reader.u8();
   record.result = reader.u8();
-  if (reader.u8() != 0) {
-    throw std::runtime_error{"self-play game record has a nonzero reserved byte"};
-  }
+  record.handicap_half_points = handicap_of_byte(reader.u8());
   record.final_margin = reader.i32();
   record.root_value = reader.f64();
   for (std::uint32_t& visits : record.visits) {
@@ -178,7 +192,8 @@ void write_position_record(ByteWriter& writer, const PositionRecord& record) {
   writer.i32(record.final_margin_sum);
   writer.u8(record.ply);
   writer.u8(static_cast<std::uint8_t>(record.split));
-  writer.u16(0);
+  writer.u8(handicap_byte(record.handicap_half_points));
+  writer.u8(0);
   writer.f64(record.root_value_sum);
   for (const std::uint32_t visits : record.visits) {
     writer.u32(visits);
@@ -194,7 +209,8 @@ void write_position_record(ByteWriter& writer, const PositionRecord& record) {
   record.final_margin_sum = reader.i32();
   record.ply = reader.u8();
   const std::uint8_t split = reader.u8();
-  if (split > static_cast<std::uint8_t>(Split::kTest) || reader.u16() != 0) {
+  record.handicap_half_points = handicap_of_byte(reader.u8());
+  if (split > static_cast<std::uint8_t>(Split::kTest) || reader.u8() != 0) {
     throw std::runtime_error{"self-play position record is malformed"};
   }
   record.split = static_cast<Split>(split);
@@ -379,7 +395,8 @@ void require_reserved(const fs::path& directory, std::string_view type,
 
 // One game's records must be the moves of one game from a position of the game at its start ply
 // to the full board, each with the visits of a search and the game's result for the side to move.
-void check_game(std::span<const GameRecord> records, std::uint64_t game, std::uint32_t start_at) {
+void check_game(std::span<const GameRecord> records, std::uint64_t game, std::uint32_t start_at,
+                int handicap_half_points) {
   if (records.size() != static_cast<std::size_t>(kCellCount) - start_at ||
       records.front().ply != start_at) {
     throw std::runtime_error{"self-play game " + std::to_string(game) + " is incomplete"};
@@ -411,6 +428,7 @@ void check_game(std::span<const GameRecord> records, std::uint64_t game, std::ui
     }
     if (record.game != game || record.ply != ply || record.player_one != player_one ||
         record.player_two != player_two || record.move >= kCellCount ||
+        record.handicap_half_points != handicap_half_points ||
         ((player_one | player_two) & move) != 0 || record.final_margin != expected_margin ||
         record.result != expected_result || total == 0 ||
         !(record.root_value >= 0.0 && record.root_value <= 1.0)) {
@@ -420,7 +438,7 @@ void check_game(std::span<const GameRecord> records, std::uint64_t game, std::ui
     (first ? player_one : player_two) |= move;
   }
   const Score margin =
-      detail::final_margin(position_of_stones(player_one, player_two), kSelfPlayHandicapHalfPoints);
+      detail::final_margin(position_of_stones(player_one, player_two), handicap_half_points);
   if (margin != player_one_margin) {
     throw std::runtime_error{"self-play game " + std::to_string(game) +
                              " records a result that its moves do not give"};
@@ -490,7 +508,8 @@ template <typename Key>
 }
 
 [[nodiscard]] int start_move(const Position& position, StartPlayer player, Random& random,
-                             Search& search, const engine::EngineLimits& limits) {
+                             Search& search, const engine::EngineLimits& limits,
+                             int handicap_half_points) {
   switch (player) {
     case StartPlayer::kRandom:
       return random_move(position, random);
@@ -506,7 +525,7 @@ template <typename Key>
   if (random.below(100) < kNoisySearchPercent) {
     return random_move(position, random);
   }
-  const SearchResult result = search.search(position, limits, kSelfPlayHandicapHalfPoints);
+  const SearchResult result = search.search(position, limits, handicap_half_points);
   if (!result.best_move.has_value()) {
     throw std::runtime_error{"a self-play search visited no move; give it more simulations"};
   }
@@ -517,12 +536,14 @@ template <typename Key>
                                                 std::uint64_t game) {
   Random random = game_random(options, game);
   const engine::EngineLimits limits{.nodes = options.simulations};
+  const int handicap = game_handicap(options, game);
   Position position;
   if (options.start_plies > 0) {
     const std::uint32_t start = random.below(options.start_plies + 1);
     const StartPlayer player = draw_start_player(random);
     while (std::cmp_less(position.ply(), start)) {
-      if (!position.play(square_from_index(start_move(position, player, random, search, limits)))) {
+      if (!position.play(
+              square_from_index(start_move(position, player, random, search, limits, handicap)))) {
         throw std::logic_error{"a self-play start player chose an illegal move"};
       }
     }
@@ -530,12 +551,13 @@ template <typename Key>
   std::vector<GameRecord> records;
   records.reserve(static_cast<std::size_t>(kCellCount - position.ply()));
   while (!position.is_full()) {
-    const SearchResult result = search.search(position, limits, kSelfPlayHandicapHalfPoints);
+    const SearchResult result = search.search(position, limits, handicap);
     GameRecord record{
         .player_one = position.board().bits(Player::kOne),
         .player_two = position.board().bits(Player::kTwo),
         .game = game,
         .ply = static_cast<std::uint8_t>(position.ply()),
+        .handicap_half_points = handicap,
     };
     std::uint64_t total = 0;
     double value_sum = 0.0;
@@ -568,7 +590,7 @@ template <typename Key>
     }
   }
 
-  const Score margin = detail::final_margin(position, kSelfPlayHandicapHalfPoints);
+  const Score margin = detail::final_margin(position, handicap);
   for (GameRecord& record : records) {
     const Score own = record.ply % 2 == 0 ? margin : -margin;
     record.final_margin = own;
@@ -584,7 +606,13 @@ struct Copy {
   const GameRecord* record = nullptr;
 };
 
-// By player one's stones, then player two's, which together determine the side to move.
+[[nodiscard]] bool same_position(const Copy& left, const Copy& right) noexcept {
+  return left.key == right.key &&
+         left.record->handicap_half_points == right.record->handicap_half_points;
+}
+
+// By player one's stones, then player two's, which together determine the side to move, then the
+// handicap.
 [[nodiscard]] bool key_less(const Copy& left, const Copy& right) noexcept {
   if (left.key.low != right.key.low) {
     return left.key.low < right.key.low;
@@ -593,6 +621,9 @@ struct Copy {
   const Bitboard right_two = position_key_bits(right.key, Player::kTwo);
   if (left_two != right_two) {
     return left_two < right_two;
+  }
+  if (left.record->handicap_half_points != right.record->handicap_half_points) {
+    return left.record->handicap_half_points < right.record->handicap_half_points;
   }
   return left.game < right.game;
 }
@@ -603,6 +634,7 @@ struct Copy {
       .player_one = position_key_bits(key, Player::kOne),
       .player_two = position_key_bits(key, Player::kTwo),
       .ply = copies.front().record->ply,
+      .handicap_half_points = copies.front().record->handicap_half_points,
   };
   position.split = split_of(position.player_one, position.player_two);
   std::uint64_t result_sum = 0;
@@ -734,6 +766,13 @@ void validate(const SelfplayOptions& options) {
   if (std::cmp_greater_equal(options.start_plies, kCellCount)) {
     throw std::invalid_argument{"start plies must be 0 to 48"};
   }
+  if (options.handicap_min_half_points < 0 ||
+      options.handicap_min_half_points > options.handicap_max_half_points ||
+      options.handicap_max_half_points > kLargestSelfPlayHandicapHalfPoints) {
+    throw std::invalid_argument{
+        "self-play handicaps must be 0 to 100 half-points, the smallest no larger than the "
+        "largest"};
+  }
   if (options.workers == 0) {
     throw std::invalid_argument{"self-play needs at least one worker"};
   }
@@ -748,6 +787,12 @@ std::string settings_text(const SelfplayOptions& options) {
   // Absent at 0, so that corpora made before start plies existed keep their settings.
   if (options.start_plies > 0) {
     text += "start_plies=" + std::to_string(options.start_plies) + "\n";
+  }
+  // Absent at 5.5 points, so that corpora made before handicaps were drawn keep their settings.
+  if (options.handicap_min_half_points != kSelfPlayHandicapHalfPoints ||
+      options.handicap_max_half_points != kSelfPlayHandicapHalfPoints) {
+    text += "handicap_min_half_points=" + std::to_string(options.handicap_min_half_points) +
+            "\nhandicap_max_half_points=" + std::to_string(options.handicap_max_half_points) + "\n";
   }
   text += "selection=" + std::string{selection_name(search.selection)} +
           "\nobjective=" + std::string{objective_name(search.objective)} +
@@ -781,6 +826,18 @@ namespace {
 }
 
 }  // namespace
+
+int game_handicap(const SelfplayOptions& options, std::uint64_t game) noexcept {
+  const int span = options.handicap_max_half_points - options.handicap_min_half_points;
+  if (span <= 0) {
+    return options.handicap_min_half_points;
+  }
+  // From a stream of its own, so that the game's other random numbers are those of a corpus played
+  // to one handicap.
+  Random random{mix(options.seed ^ mix(game ^ kHandicapSalt))};
+  return options.handicap_min_half_points +
+         static_cast<int>(random.below(static_cast<std::uint32_t>(span + 1)));
+}
 
 std::vector<GameRecord> play_game(const SelfplayOptions& options, std::uint64_t game) {
   validate(options);
@@ -870,7 +927,7 @@ Corpus assemble(const SelfplayOptions& options, std::span<const Chunk> chunks) {
       if (length > records.size() - begin) {
         throw std::runtime_error{"a self-play chunk does not hold its games"};
       }
-      check_game(records.subspan(begin, length), game, start_at);
+      check_game(records.subspan(begin, length), game, start_at, game_handicap(options, game));
       begin += length;
     }
     if (begin != records.size()) {
@@ -905,7 +962,7 @@ Corpus assemble(const SelfplayOptions& options, std::span<const Chunk> chunks) {
   const std::span<const Copy> all{copies};
   for (std::size_t begin = 0; begin < all.size();) {
     std::size_t end = begin + 1;
-    while (end < all.size() && all[end].key == all[begin].key) {
+    while (end < all.size() && same_position(all[end], all[begin])) {
       ++end;
     }
     corpus.positions.push_back(merge(all.subspan(begin, end - begin)));
@@ -951,7 +1008,7 @@ FeatureRecord features_of(const PositionRecord& position_record) {
     features.own_gains[static_cast<std::size_t>(square)] = static_cast<std::int16_t>(own);
     features.opponent_gains[static_cast<std::size_t>(square)] = static_cast<std::int16_t>(opponent);
   }
-  features.margin = side_to_move_margin(position, kSelfPlayHandicapHalfPoints);
+  features.margin = side_to_move_margin(position, position_record.handicap_half_points);
   return features;
 }
 

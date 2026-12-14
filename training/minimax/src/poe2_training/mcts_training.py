@@ -23,6 +23,7 @@ from .mcts_net import (
     MCTS_V0_DESIGN,
     MCTS_V1_DESIGN,
     PHASE_COUNT,
+    PLAYER_TWO_HANDICAP_HALF_POINTS,
     PLIES_PER_PHASE,
     SQUARE_CLASS_COUNT,
     MctsNetParameters,
@@ -58,12 +59,18 @@ MARGIN_SCALE = 32.0
 # One feature record of docs/mcts-data.md, little-endian and packed.
 FEATURE_DTYPE = np.dtype([
     ("player_one", "<u8"), ("player_two", "<u8"), ("count", "<u4"), ("result_sum", "<u4"),
-    ("final_margin_sum", "<i4"), ("ply", "u1"), ("split", "u1"), ("reserved", "<u2"),
+    ("final_margin_sum", "<i4"), ("ply", "u1"), ("split", "u1"), ("handicap_offset", "i1"),
+    ("reserved", "u1"),
     ("root_value_sum", "<f8"), ("visits", "<u4", (CELL_COUNT,)),
     ("own_gains", "<i2", (CELL_COUNT,)), ("opponent_gains", "<i2", (CELL_COUNT,)),
     ("margin", "<i4"),
 ])
 assert FEATURE_DTYPE.itemsize == 436
+
+
+def record_handicaps(records: np.ndarray) -> np.ndarray:
+    """Return the handicap in half-points each feature record's games were played to."""
+    return records["handicap_offset"].astype(np.int64) + PLAYER_TWO_HANDICAP_HALF_POINTS
 
 
 class MctsDataError(ValueError):
@@ -114,6 +121,8 @@ def open_mcts_features(directory: Path) -> MctsFeatures:
     counts = {name: int(np.count_nonzero(records["split"] == index))
               for index, name in enumerate(SPLITS)}
     _require(counts == manifest.get("splits"), f"MCTS features splits differ: {directory}")
+    _require(not bool(np.any(records["reserved"])),
+             f"MCTS features have a nonzero reserved byte: {directory}")
     _require(bool(np.all(records["count"] > 0)) and
              bool(np.all(records["visits"].sum(axis=1, dtype=np.uint64) > 0)),
              f"MCTS features have a record without copies or visits: {directory}")

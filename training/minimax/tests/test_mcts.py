@@ -40,6 +40,7 @@ from poe2_training.mcts_training import (
     parameters_from_report,
     quantize,
     record_gain_summaries,
+    record_handicaps,
     record_inputs,
     tensors,
     train,
@@ -303,6 +304,24 @@ class MctsTrainingTest(unittest.TestCase):
         self.assertEqual(integers.square_class[0], 512)
         self.assertEqual(integers.own_gain[0], 32767)
         self.assertEqual(integers.value_intercept[0], -256)
+
+    def test_records_read_margins_against_the_handicap_their_games_were_played_to(self) -> None:
+        # Player one's pair scores 2 points and player two's stone 1, so player two, to move, is
+        # behind by 2 half-points before the handicap.
+        one, two = 1 << 0 | 1 << 1, 1 << 8
+        self.assertEqual(position_inputs(one, two).margin, 9)
+        self.assertEqual(position_inputs(one, two, 14).margin, 12)
+        self.assertEqual(position_inputs(one | 1 << 20, two, 14).margin, 2 * (3 - 1) - 14)
+        records = planted_records(read_mcts_net(REFERENCE_NET).parameters, 4, 6)
+        self.assertEqual(record_handicaps(records).tolist(), [11, 11, 11, 11])
+        records["handicap_offset"] = [-11, 3, 9, 89]
+        self.assertEqual(record_handicaps(records).tolist(), [0, 14, 20, 100])
+        with repository_temporary_directory() as temporary:
+            root = Path(temporary) / "features"
+            records["reserved"][2] = 1
+            write_features(root, records)
+            with self.assertRaisesRegex(MctsDataError, "nonzero reserved byte"):
+                open_mcts_features(root)
 
     def test_damaged_features_are_refused(self) -> None:
         records = planted_records(read_mcts_net(REFERENCE_NET).parameters, 10, 5)

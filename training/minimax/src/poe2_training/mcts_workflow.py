@@ -20,7 +20,15 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .mcts_net import MCTS_DESIGNS, MCTS_V0_DESIGN, MctsNetFile, decode_mcts_net, read_mcts_net
+from .mcts_net import (
+    LARGEST_SELFPLAY_HANDICAP_HALF_POINTS,
+    MCTS_DESIGNS,
+    MCTS_V0_DESIGN,
+    PLAYER_TWO_HANDICAP_HALF_POINTS,
+    MctsNetFile,
+    decode_mcts_net,
+    read_mcts_net,
+)
 from .net_file import FILE_SUFFIX, NetFileError
 from .packaged_nets import (
     MCTS_NET_SEARCHES_PATH,
@@ -126,6 +134,16 @@ class SelfplaySettings:
     workers: int = 6
     chunk_games: int = 1000
     tree_mb: int = 64
+    # Each game's handicap, drawn uniformly from this range of half-points for the game.
+    handicap_min_half_points: int = PLAYER_TWO_HANDICAP_HALF_POINTS
+    handicap_max_half_points: int = PLAYER_TWO_HANDICAP_HALF_POINTS
+
+    @property
+    def draws_handicaps(self) -> bool:
+        """Whether the games are played to other handicaps than 5.5 points, as no corpus was
+        before self-play drew handicaps."""
+        return (self.handicap_min_half_points, self.handicap_max_half_points) != (
+            PLAYER_TWO_HANDICAP_HALF_POINTS, PLAYER_TWO_HANDICAP_HALF_POINTS)
 
 
 @dataclass(frozen=True)
@@ -157,6 +175,15 @@ def _recorded(settings: Any, later: tuple[str, ...]) -> dict[str, Any]:
     defaults = type(settings)()
     return {key: value for key, value in asdict(settings).items()
             if key not in later or value != getattr(defaults, key)}
+
+
+def selfplay_record(selfplay: SelfplaySettings) -> dict[str, Any]:
+    """Return self-play's settings as fingerprints and records hold them; the handicap range only
+    when it is not 5.5 points, so that a recipe that names none keeps its fingerprints."""
+    record = asdict(selfplay)
+    if not selfplay.draws_handicaps:
+        del record["handicap_min_half_points"], record["handicap_max_half_points"]
+    return record
 
 
 def search_record(search: SearchSettings) -> dict[str, Any]:
@@ -439,6 +466,11 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
         _require(selfplay.games > 0 and selfplay.simulations > 1 and selfplay.workers > 0 and
                  selfplay.chunk_games > 0 and selfplay.tree_mb > 0 and
                  selfplay.temperature_plies <= 49, f"{label}.selfplay is out of range")
+        _require(selfplay.handicap_min_half_points <= selfplay.handicap_max_half_points <=
+                 LARGEST_SELFPLAY_HANDICAP_HALF_POINTS,
+                 f"{label}.selfplay handicaps must be at most "
+                 f"{LARGEST_SELFPLAY_HANDICAP_HALF_POINTS} half-points, the smallest no larger "
+                 "than the largest")
         search = _settings(SearchSettings, _merged(defaults, table, "search"), f"{label}.search")
         _require(search.puct > 0.0 and search.first_play_reduction <= 1.0 and
                  search.exploration >= 0.0, f"{label}.search is out of range")
@@ -494,7 +526,7 @@ def stage_definitions(config: MctsConfig) -> dict[str, Any]:
         selfplay = {
             "corpus_id": corpus_id(config, generation), "seed": generation.seed,
             "teacher": generation.parent,
-            **{key: value for key, value in asdict(generation.selfplay).items()
+            **{key: value for key, value in selfplay_record(generation.selfplay).items()
                if key != "workers"},
             "search": None if generation.taught_by_playouts else search_record(generation.search),
         }
@@ -548,9 +580,13 @@ def data_tool(config: MctsConfig) -> Path:
 
 def selfplay_arguments(config: MctsConfig, generation: Generation) -> list[str]:
     settings = generation.selfplay
-    return ["--corpus-id", corpus_id(config, generation), "--seed", str(generation.seed),
-            "--games", str(settings.games), "--simulations", str(settings.simulations),
-            "--temperature-plies", str(settings.temperature_plies)]
+    arguments = ["--corpus-id", corpus_id(config, generation), "--seed", str(generation.seed),
+                 "--games", str(settings.games), "--simulations", str(settings.simulations),
+                 "--temperature-plies", str(settings.temperature_plies)]
+    if settings.draws_handicaps:
+        arguments += ["--handicap-min-half-points", str(settings.handicap_min_half_points),
+                      "--handicap-max-half-points", str(settings.handicap_max_half_points)]
+    return arguments
 
 
 def engine_arguments(generation: Generation, teacher_net: Path | None) -> list[str]:
@@ -602,6 +638,10 @@ def authenticate_corpus(config: MctsConfig, generation: Generation,
              settings.get("games") == str(generation.selfplay.games) and
              settings.get("simulations") == str(generation.selfplay.simulations) and
              settings.get("temperature_plies") == str(generation.selfplay.temperature_plies) and
+             settings.get("handicap_min_half_points", str(PLAYER_TWO_HANDICAP_HALF_POINTS)) ==
+             str(generation.selfplay.handicap_min_half_points) and
+             settings.get("handicap_max_half_points", str(PLAYER_TWO_HANDICAP_HALF_POINTS)) ==
+             str(generation.selfplay.handicap_max_half_points) and
              settings.get("tree_bytes") == str(generation.selfplay.tree_mb << 20),
              "self-play corpus settings differ from the recipe")
     if teacher_sha256 is None:
@@ -1058,6 +1098,9 @@ def print_plan(config: MctsConfig) -> None:
         print(f"  self-play: {settings.games} games of {settings.simulations} simulations, "
               f"temperature for {settings.temperature_plies} plies, "
               f"{len(generation.chunk_ranges())} chunks, teacher {teacher}")
+        if settings.draws_handicaps:
+            print(f"  self-play handicaps: {settings.handicap_min_half_points} to "
+                  f"{settings.handicap_max_half_points} half-points, drawn for each game")
         print(f"  training: {generation.training.design}, "
               f"l2 {', '.join(repr(value) for value in generation.training.l2)}")
         print(f"  candidate: {config.recorded_path(generation.net_path)} named "
@@ -1129,7 +1172,7 @@ def _archive_record(config: MctsConfig, generation: Generation, candidate: dict[
         "recipe": {"path": config.recorded_path(config.path), "run": config.name,
                    "iteration": generation.name},
         "git_commit": candidate["git_commit"], "validated_at_utc": candidate["created_at_utc"],
-        "selfplay": {**asdict(generation.selfplay), "seed": generation.seed,
+        "selfplay": {**selfplay_record(generation.selfplay), "seed": generation.seed,
                      "corpus_id": corpus_id(config, generation),
                      "search": (None if generation.taught_by_playouts else
                                 search_record(generation.search)),

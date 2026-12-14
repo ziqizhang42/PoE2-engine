@@ -157,6 +157,29 @@ class MctsRecipeTest(MctsRecipeFixture):
         with self.assertRaisesRegex(MctsWorkflowError, "integer from 0 through 1000"):
             self.chain(CHAIN + "\n[defaults.engine_gate]\nhandicap_half_points = 1001\n")
 
+    def test_a_self_play_handicap_range_moves_only_the_self_play_stages(self) -> None:
+        before = stage_fingerprints(self.chain())
+        fixed = CHAIN.replace("chunk_games = 20", "chunk_games = 20\n"
+                              "handicap_min_half_points = 11\nhandicap_max_half_points = 11")
+        self.assertEqual(stage_fingerprints(self.chain(fixed)), before)
+        config = self.chain(CHAIN.replace("chunk_games = 20", "chunk_games = 20\n"
+                                          "handicap_min_half_points = 8\n"
+                                          "handicap_max_half_points = 20"))
+        after = stage_fingerprints(config)
+        self.assertEqual({stage for stage in before if before[stage] != after[stage]},
+                         {stage for stage in before if stage.startswith("selfplay:") and
+                          not stage.endswith(":features")})
+        arguments = mcts_workflow.selfplay_arguments(config, config.generation("g001"))
+        self.assertEqual(arguments[-4:], ["--handicap-min-half-points", "8",
+                                          "--handicap-max-half-points", "20"])
+        self.assertNotIn("--handicap-min-half-points", mcts_workflow.selfplay_arguments(
+            self.chain(fixed), self.chain(fixed).generation("g001")))
+        for body in ("handicap_min_half_points = 21\nhandicap_max_half_points = 20",
+                     "handicap_max_half_points = 101"):
+            with self.subTest(body=body), self.assertRaisesRegex(
+                    MctsWorkflowError, "handicaps must be at most 100 half-points"):
+                self.chain(CHAIN.replace("chunk_games = 20", f"chunk_games = 20\n{body}"))
+
     def test_the_design_moves_only_the_training_stages(self) -> None:
         before = stage_fingerprints(self.chain())
         after = stage_fingerprints(self.chain(

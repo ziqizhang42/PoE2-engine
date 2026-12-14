@@ -26,8 +26,9 @@ minimax's.
 ## Games
 
 Every game ends with the board full, and is recorded from the empty board unless it has start
-plies (below). Games are played and judged to Player 2's handicap of 5.5 points, the game's through
-0.17 and the one every MCTS net so far learned from, not to the game's 7 points. Each recorded move is a search of `--simulations` simulations. Before ply `--temperature-plies` the move is drawn in proportion to
+plies (below). Games are played and judged to Player 2's handicap of 5.5 points by default, the
+game's through 0.17 and the one every MCTS net so far learned from, not to the game's 7 points;
+[Handicaps](#handicaps) draws each game's handicap from a range instead. Each recorded move is a search of `--simulations` simulations. Before ply `--temperature-plies` the move is drawn in proportion to
 the root's visits; from then on it is the most visited. Game `g` draws its moves from SplitMix64
 seeded with a mix of the corpus seed and `g`, and a search's result depends only on its position
 and settings ([mcts.md](mcts.md#limits)), so a game is the same whatever thread plays it and
@@ -46,6 +47,23 @@ does not reach, each labeled by what the search makes of it. Assembly checks tha
 records begin at its start ply. The settings name `start_plies` only when it is not 0, so a
 corpus made before it existed keeps its settings.
 
+## Handicaps
+
+With `--handicap-min-half-points a --handicap-max-half-points b` (0 to 100, `a` no larger than `b`;
+both 11 by default), each game is played to a handicap drawn uniformly from `a` through `b`
+half-points: its searches play to it, and its final margins and results are judged by it, so a game
+whose scores are equal after an even handicap is a draw. The draw comes from a stream of its own,
+seeded with a mix of the corpus seed and the game, so the game's other random numbers, its start
+plies and temperature draws, are those it has at one handicap. Each record names its game's
+handicap, assembly checks it against the game's draw, and positions merge only with copies played
+to the same handicap, so a corpus can hold one position once for each handicap. The net reads the
+handicap through the side to move's margin, its value's input, so a corpus of several handicaps
+shows it how the value moves with the margin. The settings name the range only when it is not 11
+through 11, so a corpus made before it existed keeps its settings.
+
+A range of 8 through 20 half-points, 4 to 10 points, covers 3 points either side of the game's 7
+([research log](research-log.md), 2026-12-14). No net has learned from such a corpus yet.
+
 A chunk records its build (commit and whether the tree had changes) and the settings, and
 assembly refuses chunks from more than one build or with other settings, chunks that do not
 cover each game once, and games whose moves, positions, or results do not agree.
@@ -54,7 +72,7 @@ cover each game once, and games whose moves, positions, or results do not agree.
 
 Assembly turns each position into its canonical orientation (the least key under the board's 8
 turns and mirrors, as minimax's data does), turns its visits with it, and merges every copy of a
-position into one record: the count of copies and the sums of their results, final margins,
+position played to one handicap into one record: the count of copies and the sums of their results, final margins,
 root values, and visits. The empty board is in every game, so its record has a count of the
 number of games.
 
@@ -66,7 +84,7 @@ in different splits, which makes validation a little optimistic about the value.
 
 Every number is little-endian. A chunk's `chunk.bin` is a text header, ending with an empty line,
 followed by game records; a corpus's `records.bin` holds position records ordered by player one's
-stones and then player two's; a features artifact's `features.bin` holds feature records in the
+stones, then player two's, then the handicap; a features artifact's `features.bin` holds feature records in the
 corpus's order.
 
 Game record, 236 bytes, one per move of a game:
@@ -79,7 +97,7 @@ Game record, 236 bytes, one per move of a game:
 | 24 | ply (stones on the board) | u8 |
 | 25 | move played (square index) | u8 |
 | 26 | result for the side to move: 2 win, 1 draw, 0 loss | u8 |
-| 27 | reserved, 0 | u8 |
+| 27 | the game's handicap less 11, in half-points (0 for 5.5 points) | i8 |
 | 28 | final margin for the side to move, half-points after the handicap | i32 |
 | 32 | root value: the mean chance of a win over the root's visits | f64 |
 | 40 | visits of each square at the root, by square index | 49 × u32 |
@@ -95,7 +113,8 @@ Position record, 236 bytes:
 | 24 | sum of final margins | i32 |
 | 28 | ply | u8 |
 | 29 | split: 0 train, 1 validation, 2 test | u8 |
-| 30 | reserved, 0 | 2 bytes |
+| 30 | the handicap less 11, in half-points (0 for 5.5 points) | i8 |
+| 31 | reserved, 0 | u8 |
 | 32 | sum of root values | f64 |
 | 40 | sum of visits of each square, canonical orientation | 49 × u32 |
 

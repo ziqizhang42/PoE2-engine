@@ -434,6 +434,101 @@ TEST_CASE("a game with start plies records the moves after them", "[mcts][selfpl
   CHECK_THROWS_AS(selfplay::assemble(options, whole), std::runtime_error);
 }
 
+TEST_CASE("games are played to handicaps drawn from a range", "[mcts][selfplay][handicap]") {
+  selfplay::SelfplayOptions options = playout_options(16);
+  options.handicap_min_half_points = 8;
+  options.handicap_max_half_points = 20;
+  std::array<int, selfplay::kLargestSelfPlayHandicapHalfPoints + 1> drawn{};
+  for (std::uint64_t game = 0; game < 64; ++game) {
+    const int handicap = selfplay::game_handicap(options, game);
+    CHECK(handicap >= 8);
+    CHECK(handicap <= 20);
+    ++drawn[static_cast<std::size_t>(handicap)];
+  }
+  CHECK(std::ranges::count_if(drawn, [](int count) { return count > 0; }) >= 10);
+
+  const selfplay::Chunk serial = selfplay::play_chunk(options, 0, options.games);
+  options.workers = 3;
+  CHECK(selfplay::play_chunk(options, 0, options.games).records == serial.records);
+  for (const selfplay::GameRecord& record : serial.records) {
+    REQUIRE(record.handicap_half_points == selfplay::game_handicap(options, record.game));
+    if (record.ply != kCellCount - 1) {
+      continue;
+    }
+    Position position = selfplay::position_of(record.player_one, record.player_two);
+    REQUIRE(position.play(poe2::square_from_index(record.move)));
+    const poe2::ScoreByPlayer scores = position.scores();
+    const int margin = (2 * (scores.player_one - scores.player_two)) - record.handicap_half_points;
+    // The last move is player one's.
+    CHECK(record.final_margin == margin);
+    CHECK(record.result == (margin > 0 ? 2 : (margin == 0 ? 1 : 0)));
+  }
+
+  const std::array whole{serial};
+  const selfplay::Corpus corpus = selfplay::assemble(options, whole);
+  std::uint64_t empty_copies = 0;
+  std::array<int, selfplay::kLargestSelfPlayHandicapHalfPoints + 1> empty_handicaps{};
+  for (const selfplay::PositionRecord& position : corpus.positions) {
+    CHECK(selfplay::features_of(position).margin ==
+          poe2::mcts::side_to_move_margin(
+              selfplay::position_of(position.player_one, position.player_two),
+              position.handicap_half_points));
+    if (position.player_one == 0 && position.player_two == 0) {
+      empty_copies += position.count;
+      ++empty_handicaps[static_cast<std::size_t>(position.handicap_half_points)];
+    }
+  }
+  CHECK(empty_copies == options.games);
+  for (std::uint64_t game = 0; game < options.games; ++game) {
+    CHECK(empty_handicaps[static_cast<std::size_t>(selfplay::game_handicap(options, game))] == 1);
+  }
+  CHECK(std::ranges::adjacent_find(corpus.positions, [](const auto& left, const auto& right) {
+          return left.player_one == right.player_one && left.player_two == right.player_two &&
+                 left.handicap_half_points >= right.handicap_half_points;
+        }) == corpus.positions.end());
+  CHECK(selfplay::parse_positions(selfplay::serialize_positions(corpus.positions)) ==
+        corpus.positions);
+  CHECK(selfplay::parse_game_records(selfplay::serialize_game_records(serial.records)) ==
+        serial.records);
+
+  std::vector<selfplay::GameRecord> other_handicap = serial.records;
+  other_handicap[3].handicap_half_points += 1;
+  const std::array lying{chunk_of(0, options.games, std::move(other_handicap))};
+  CHECK_THROWS_WITH(selfplay::assemble(options, lying), ContainsSubstring("inconsistent"));
+
+  CHECK(selfplay::settings_text(options).find(
+            "\nhandicap_min_half_points=8\nhandicap_max_half_points=20\n") != std::string::npos);
+  CHECK_THROWS_WITH(selfplay::read_chunk(fs::path{"missing"}, options),
+                    ContainsSubstring("not a completed artifact"));
+  options.handicap_min_half_points = selfplay::kSelfPlayHandicapHalfPoints;
+  options.handicap_max_half_points = selfplay::kSelfPlayHandicapHalfPoints;
+  CHECK(selfplay::settings_text(options).find("handicap") == std::string::npos);
+  CHECK_THROWS_AS(selfplay::assemble(options, whole), std::runtime_error);
+}
+
+TEST_CASE("a record stores its handicap less 5.5 points in one byte", "[mcts][selfplay][format]") {
+  selfplay::GameRecord game{.handicap_half_points = selfplay::kSelfPlayHandicapHalfPoints};
+  selfplay::PositionRecord position{.handicap_half_points = selfplay::kSelfPlayHandicapHalfPoints};
+  constexpr std::size_t kGameHandicapByte = 27;
+  constexpr std::size_t kPositionHandicapByte = 30;
+  CHECK(selfplay::serialize_game_records(std::span{&game, 1})[kGameHandicapByte] == 0);
+  CHECK(selfplay::serialize_positions(std::span{&position, 1})[kPositionHandicapByte] == 0);
+  for (const int handicap : {0, 8, 14, 20, selfplay::kLargestSelfPlayHandicapHalfPoints}) {
+    game.handicap_half_points = handicap;
+    position.handicap_half_points = handicap;
+    const std::vector<std::uint8_t> game_bytes =
+        selfplay::serialize_game_records(std::span{&game, 1});
+    const std::vector<std::uint8_t> position_bytes =
+        selfplay::serialize_positions(std::span{&position, 1});
+    const auto offset = static_cast<std::uint8_t>(handicap - selfplay::kSelfPlayHandicapHalfPoints);
+    CHECK(game_bytes[kGameHandicapByte] == offset);
+    CHECK(position_bytes[kPositionHandicapByte] == offset);
+    CHECK(position_bytes[kPositionHandicapByte + 1] == 0);
+    CHECK(selfplay::parse_game_records(game_bytes).front().handicap_half_points == handicap);
+    CHECK(selfplay::parse_positions(position_bytes).front().handicap_half_points == handicap);
+  }
+}
+
 TEST_CASE("self-play options are checked", "[mcts][selfplay]") {
   selfplay::SelfplayOptions options = playout_options(1);
   CHECK_NOTHROW(selfplay::validate(options));
@@ -451,6 +546,18 @@ TEST_CASE("self-play options are checked", "[mcts][selfplay]") {
   options.start_plies = 48;
   CHECK_NOTHROW(selfplay::validate(options));
   options.start_plies = 49;
+  CHECK_THROWS_AS(selfplay::validate(options), std::invalid_argument);
+  options = playout_options(1);
+  options.handicap_min_half_points = 0;
+  options.handicap_max_half_points = selfplay::kLargestSelfPlayHandicapHalfPoints;
+  CHECK_NOTHROW(selfplay::validate(options));
+  options.handicap_min_half_points = -1;
+  CHECK_THROWS_AS(selfplay::validate(options), std::invalid_argument);
+  options.handicap_min_half_points = 0;
+  options.handicap_max_half_points = selfplay::kLargestSelfPlayHandicapHalfPoints + 1;
+  CHECK_THROWS_AS(selfplay::validate(options), std::invalid_argument);
+  options.handicap_min_half_points = 15;
+  options.handicap_max_half_points = 14;
   CHECK_THROWS_AS(selfplay::validate(options), std::invalid_argument);
   options = playout_options(2);
   CHECK_THROWS_AS(selfplay::play_chunk(options, 1, 3), std::invalid_argument);

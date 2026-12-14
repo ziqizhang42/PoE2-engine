@@ -29,8 +29,13 @@
   played to. An eval run to a handicap other than 5.5 points names it in its manifest and run ID.
   A balanced book is played only to the handicap it was balanced for, which its header names, and
   one that names none was balanced for 5.5 points, so the balanced books refuse 7. `make eval-gate`
-  and `make eval-smoke` still play to 5.5 points on them, and MCTS self-play and its trainer play
-  and learn at 5.5 points ([docs/evaluation.md](docs/evaluation.md)).
+  and `make eval-smoke` still play to 5.5 points on them ([docs/evaluation.md](docs/evaluation.md)).
+- MCTS self-play can draw each game's handicap from a range: `poe2_mcts_data` takes
+  `--handicap-min-half-points` and `--handicap-max-half-points` (0 through 100, both 11 by
+  default), plays and judges each game to its handicap, and records it in a byte that was reserved,
+  so a corpus played to 5.5 points is the same as before byte for byte. Positions merge only with
+  copies played to the same handicap. `poe2_mcts_infer` reads an optional handicap after a
+  position's bitboards ([docs/mcts-data.md](docs/mcts-data.md#handicaps)).
 
 ### Training
 
@@ -39,6 +44,10 @@
   fingerprints and records; another handicap enters both, the run's manifest must name it, and
   promotion requires the ledger row to record it
   ([docs/training-workflow.md](docs/training-workflow.md#handicap)).
+- An MCTS recipe's `[selfplay]` takes `handicap_min_half_points` and `handicap_max_half_points`
+  (both 11 by default, which keeps the recorded runs' fingerprints), and the trainer reads each
+  record's margin against its own handicap; no net has learned from such games yet
+  ([docs/mcts-training.md](docs/mcts-training.md)).
 
 ### Browser package
 

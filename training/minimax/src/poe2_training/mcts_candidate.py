@@ -27,6 +27,7 @@ from .mcts_training import (
     metrics,
     open_mcts_features,
     parameters_from_report,
+    record_handicaps,
     record_inputs,
     split_records,
     tensors,
@@ -72,9 +73,15 @@ def transformed(bits: int, symmetry: int) -> int:
     return result
 
 
-def _infer(binary: Path, net: Path, positions: list[tuple[int, int]],
+Position = tuple[int, int, int]
+
+
+def _infer(binary: Path, net: Path, positions: list[Position],
            iterations: int | None = None) -> str:
-    text = "".join(f"{one:016x} {two:016x}\n" for one, two in positions)
+    # A position at 5.5 points names no handicap, as every line did before records had one.
+    text = "".join(f"{one:016x} {two:016x}\n" if handicap == PLAYER_TWO_HANDICAP_HALF_POINTS
+                   else f"{one:016x} {two:016x} {handicap}\n"
+                   for one, two, handicap in positions)
     command = [str(binary), "--net", str(net)]
     if iterations is not None:
         command += ["--iterations", str(iterations)]
@@ -84,7 +91,7 @@ def _infer(binary: Path, net: Path, positions: list[tuple[int, int]],
     return completed.stdout
 
 
-def _engine_outputs(text: str, positions: list[tuple[int, int]]) -> list[list[int]]:
+def _engine_outputs(text: str, positions: list[Position]) -> list[list[int]]:
     lines = text.splitlines()
     _require(len(lines) == len(positions), "the inference tool printed the wrong number of lines")
     return [[int(item) for item in line.split()] for line in lines]
@@ -110,7 +117,8 @@ def check(features_directory: Path, net_path: Path, inference_binary: Path, *, s
     generator = np.random.default_rng(0)
     chosen = test[np.sort(generator.choice(len(test), size=min(samples, len(test)),
                                            replace=False))]
-    positions = [(int(record["player_one"]), int(record["player_two"])) for record in chosen]
+    positions = [(int(record["player_one"]), int(record["player_two"]), int(handicap))
+                 for record, handicap in zip(chosen, record_handicaps(chosen), strict=True)]
     engine = _engine_outputs(_infer(inference_binary, net_path, positions), positions)
     mismatches = sum(1 for record, outputs in zip(chosen, engine, strict=True)
                      if _record_outputs(net.parameters, record) != outputs)
@@ -118,8 +126,8 @@ def check(features_directory: Path, net_path: Path, inference_binary: Path, *, s
                               "Python and the inference tool")
 
     rule_mismatches = 0
-    for record, (one, two) in zip(chosen, positions, strict=True):
-        inputs = position_inputs(one, two)
+    for record, (one, two, handicap) in zip(chosen, positions, strict=True):
+        inputs = position_inputs(one, two, handicap)
         own = [OCCUPIED_GAIN if gain is None else gain for gain in inputs.own_gains]
         opponent = [OCCUPIED_GAIN if gain is None else gain for gain in inputs.opponent_gains]
         if (own != record["own_gains"].tolist() or opponent != record["opponent_gains"].tolist()
@@ -129,10 +137,10 @@ def check(features_directory: Path, net_path: Path, inference_binary: Path, *, s
              f"{rule_mismatches} feature records differ from the rules (docs/rules.md)")
 
     symmetry_positions = positions[:max(1, min(len(positions), samples // SYMMETRY_COUNT))]
-    turned = [(transformed(one, symmetry), transformed(two, symmetry))
-              for one, two in symmetry_positions for symmetry in range(SYMMETRY_COUNT)]
+    turned = [(transformed(one, symmetry), transformed(two, symmetry), handicap)
+              for one, two, handicap in symmetry_positions for symmetry in range(SYMMETRY_COUNT)]
     turned_outputs = _engine_outputs(_infer(inference_binary, net_path, turned), turned)
-    for index, (one, two) in enumerate(symmetry_positions):
+    for index, (one, two, _) in enumerate(symmetry_positions):
         base = turned_outputs[index * SYMMETRY_COUNT]
         legal = [square for square in range(CELL_COUNT) if not (one | two) >> square & 1]
         policy = dict(zip(legal, base[1:], strict=True))

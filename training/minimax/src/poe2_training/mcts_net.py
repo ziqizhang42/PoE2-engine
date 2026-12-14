@@ -38,10 +38,11 @@ CELL_COUNT = BOARD_SIZE * BOARD_SIZE
 PHASE_COUNT = 7
 PLIES_PER_PHASE = 7
 SQUARE_CLASS_COUNT = 10
-# The handicap MCTS self-play plays and records its games to, and the value reads margins against
-# (kSelfPlayHandicapHalfPoints in engines/mcts/include/poe2/mcts/selfplay.hpp): 5.5 points, the
-# standard its corpora were played to, until self-play records a handicap.
+# The handicap of a self-play corpus that names none, 5.5 points (kSelfPlayHandicapHalfPoints in
+# engines/mcts/include/poe2/mcts/selfplay.hpp): every corpus made before self-play drew handicaps
+# was played to it. A record stores its game's handicap less this.
 PLAYER_TWO_HANDICAP_HALF_POINTS = 11
+LARGEST_SELFPLAY_HANDICAP_HALF_POINTS = 100
 MAXIMUM_VALUE_INTERCEPT = 1 << 24
 LINE_KNOTS = (0, 28, 49)
 GAIN_KNOTS = (0, 12, 24, 36, 49)
@@ -272,13 +273,15 @@ class PositionInputs:
     opponent_stones: int
 
 
-def position_inputs(player_one: int, player_two: int) -> PositionInputs:
-    """Return a position's gains and margin from the rules alone; None marks an occupied square."""
+def position_inputs(player_one: int, player_two: int,
+                    handicap_half_points: int = PLAYER_TWO_HANDICAP_HALF_POINTS) -> PositionInputs:
+    """Return a position's gains and margin after the handicap from the rules alone; None marks an
+    occupied square."""
     one, two = _cells(player_one), _cells(player_two)
     ply = len(one) + len(two)
     first = ply % 2 == 0
     one_score, two_score = score(one), score(two)
-    player_one_margin = 2 * (one_score - two_score) - PLAYER_TWO_HANDICAP_HALF_POINTS
+    player_one_margin = 2 * (one_score - two_score) - handicap_half_points
     own: list[int | None] = []
     opponent: list[int | None] = []
     for square in range(CELL_COUNT):

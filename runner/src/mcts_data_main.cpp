@@ -44,6 +44,7 @@ void print_usage(std::ostream& output) {
          << "  poe2_mcts_data features --corpus <directory> --output-dir <directory>\n"
          << "self-play options: --corpus-id <id> --seed <n> --games <n> --simulations <n>\n"
          << "                   --temperature-plies <n> [--start-plies <n>]\n"
+         << "                   [--handicap-min-half-points <n> --handicap-max-half-points <n>]\n"
          << "engine options: as poe2_mcts takes them (--selection, --net, --value, ...)\n";
 }
 
@@ -55,6 +56,12 @@ void print_usage(std::ostream& output) {
                                 std::string{text}};
   }
   return value;
+}
+
+// Larger values become one that validation refuses.
+[[nodiscard]] int handicap(std::string_view name, std::string_view text) {
+  return static_cast<int>(std::min<std::uint64_t>(
+      parse_u64(name, text), selfplay::kLargestSelfPlayHandicapHalfPoints + std::uint64_t{1}));
 }
 
 [[nodiscard]] Command parse_command(std::string_view command) {
@@ -99,6 +106,10 @@ void print_usage(std::ostream& output) {
     } else if (argument == "--start-plies") {
       options.selfplay.start_plies = static_cast<std::uint32_t>(
           std::min<std::uint64_t>(parse_u64(argument, value), UINT32_MAX));
+    } else if (argument == "--handicap-min-half-points") {
+      options.selfplay.handicap_min_half_points = handicap(argument, value);
+    } else if (argument == "--handicap-max-half-points") {
+      options.selfplay.handicap_max_half_points = handicap(argument, value);
     } else if (argument == "--workers") {
       options.selfplay.workers = parse_u64(argument, value);
     } else if (argument == "--game-begin") {
