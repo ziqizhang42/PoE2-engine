@@ -259,6 +259,17 @@ class MctsIndexTest(MctsRecipeFixture):
         with self.assertRaisesRegex(MctsWorkflowError, "other values"):
             mcts_workflow._append_index_row(index, changed)
 
+    def test_an_index_from_before_handicaps_gains_the_column_at_5_5_points(self) -> None:
+        index = self.root / "mcts-index.csv"
+        earlier = [str(number) for number in range(len(INDEX_HEADER) - 1)]
+        index.write_text(",".join(INDEX_HEADER[:-1]) + "\n" + ",".join(earlier) + "\n",
+                         encoding="utf-8")
+        self.assertTrue(mcts_workflow._index_has_row(index, [*earlier, "11"]))
+        row = [f"new {number}" for number in range(len(INDEX_HEADER))]
+        mcts_workflow._append_index_row(index, row)
+        self.assertEqual(index.read_text(encoding="utf-8").splitlines(), [
+            ",".join(INDEX_HEADER), ",".join([*earlier, "11"]), ",".join(row)])
+
 
 if __name__ == "__main__":
     unittest.main()

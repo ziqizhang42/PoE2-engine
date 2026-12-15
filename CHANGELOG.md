@@ -66,6 +66,9 @@ The game's handicap is 7 points, where it was 5.5, and equal scores after it are
   fingerprints and records; another handicap enters both, the run's manifest must name it, and
   promotion requires the ledger row to record it
   ([docs/training-workflow.md](docs/training-workflow.md#handicap)).
+- `models/index.csv`, `models/mcts-index.csv`, and `models/comparisons.csv` name each gate's and
+  comparison's handicap in a new last column, `handicap_half_points`; every row recorded so far
+  says 11, 5.5 points ([docs/training-workflow.md](docs/training-workflow.md#gate-promotion)).
 - An MCTS recipe's `[selfplay]` takes `handicap_min_half_points` and `handicap_max_half_points`
   (both 11 by default, which keeps the recorded runs' fingerprints), and the trainer reads each
   record's margin against its own handicap; no net has learned from such games yet

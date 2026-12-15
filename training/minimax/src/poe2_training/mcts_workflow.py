@@ -51,6 +51,8 @@ from .shared import (
     sha256_file,
 )
 from .workflow import (
+    EARLIER_LEDGER_HANDICAP_HALF_POINTS,
+    LEDGER_HANDICAP_COLUMN,
     PROJECT_FILE,
     Blocked,
     WorkflowError,
@@ -109,8 +111,10 @@ INDEX_HEADER = (
     "created_at_utc", "run", "generation", "net_id", "base", "base_net_id",
     "sequential_decision", "games", "score_percent", "normalized_elo", "test_policy_cross_entropy",
     "test_top_move_agreement", "test_value_log_loss", "gate_run_id", "net_sha256", "teacher",
-    "selfplay_games", "simulations", "puct", "opening_book",
+    "selfplay_games", "simulations", "puct", "opening_book", "handicap_half_points",
 )
+# Rows recorded before matches had handicaps lack the last column; they were played to 5.5 points.
+EARLIER_INDEX_HEADER = INDEX_HEADER[:-1]
 CHUNK_TYPE = "poe2-mcts-selfplay-chunk"
 CORPUS_TYPE = "poe2-mcts-selfplay"
 FEATURES_TYPE = "poe2-mcts-features"
@@ -1237,7 +1241,7 @@ def promote_gate(config: MctsConfig, name: str, *, apply: bool = False) -> dict[
         _teacher_name(config, generation), str(generation.selfplay.games),
         str(generation.selfplay.simulations),
         repr(generation.search.puct) if generation.search.selection == "puct" else "",
-        saved.values["opening_book"],
+        saved.values["opening_book"], saved.values[LEDGER_HANDICAP_COLUMN],
     ]
     for path, data in ((net_path, net_bytes), (record_path, record)):
         _require(not path.exists() or path.read_bytes() == data,
@@ -1409,7 +1413,10 @@ def _index_rows(path: Path) -> list[list[str]]:
         return []
     with path.open(newline="", encoding="utf-8") as source:
         rows = list(csv.reader(source))
-    _require(bool(rows) and tuple(rows[0]) == INDEX_HEADER, f"unexpected index header: {path}")
+    header = tuple(rows[0]) if rows else ()
+    _require(header in (INDEX_HEADER, EARLIER_INDEX_HEADER), f"unexpected index header: {path}")
+    if header == EARLIER_INDEX_HEADER:
+        return [[*row, EARLIER_LEDGER_HANDICAP_HALF_POINTS] for row in rows[1:]]
     return rows[1:]
 
 
@@ -1424,13 +1431,19 @@ def _index_has_row(path: Path, row: list[str]) -> bool:
 def _append_index_row(path: Path, row: list[str]) -> None:
     if _index_has_row(path, row):
         return
-    if not path.exists():
-        lines = [INDEX_HEADER, row]
+    rows = _index_rows(path)
+    if not path.exists() or _index_header(path) != INDEX_HEADER:
+        lines = [INDEX_HEADER, *rows, row]
         contents = "".join(",".join(_csv_field(item) for item in line) + "\n" for line in lines)
-        atomic_write_bytes(path, contents.encode("utf-8"))
+        atomic_write_bytes(path, contents.encode("utf-8"), replace=path.exists())
         return
     with path.open("a", newline="", encoding="utf-8") as destination:
         csv.writer(destination, lineterminator="\n").writerow(row)
+
+
+def _index_header(path: Path) -> tuple[str, ...]:
+    with path.open(newline="", encoding="utf-8") as source:
+        return tuple(next(csv.reader(source), ()))
 
 
 def _csv_field(value: str) -> str:

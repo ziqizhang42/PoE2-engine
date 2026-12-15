@@ -548,8 +548,9 @@ The JSON (schema version 2) records the net's name, ID, SHA-256, design, and par
 | `method` | The pattern-training method, such as `dense` or `lookup` |
 | `data_positions`, `data_games` | Training positions, and the distinct games they came from; empty when imported data is involved |
 | `opening_book` | The opening book the gate was played on. Scores on different books cannot be compared ([evaluation.md](evaluation.md#opening-suites)) |
+| `handicap_half_points` | The handicap the gate was played to, in half-points: 11 is 5.5 points and 14 is 7. Scores at different handicaps cannot be compared |
 
-Rows recorded before these columns existed are completed from the archived records the next time the index is written.
+Rows recorded before these columns existed are completed from the archived records and the ledger the next time the index is written.
 
 The archive and the index row are written before the ledger row, so an interrupted promotion can be retried. Existing archive files and index rows are reused only if they match exactly; otherwise promotion stops.
 
@@ -577,6 +578,9 @@ Both models must already be in the `models/` archive, so every hash in the recor
 | `run_id` | The ledger row's `run_id` |
 | `new_net_sha256`, `base_net_sha256` | The SHA-256 of each side's net file |
 | `opening_book` | The opening book the comparison was played on |
+| `handicap_half_points` | The handicap it was played to, in half-points |
+
+Rows recorded before the last two columns existed are completed from the ledger the next time the file is written.
 
 `models/index.csv` stays one row per promoted gate. The ledger convention that the newest accepted gate is the champion applies to gate rows (kind `training-gate`), not to comparison rows (kind `training-comparison`): a comparison that ends in `accept_alt` does not make its new model the champion.
 

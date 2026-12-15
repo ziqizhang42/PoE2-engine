@@ -30,6 +30,7 @@ from poe2_training.shared import (
     write_report_attachment,
 )
 from poe2_training.workflow import (
+    BOOKED_MODEL_INDEX_HEADER,
     BOOKLESS_COMPARISON_INDEX_HEADER,
     BOOKLESS_MODEL_INDEX_HEADER,
     COMPARISON_INDEX_HEADER,
@@ -2001,6 +2002,7 @@ class WorkflowPromotionTest(unittest.TestCase):
             "teacher": "two-ply-closure", "method": "lookup", "data_positions": "12",
             "data_games": "",
             "opening_book": self._named(self.iteration.engine_gate.opening_book),
+            "handicap_half_points": "11",
         }])
         self.assertTrue(applied["indexed"])
         status = subprocess.run(
@@ -2048,8 +2050,8 @@ class WorkflowPromotionTest(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "different values"):
             promote_gate(isolated, "candidate")
 
-    def _index_from_before_books_were_named(self, repository: Path, name: str,
-                                            header: tuple[str, ...], run_column: str) -> None:
+    def _earlier_index(self, repository: Path, name: str, header: tuple[str, ...],
+                       run_column: str) -> None:
         (repository / "models").mkdir(exist_ok=True)
         with (repository / "models" / name).open(
                 "w", newline="", encoding="utf-8") as destination:
@@ -2070,28 +2072,43 @@ class WorkflowPromotionTest(unittest.TestCase):
         repository, isolated = self._isolated_repository(
             "bookless-index-repository", ledger_header=ledger_header)
         self._ledger_row(repository, ledger_header, run_id="earlier-run",
-                         opening_book="eval/openings/holdout.txt")
-        self._index_from_before_books_were_named(
-            repository, "index.csv", BOOKLESS_MODEL_INDEX_HEADER, "gate_run_id")
+                         opening_book="eval/openings/holdout.txt", handicap_half_points="11")
+        self._earlier_index(repository, "index.csv", BOOKLESS_MODEL_INDEX_HEADER, "gate_run_id")
         self._commit_all(repository, "an index from before books were named")
         self.assertFalse(promote_gate(isolated, "candidate")["indexed"])
         promote_gate(isolated, "candidate", apply=True)
         with (repository / "models" / "index.csv").open(newline="", encoding="utf-8") as source:
             index = list(csv.DictReader(source))
         self.assertEqual(
-            [(row["gate_run_id"], row["opening_book"]) for row in index],
-            [("earlier-run", "eval/openings/holdout.txt"),
+            [(row["gate_run_id"], row["opening_book"], row["handicap_half_points"])
+             for row in index],
+            [("earlier-run", "eval/openings/holdout.txt", "11"),
              ("workflow-promotion-test-run",
-              self._named(self.iteration.engine_gate.opening_book))])
+              self._named(self.iteration.engine_gate.opening_book), "11")])
         self.assertEqual(index[0]["data_games"], "earlier")
+
+    def test_promotion_fills_the_handicap_of_earlier_index_rows_from_the_ledger(self) -> None:
+        self._candidate()
+        ledger_header, _ = self._gate()
+        repository, isolated = self._isolated_repository(
+            "handicapless-index-repository", ledger_header=ledger_header)
+        self._ledger_row(repository, ledger_header, run_id="earlier-run",
+                         opening_book="eval/openings/holdout-v3.txt", handicap_half_points="14")
+        self._earlier_index(repository, "index.csv", BOOKED_MODEL_INDEX_HEADER, "gate_run_id")
+        self._commit_all(repository, "an index from before handicaps were named")
+        promote_gate(isolated, "candidate", apply=True)
+        with (repository / "models" / "index.csv").open(newline="", encoding="utf-8") as source:
+            index = list(csv.reader(source))
+        self.assertEqual(tuple(index[0]), MODEL_INDEX_HEADER)
+        self.assertEqual(index[1][-2:], ["earlier", "14"])
+        self.assertEqual(index[2][-1], "11")
 
     def test_promotion_rejects_an_earlier_index_row_the_ledger_lacks(self) -> None:
         self._candidate()
         ledger_header, _ = self._gate()
         repository, isolated = self._isolated_repository(
             "unledgered-index-repository", ledger_header=ledger_header)
-        self._index_from_before_books_were_named(
-            repository, "index.csv", BOOKLESS_MODEL_INDEX_HEADER, "gate_run_id")
+        self._earlier_index(repository, "index.csv", BOOKLESS_MODEL_INDEX_HEADER, "gate_run_id")
         self._commit_all(repository, "an index row without a ledger row")
         with self.assertRaisesRegex(WorkflowError, "earlier-run is not in the master ledger"):
             promote_gate(isolated, "candidate", apply=True)
@@ -2102,14 +2119,15 @@ class WorkflowPromotionTest(unittest.TestCase):
             "bookless-comparisons-repository", ledger_header=ledger_header)
         self._ledger_row(repository, ledger_header, run_id="earlier-run",
                          opening_book="eval/openings/holdout.txt")
-        self._index_from_before_books_were_named(
+        self._earlier_index(
             repository, "comparisons.csv", BOOKLESS_COMPARISON_INDEX_HEADER, "run_id")
         _migrate_comparison_index(isolated)
         with (repository / "models" / "comparisons.csv").open(
                 newline="", encoding="utf-8") as source:
             index = list(csv.reader(source))
         self.assertEqual(tuple(index[0]), COMPARISON_INDEX_HEADER)
-        self.assertEqual(index[1][-2:], ["earlier", "eval/openings/holdout.txt"])
+        # A ledger without a handicap column was played to 5.5 points.
+        self.assertEqual(index[1][-3:], ["earlier", "eval/openings/holdout.txt", "11"])
         _migrate_comparison_index(isolated)
         with (repository / "models" / "comparisons.csv").open(
                 newline="", encoding="utf-8") as source:
@@ -2298,7 +2316,7 @@ class WorkflowPromotionTest(unittest.TestCase):
             "games": "2", "score_pct": "100.0", "run_id": "comparison-run",
             "new_net_sha256": sha256_file(candidate_net_path(self.iteration)),
             "base_net_sha256": sha256_file(REPOSITORY / "models" / f"{V02}.poe2net"),
-            "opening_book": self._named(comparison.opening_book)})
+            "opening_book": self._named(comparison.opening_book), "handicap_half_points": "11"})
         self.assertTrue(record_comparison(isolated, "candidate-vs-g000", apply=True)["applied"])
         with (repository / "eval/results.csv").open(newline="", encoding="utf-8") as source:
             self.assertEqual([row["kind"] for row in csv.DictReader(source)],

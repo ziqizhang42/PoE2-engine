@@ -146,7 +146,9 @@ whatever it decided. It authenticates every artifact of the generation again, th
   (`.json`, schema `poe2-archived-mcts-model`): its lineage, its self-play and search settings,
   its training, its validation and test metrics, and its benchmarks;
 - one row in `models/mcts-index.csv`, MCTS's counterpart of `models/index.csv`. Its `puct`
-  column is empty for a run that searches by UCB1, whose constant is in the model's record.
+  column is empty for a run that searches by UCB1, whose constant is in the model's record, and
+  its last, `handicap_half_points`, names the handicap the gate was played to (11 in the rows
+  from before the column, all played to 5.5 points).
 
 A generation taught by an earlier one is promoted after it. Record each in its own commit, as
 a minimax gate is: `record mcts-training-gate result for mcts1/g000 vs playouts`.

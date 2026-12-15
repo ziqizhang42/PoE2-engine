@@ -158,26 +158,30 @@ MODEL_ARCHIVE_SCHEMA = "poe2-archived-model"
 # Version 2 records carry the model's net, lineage, and training curve.
 MODEL_ARCHIVE_SCHEMA_VERSION = 2
 MODEL_INDEX_PATH = MODEL_ARCHIVE_DIRECTORY / "index.csv"
-# Rows recorded before nets were files lack the columns from net_sha256 on, and rows recorded
-# before a second pair of opening books lack opening_book. They are filled in from each
-# model's archived record and from the master ledger when the index is next written.
+# Rows recorded before nets were files lack the columns from net_sha256 on, rows recorded
+# before a second pair of opening books lack opening_book, and rows recorded before matches had
+# handicaps lack handicap_half_points. They are filled in from each model's archived record and
+# from the master ledger when the index is next written.
 PREVIOUS_MODEL_INDEX_HEADER = (
     "recorded_utc", "run", "iteration", "model", "base", "base_model", "decision", "games",
     "score_pct", "sealed_mae", "gate_run_id",
 )
 BOOKLESS_MODEL_INDEX_HEADER = (*PREVIOUS_MODEL_INDEX_HEADER, "net_sha256", "teacher", "method",
                                "data_positions", "data_games")
-# A score depends on the opening book it was played on, so each row names its book.
-MODEL_INDEX_HEADER = (*BOOKLESS_MODEL_INDEX_HEADER, "opening_book")
+# A score depends on the opening book and the handicap it was played to, so each row names both.
+BOOKED_MODEL_INDEX_HEADER = (*BOOKLESS_MODEL_INDEX_HEADER, "opening_book")
+MODEL_INDEX_HEADER = (*BOOKED_MODEL_INDEX_HEADER, "handicap_half_points")
 COMPARISON_INDEX_PATH = MODEL_ARCHIVE_DIRECTORY / "comparisons.csv"
 BOOKLESS_COMPARISON_INDEX_HEADER = (
     "recorded_utc", "run", "comparison", "new", "new_model", "base", "base_model", "decision",
     "games", "score_pct", "run_id", "new_net_sha256", "base_net_sha256",
 )
-COMPARISON_INDEX_HEADER = (*BOOKLESS_COMPARISON_INDEX_HEADER, "opening_book")
+BOOKED_COMPARISON_INDEX_HEADER = (*BOOKLESS_COMPARISON_INDEX_HEADER, "opening_book")
+COMPARISON_INDEX_HEADER = (*BOOKED_COMPARISON_INDEX_HEADER, "handicap_half_points")
 EARLIER_INDEX_HEADERS = {
-    MODEL_INDEX_HEADER: (PREVIOUS_MODEL_INDEX_HEADER, BOOKLESS_MODEL_INDEX_HEADER),
-    COMPARISON_INDEX_HEADER: (BOOKLESS_COMPARISON_INDEX_HEADER,),
+    MODEL_INDEX_HEADER: (PREVIOUS_MODEL_INDEX_HEADER, BOOKLESS_MODEL_INDEX_HEADER,
+                         BOOKED_MODEL_INDEX_HEADER),
+    COMPARISON_INDEX_HEADER: (BOOKLESS_COMPARISON_INDEX_HEADER, BOOKED_COMPARISON_INDEX_HEADER),
 }
 # The match runner's ledger columns that name each side's engine version and net. Saved rows
 # and ledgers from before them read as empty in these columns.
@@ -2637,6 +2641,7 @@ def _model_index_row(config: WorkflowConfig, iteration: IterationConfig,
         saved["created_at_utc"], config.name, iteration.name, record["net"]["id"],
         base, base_model, gate["sequential_decision"], str(games), score,
         sealed_mae, gate["run_id"], *_index_record_fields(record), saved["opening_book"],
+        saved[LEDGER_HANDICAP_COLUMN],
     ]
 
 
@@ -2659,13 +2664,19 @@ def _archived_record_fields(config: WorkflowConfig, model: str) -> list[str]:
     return _index_record_fields(record)
 
 
-def _ledger_opening_books(config: WorkflowConfig) -> dict[str, str]:
-    """Return the opening book of every run in the master ledger, by run ID."""
+def _ledger_books_and_handicaps(config: WorkflowConfig) -> dict[str, tuple[str, str]]:
+    """Return each ledger run's opening book and handicap, 5.5 points if the ledger names none."""
     rows = _read_master_ledger(_master_ledger_path(config))
     if not rows or "run_id" not in rows[0] or "opening_book" not in rows[0]:
         raise WorkflowError("master ledger has no run_id or opening_book column")
-    run, book = rows[0].index("run_id"), rows[0].index("opening_book")
-    return {row[run]: row[book] for row in rows[1:] if len(row) > max(run, book)}
+    header, rows = _with_current_columns(rows[0], rows[1:])
+    run, book = header.index("run_id"), header.index("opening_book")
+    if LEDGER_HANDICAP_COLUMN not in header:
+        return {row[run]: (row[book], EARLIER_LEDGER_HANDICAP_HALF_POINTS)
+                for row in rows if len(row) > max(run, book)}
+    handicap = header.index(LEDGER_HANDICAP_COLUMN)
+    return {row[run]: (row[book], row[handicap])
+            for row in rows if len(row) > max(run, book, handicap)}
 
 
 def _migrate_index(config: WorkflowConfig, relative: Path, header: Sequence[str],
@@ -2682,15 +2693,17 @@ def _migrate_index(config: WorkflowConfig, relative: Path, header: Sequence[str]
     stored = tuple(rows[0]) if rows else ()
     if stored not in EARLIER_INDEX_HEADERS[tuple(header)]:
         return
-    books = _ledger_opening_books(config)
+    ledger = _ledger_books_and_handicaps(config)
     migrated = [list(header)]
     for row in rows[1:]:
         if stored == PREVIOUS_MODEL_INDEX_HEADER:
             row = [*row, *_archived_record_fields(config, row[stored.index("model")])]
         run_id = row[stored.index(run_column)]
-        if run_id not in books:
+        if run_id not in ledger:
             raise WorkflowError(f"index row {run_id} is not in the master ledger: {path}")
-        migrated.append([*row, books[run_id]])
+        book, handicap = ledger[run_id]
+        migrated.append([*row, book, handicap] if "opening_book" not in stored
+                        else [*row, handicap])
     contents = io.StringIO()
     csv.writer(contents, lineterminator="\n").writerows(migrated)
     try:
@@ -2717,6 +2730,7 @@ def _comparison_index_row(config: WorkflowConfig, comparison: ComparisonConfig,
         model_net_name(config, new), new.sha256[:12], model_net_name(config, base),
         base.sha256[:12], match["sequential_decision"], str(games), score, match["run_id"],
         match["new_net_sha256"], match["base_net_sha256"], saved["opening_book"],
+        saved[LEDGER_HANDICAP_COLUMN],
     ]
 
 
