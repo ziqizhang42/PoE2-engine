@@ -15,7 +15,7 @@
    make release-verify
    ```
 
-   The native build uses the host toolchain, and the isolated training-tool tests use its frozen uv environment. The exactness check (`make exact-stress`, about 7 minutes) plays 1,500 games on one engine of the Release build, with a different time, depth, and number of lines for every position, and compares every result the search calls exact with a full play-out ([`tests/exact_stress.cpp`](../tests/exact_stress.cpp)); then it plays them again with the engine searching on four threads. It finds what the fixed tests cannot reach, such as a search stopped by its clock inside the full search of its last depth, or a helper thread whose entries in the shared table look like a full search's while it reduces moves. The package build uses the Emscripten version pinned by `.emscripten-version` inside Docker, runs the WebAssembly smoke test, and exports:
+   The native build uses the host toolchain, and the isolated training-tool tests use its frozen uv environment. The exactness check (`make exact-stress`, about 80 seconds on the development machine) plays 1,500 games on one engine of the Release build, with a different time, depth, and number of lines for every position, and compares every result the search calls exact with a full play-out ([`tests/exact_stress.cpp`](../tests/exact_stress.cpp)); at the same time it plays them again with the engine searching on four threads. It finds what the fixed tests cannot reach, such as a search stopped by its clock inside the full search of its last depth, or a helper thread whose entries in the shared table look like a full search's while it reduces moves. The package build uses the Emscripten version pinned by `.emscripten-version` inside Docker, runs the WebAssembly smoke test, and exports:
 
    ```text
    build/dist/v<version>/poe2-engine-wasm-<version>.tgz
@@ -31,6 +31,10 @@
    ```
 
 Docker is only the reproducible WebAssembly build environment. This process does not build or publish a runtime image. Native Release builds enable host CPU tuning and are therefore not distributed as portable binaries.
+
+## Speed
+
+A release that changes the search, the build options, or the browser package's engine file is timed against the previous release on a quiet machine, natively and in Chromium. Node runs the same JavaScript engine as Chromium and is not timed apart from it. Firefox, in a Mozilla build, and WebKit are timed at every fifth release, patch releases included, and after any change to the shared table operations of the search threads, whose atomic accesses cost those two browsers more than Chromium. 0.19.0 was timed in all of them, so the next such release is the fifth after it.
 
 ## Publish later
 
