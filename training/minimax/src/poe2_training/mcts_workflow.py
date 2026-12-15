@@ -84,9 +84,11 @@ from .workflow_adapters import (
 from .workflow_config import (
     LARGEST_HANDICAP_HALF_POINTS,
     MODEL_ARCHIVE_DIRECTORY,
+    RECIPE_HANDICAP_HALF_POINTS,
     MatchConfig,
     WorkflowConfigError,
     fingerprint,
+    book_handicap_mismatch,
     match_settings,
     rendered_paths,
 )
@@ -404,6 +406,11 @@ def _gate(repository: Path, table: dict[str, Any], search: SearchSettings, paren
     values.setdefault("workers", 6)
     values.setdefault("opening_book", _repository_path(
         repository, Path("eval/openings/holdout-v2.txt"), f"{field_name}.opening_book"))
+    _require(values["opening_book"].is_file(),
+             f"{field_name}.opening_book is not a file: {values['opening_book']}")
+    mismatch = book_handicap_mismatch(
+        values["opening_book"], values.get("handicap_half_points", RECIPE_HANDICAP_HALF_POINTS))
+    _require(mismatch is None, f"{field_name}.{mismatch}")
     arguments = _engine_arguments(search)
     return MatchConfig(new_engine=MCTS_BINARY, base_engine=MCTS_BINARY, new_engine_args=arguments,
                        base_engine_args=playouts_arguments if parent == PLAYOUTS else arguments,
@@ -1114,6 +1121,8 @@ def print_plan(config: MctsConfig) -> None:
               f"{gate.go_movetime_ms} ms a move, {gate.workers} workers, alternative "
               f"{gate.sequential_alt!r} nElo; new={MCTS_BINARY} {gate.new_engine_args} "
               f"base={MCTS_BINARY} {gate.base_engine_args or '(UCB1, random playouts)'}")
+        if gate.handicap_half_points != RECIPE_HANDICAP_HALF_POINTS:
+            print(f"  gate handicap: {gate.handicap_half_points / 2:g} points")
 
 
 def validate_existing(config: MctsConfig) -> list[str]:

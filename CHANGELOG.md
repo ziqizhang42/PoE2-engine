@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Training
+
+- A recipe whose gate or comparison names an opening book balanced for another handicap is
+  refused when it loads (`plan`, `validate`), where the runner refused it only when the match
+  started, and an MCTS recipe's `plan` names its gate's handicap when it is not 5.5 points, as a
+  minimax recipe's does ([docs/training-workflow.md](docs/training-workflow.md#handicap)).
+
 ## 0.18.0 - 2026-12-15 · net run2/g000 · mcts net mcts2/g000
 
 The game's handicap is 7 points, where it was 5.5, and equal scores after it are a draw, and everything defaults to it: the engines, the runner, the browser package, and the gates, which play on new balanced opening books for 7 points. The built-in nets are unchanged, `run2/g000` (`167376a49b9f`) and `mcts2/g000` (`d88c80ac0089`), and so is how the engines search: minimax chooses the same moves at every handicap and returns 0.17.1's moves and node counts with scores 3 half-points lower, and a request that names 5.5 points (`handicapHalfPoints: 11`) returns what 0.17.1 returned. Minimax searches as fast as 0.17.1 natively and in Chromium 151, Firefox 153 and 162, WebKit 26.5, and Node 24, and so does MCTS at 5.5 points; at 7 points it searches different trees, at 0.93 to 1.09 times 0.17.1's simulations a second depending on the position ([research log](docs/research-log.md), 2026-12-15). The runner tells the engines the handicap in every game and engines through 0.17.1 cannot play in it, so this release was compared with no earlier one: it is the base of later gates and comparisons.

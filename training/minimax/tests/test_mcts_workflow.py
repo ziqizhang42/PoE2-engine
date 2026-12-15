@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import io
 import json
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fixture import REPOSITORY, repository_temporary_directory
 from poe2_training import mcts_workflow
@@ -149,13 +151,34 @@ class MctsRecipeTest(MctsRecipeFixture):
         before = stage_fingerprints(self.chain())
         self.assertEqual(stage_fingerprints(self.chain(
             CHAIN + "\n[defaults.engine_gate]\nhandicap_half_points = 11\n")), before)
-        config = self.chain(CHAIN + "\n[defaults.engine_gate]\nhandicap_half_points = 14\n")
+        seven = ('\n[defaults.engine_gate]\nhandicap_half_points = 14\n'
+                 'opening_book = "eval/openings/holdout-v3.txt"\n')
+        config = self.chain(CHAIN + seven)
         self.assertEqual(config.generation("g001").gate.handicap_half_points, 14)
         after = stage_fingerprints(config)
         self.assertEqual({stage for stage in before if before[stage] != after[stage]},
                          {stage for stage in before if stage.endswith(":engine-gate")})
         with self.assertRaisesRegex(MctsWorkflowError, "integer from 0 through 1000"):
             self.chain(CHAIN + "\n[defaults.engine_gate]\nhandicap_half_points = 1001\n")
+        output = io.StringIO()
+        with mock.patch("sys.stdout", output):
+            mcts_workflow.print_plan(config)
+        self.assertEqual(output.getvalue().splitlines().count("  gate handicap: 7 points"), 2)
+        output = io.StringIO()
+        with mock.patch("sys.stdout", output):
+            mcts_workflow.print_plan(self.chain())
+        self.assertNotIn("handicap", output.getvalue())
+
+    def test_a_gate_book_balanced_for_another_handicap_is_refused(self) -> None:
+        with self.assertRaisesRegex(MctsWorkflowError,
+                                    "holdout-v2.txt is balanced for 11 half-points"):
+            self.chain(CHAIN + "\n[defaults.engine_gate]\nhandicap_half_points = 14\n")
+        with self.assertRaisesRegex(MctsWorkflowError,
+                                    "holdout-v3.txt is balanced for 14 half-points"):
+            self.chain(CHAIN + '\n[defaults.engine_gate]\n'
+                       'opening_book = "eval/openings/holdout-v3.txt"\n')
+        with self.assertRaisesRegex(MctsWorkflowError, "opening_book is not a file"):
+            self.chain(CHAIN + '\n[defaults.engine_gate]\nopening_book = "eval/openings/none.txt"\n')
 
     def test_a_self_play_handicap_range_moves_only_the_self_play_stages(self) -> None:
         before = stage_fingerprints(self.chain())

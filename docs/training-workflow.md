@@ -469,7 +469,7 @@ handicap_half_points = 14
 opening_book = "eval/openings/holdout-v3.txt"
 ```
 
-Authentication requires the run's manifest to name the recipe's handicap (a manifest names none for 11), and promotion requires the saved ledger row's `handicap_half_points` to match it. `plan` names a handicap other than 5.5 points under each gate and comparison. An MCTS recipe takes the same key in `[defaults.engine_gate]` or `[generations.engine_gate]` ([mcts-training.md](mcts-training.md)).
+Loading a recipe refuses a gate or comparison whose opening book is balanced for another handicap, which the runner would refuse when the match starts; a book without a balanced header plays at any handicap. Authentication requires the run's manifest to name the recipe's handicap (a manifest names none for 11), and promotion requires the saved ledger row's `handicap_half_points` to match it. `plan` names a handicap other than 5.5 points under each gate and comparison. An MCTS recipe takes the same key in `[defaults.engine_gate]` or `[generations.engine_gate]`, with the same check of its gate's book and the same line in its plan ([mcts-training.md](mcts-training.md)).
 
 ## State and recovery
 

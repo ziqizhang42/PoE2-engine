@@ -30,6 +30,11 @@ MAXIMUM_ENGINE_THREADS = 256
 # plays to that one; the game's own has been 7 points (14 half-points) since 0.18.
 RECIPE_HANDICAP_HALF_POINTS = 11
 LARGEST_HANDICAP_HALF_POINTS = 1000
+# A balanced opening book's header, which the runner reads (runner/src/opening_book.cpp): the
+# runner refuses to play such a book to any handicap but the one it was balanced for, 5.5 points
+# when its header names none.
+BALANCED_BOOK_GENERATOR_LINE = "# generator=search-balanced-corpus"
+BOOK_HANDICAP_PREFIX = "# handicap_half_points="
 ENGINE_SETTINGS = frozenset({"engine_threads", "engine_hash_mb"})
 # The engine's table is the largest power of two of these buckets within --hash-mb.
 TABLE_BUCKET_BYTES = 64
@@ -759,6 +764,10 @@ def _parse_match(repository: Path, output: Path, table: dict[str, Any],
     hash_mb = _integer(table, "engine_hash_mb", field, DEFAULT_ENGINE_HASH_MB, minimum=1)
     games = _integer(table, "games", field, 2000, minimum=2)
     _require(games % 2 == 0, f"{field}.games must be even")
+    handicap = _integer(table, "handicap_half_points", field, RECIPE_HANDICAP_HALF_POINTS,
+                        maximum=LARGEST_HANDICAP_HALF_POINTS)
+    mismatch = book_handicap_mismatch(opening_book, handicap)
+    _require(mismatch is None, f"{field}.{mismatch}")
     return {
         "new_engine": new_engine,
         "base_engine": _binary_name(
@@ -775,10 +784,37 @@ def _parse_match(repository: Path, output: Path, table: dict[str, Any],
         "sequential_null": sequential_null,
         "sequential_alt": sequential_alt,
         "sequential_alpha": alpha, "sequential_beta": beta,
-        "handicap_half_points": _integer(table, "handicap_half_points", field,
-                                         RECIPE_HANDICAP_HALF_POINTS,
-                                         maximum=LARGEST_HANDICAP_HALF_POINTS),
+        "handicap_half_points": handicap,
     }
+
+
+def balanced_book_handicap(book: Path) -> int | None:
+    """Return the handicap a balanced opening book was balanced for, or None for another book."""
+    balanced, handicap = False, RECIPE_HANDICAP_HALF_POINTS
+    try:
+        with book.open(encoding="utf-8", newline="") as source:
+            for line in source:
+                line = line.removesuffix("\n")
+                if line.split("#", 1)[0].strip():
+                    break
+                if line == BALANCED_BOOK_GENERATOR_LINE:
+                    balanced = True
+                elif line.startswith(BOOK_HANDICAP_PREFIX):
+                    handicap = int(line.removeprefix(BOOK_HANDICAP_PREFIX))
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        raise WorkflowConfigError(f"could not read the header of opening book {book}: {error}") \
+            from error
+    return handicap if balanced else None
+
+
+def book_handicap_mismatch(book: Path, handicap_half_points: int) -> str | None:
+    """Return why a match to this handicap cannot play this book, or None if it can."""
+    balanced_for = balanced_book_handicap(book)
+    if balanced_for is None or balanced_for == handicap_half_points:
+        return None
+    return (f"opening_book {book.name} is balanced for {balanced_for} half-points, but the match "
+            f"plays to {handicap_half_points}: name a book balanced for its handicap (the v3 "
+            "books are balanced for 14, the v2 books for 11)")
 
 
 def _parse_gate(repository: Path, output: Path, value: Any, field: str,
