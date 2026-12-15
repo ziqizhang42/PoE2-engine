@@ -4,6 +4,25 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-15: does 0.20.0 search as fast as 0.19.0?
+
+Yes in Chromium, the one browser this release was timed in (`docs/releasing.md`, Speed; Firefox and
+WebKit are next due at the fifth release after 0.19.0). 0.20.0's speed as a share of 0.19.0's in
+Chromium 151, in 1 s searches on new engines after `d4 c3` and after 10 stones, 11 rounds, from the
+released 0.19.0 package and 0.20.0's from `make release-verify` at 4d3e6c1, with 0.19.0 timed first
+and then second:
+
+- **Minimax, one thread:** 1.006 and 1.003, then 0.992 and 1.000.
+- **Random playouts:** 1.001 and 1.000, then 0.999 and 1.000.
+- **PUCT with the built-in `mcts4/g000`:** 1.002 and 0.999, then 0.998 and 1.004.
+- **PUCT with `mcts2/g000` given as `net`:** 1.002 and 1.000, then 0.999 and 1.002.
+
+The harness prints MCTS's speeds with two decimals (0.58M, say), so these are ratios of the means of
+the 11 rounds. No search code changed, only the check of `multiPv`. In the package minimax returns
+what 0.19.0 returns (four sets of options of `build/release-0.20.0/same.mjs`), and the smoke test's
+fixed MCTS searches are 0.19.0's. `make release-verify` took 4 minutes 18 seconds, where 0.19.0's
+took 12, after the checks were parallelized and their slowest debug tests made smaller.
+
 ## 2026-12-15: does 0.19.0 search as fast as 0.18.0?
 
 Minimax and random playouts, yes; MCTS with a net of the earlier design, yes apart from 0.4% in
