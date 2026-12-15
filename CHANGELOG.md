@@ -1,9 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.19.0 - 2026-12-15 · net run2/g000 · mcts net mcts4/g000
+
+MCTS has a new built-in net, `mcts4/g000` (`245f1b2e9421`), the first of a new design, `mcts-v2`, whose policy also reads the pattern of stones on each line through a square. It learned from the same games as `mcts3/g000`, and at 100 ms a move on `holdout-v3` at 7 points it beat 0.18.0's net, `mcts2/g000`, with 58.3% in its gate (264 games, 95% interval 51.7% to 64.6%), and scored 59.8% against minimax with its built-in net (200 games, 51.3% to 67.4%), the first MCTS whose interval against minimax lies above even ([research log](docs/research-log.md), 2026-12-15). Minimax and its net, `run2/g000`, are unchanged, and nets of the earlier MCTS designs search as in 0.18.0. The net's gate is this release's one gated change, so it was compared with 0.18.0 by that gate alone.
 
 ### MCTS
 
+- MCTS's built-in net is `mcts4/g000` (`245f1b2e9421`, design `mcts-v2`), where it was `mcts2/g000`
+  (`d88c80ac0089`, `mcts-v1`): `poe2_mcts` and the browser package's `search: "mcts"` search with it
+  by default, and the package ships it as `nets/mcts4-g000.poe2net`, first in `mctsNets`, beside
+  `mcts2/g000`. It learned from games whose handicaps were drawn from 4 to 10 points, so its chances
+  follow the handicap from the first move, where `mcts2/g000`'s, learned at 5.5 points, hardly moved
+  in the opening: from the empty board, 2,000 simulations give Player 1 64.4% against 7 points and
+  81.2% against 5.5 ([docs/mcts.md](docs/mcts.md#search)). Its search goes deeper: after `d4 a1 c4`,
+  20,000 simulations reach depth 5.60 where `mcts2/g000`'s reached 3.24.
 - MCTS reports its depth, the average depth of its simulations in the tree, with two decimals,
   rounded down, where it reported the whole part: `poe2_mcts`'s `info depth 3.24` and the browser
   package's `completedDepth` of 3.24 (both computed from whole counts, so the same on every

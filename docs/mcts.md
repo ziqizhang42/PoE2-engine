@@ -3,7 +3,7 @@
 `poe2_mcts` is a second engine for the 7x7 game, a Monte Carlo tree search. It is an experiment:
 the aim is to see how the algorithm does in this game and to improve it in measured steps, not
 to make it beat minimax. By default it searches by PUCT, as AlphaZero does ([PUCT](#puct)), with
-the net built into it, `mcts2/g000` ([Nets](#nets)). It can also search by UCT, judging a position
+the net built into it, `mcts4/g000` ([Nets](#nets)). It can also search by UCT, judging a position
 by a game of uniformly random moves (the first version, and the default through 0.16.0), by
 minimax's `pattern-gain` net, or by the value of a net of its own. It uses the game's rules
 (`game/`), the engine protocol (`poe2_engine_stdio`), minimax's evaluator and nets, which it reads
@@ -52,12 +52,16 @@ names, from 0 through 1,000 half-points, and the game's 14, 7 points, when it na
 handicap shifts every final margin, so with playouts it changes which games are won and so the
 search. An MCTS net reads the handicap too, in the side to move's margin, its value's input, so a
 search with one judges both finished games and the net's positions against the handicap it is given,
-from -1,000 to 1,000 half-points. The nets learned from games with 11, 5.5 points, the game's
-handicap through 0.17, so with another, the game's 7 points included, their value extrapolates from
-margins they never saw: the built-in net's value hardly reads the margin before ply 9, so in the
-opening its chance barely moves with the handicap (from the empty board, Player 1's is 68 to 70% at
-every handicap from 0.5 to 20.5 points), and later it moves about twice as far as its games' results
-at other handicaps would ([research log](research-log.md), 2026-12-14). Through 0.12.0 a search with
+from -1,000 to 1,000 half-points. A net's value extrapolates at handicaps its games never had.
+`mcts4/g000`, the built-in net since 0.19.0, and `mcts3/g000` learned from games whose handicaps
+were drawn from 4 to 10 points ([mcts-data.md](mcts-data.md#handicaps)), and read the margin from
+the first move: from the empty board, 2,000 simulations with the built-in net give Player 1 99.0%
+against 0.5 points, 81.2% against 5.5, 64.4% against 7, 14.5% against 10.5, and 0.1% against 20.5.
+The nets before them learned from games with 11, 5.5 points,
+the game's handicap through 0.17: `mcts2/g000`'s value hardly reads the margin before ply 9, so in
+the opening its chance barely moves with the handicap (the same searches give Player 1 68 to 70% at
+every handicap from 0.5 to 20.5 points), and later it moves about twice as far as its games' results at
+other handicaps would ([research log](research-log.md), 2026-12-14). Through 0.12.0 a search with
 an MCTS net refused any handicap but 11. The objective chooses which of the two selection uses:
 
 - `win`, the default: the mean is the node's mean chance of winning.
