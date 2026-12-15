@@ -570,6 +570,65 @@ namespace {
 
 }  // namespace
 
+TEST_CASE("WASM adapter's MCTS may report a line for every move, where minimax may report 5",
+          "[wasm][adapter][mcts]") {
+  REQUIRE(poe2::wasm::largest_multi_pv(poe2::kBoardSize, poe2::wasm::SearchKind::kMinimax) == 5);
+  REQUIRE(poe2::wasm::largest_multi_pv(poe2::kBoardSize, poe2::wasm::SearchKind::kMcts) ==
+          poe2::kCellCount);
+  for (const poe2::wasm::SearchKind search :
+       {poe2::wasm::SearchKind::kMinimax, poe2::wasm::SearchKind::kMcts}) {
+    REQUIRE(poe2::wasm::largest_multi_pv(5, search) == 25);
+    REQUIRE(poe2::wasm::largest_multi_pv(3, search) == 9);
+  }
+
+  for (const poe2::wasm::AnalyzerOptions& options :
+       {random_playouts(), poe2::wasm::AnalyzerOptions{.search = poe2::wasm::SearchKind::kMcts}}) {
+    const poe2::wasm::AnalysisError error =
+        require_error(poe2::wasm::Analyzer{options}.analyze(poe2::wasm::AnalysisRequest{
+                          .max_nodes = 100, .multi_pv = poe2::kCellCount + 1}),
+                      poe2::wasm::AnalysisErrorCode::kInvalidMultiPv);
+    REQUIRE(error.message == "multiPv must be an integer from 1 through 49");
+
+    // The search is the same whatever it reports, so the first lines are those of a request for
+    // fewer. No turn or mirror keeps d4, a1, and c4 in place, so every legal move is a line.
+    const poe2::wasm::AnalysisRequest three{
+        .moves = {"d4", "a1", "c4"}, .max_nodes = 20000, .multi_pv = 3};
+    poe2::wasm::AnalysisRequest every = three;
+    every.multi_pv = poe2::kCellCount;
+    const poe2::wasm::AnalysisSuccess few =
+        require_success(poe2::wasm::Analyzer{options}.analyze(three));
+    poe2::wasm::AnalysisSuccess all = require_success(poe2::wasm::Analyzer{options}.analyze(every));
+    std::uint64_t visits = 0;
+    for (const poe2::wasm::AnalysisLine& line : all.lines) {
+      REQUIRE(line.visits > 0);
+      visits += *line.visits;
+    }
+    REQUIRE(visits <= all.nodes);
+    if (options.mcts_evaluator == poe2::wasm::MctsEvaluator::kRandomPlayouts) {
+      REQUIRE(all.lines.size() == poe2::kCellCount - 3);
+    }
+    REQUIRE(all.lines.size() > 5);
+    all.lines.resize(3);
+    REQUIRE(all == few);
+
+    // On the empty board the lines are the moves no turn or mirror makes the same, and together
+    // they name every square once.
+    const poe2::wasm::AnalysisSuccess opening =
+        require_success(poe2::wasm::Analyzer{options}.analyze(
+            poe2::wasm::AnalysisRequest{.max_nodes = 20000, .multi_pv = poe2::kCellCount}));
+    std::vector<std::string> squares;
+    for (const poe2::wasm::AnalysisLine& line : opening.lines) {
+      squares.insert(squares.end(), line.equivalent_moves.begin(), line.equivalent_moves.end());
+    }
+    std::ranges::sort(squares);
+    REQUIRE(std::ranges::adjacent_find(squares) == squares.end());
+    if (options.mcts_evaluator == poe2::wasm::MctsEvaluator::kRandomPlayouts) {
+      REQUIRE(opening.lines.size() == 10);
+      REQUIRE(squares.size() == poe2::kCellCount);
+    }
+  }
+}
+
 TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS's random playouts when asked",
           "[wasm][adapter][mcts]") {
   poe2::wasm::Analyzer analyzer{random_playouts()};

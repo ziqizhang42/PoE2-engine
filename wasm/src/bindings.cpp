@@ -485,11 +485,12 @@ val BrowserAnalyzer::analyze(val request_value, val progress_callback) {
   int multi_pv = 1;
   if (const std::optional<val> multi_pv_value = given(request_value, "multiPv");
       multi_pv_value.has_value()) {
-    if (!is_integer_within(*multi_pv_value, 1, largest_multi_pv(board_size))) {
-      return error_value(AnalysisErrorCode::kInvalidMultiPv,
-                         "multiPv must be an integer from 1 through " +
-                             std::to_string(largest_multi_pv(board_size)),
-                         AnalysisErrorField::kMultiPv);
+    const int largest_lines = largest_multi_pv(board_size, analyzer_->search_kind());
+    if (!is_integer_within(*multi_pv_value, 1, largest_lines)) {
+      return error_value(
+          AnalysisErrorCode::kInvalidMultiPv,
+          "multiPv must be an integer from 1 through " + std::to_string(largest_lines),
+          AnalysisErrorField::kMultiPv);
     }
     multi_pv = multi_pv_value->as<int>();
   }

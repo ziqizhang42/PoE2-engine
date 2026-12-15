@@ -63,7 +63,7 @@ const result = engine.analyze(
 );
 ```
 
-`moves` is a legal history in `a1`–`g7` notation, `searchTimeMs` is a positive integer, required unless the request has `maxNodes`, `multiPv` accepts 1–5 and defaults to 1, and `maxDepth` accepts 1–49 for bounded tests.
+`moves` is a legal history in `a1`–`g7` notation, `searchTimeMs` is a positive integer, required unless the request has `maxNodes`, `multiPv` accepts 1–5, or 1–49 from an engine created with `search: "mcts"`, and defaults to 1 (asking for more lines than the position has groups of moves returns them all, and MCTS lists only the moves it visited), and `maxDepth` accepts 1–49 for bounded tests.
 
 The 7x7 board is searched by minimax unless the engine is created with `search: "mcts"`, which searches it by [MCTS](#mcts) instead; a request is the same for both.
 

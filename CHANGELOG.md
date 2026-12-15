@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Browser package
+
+- `multiPv` accepts 1–49 from an engine created with `search: "mcts"`, where it accepted 1–5 on the
+  7x7 board as minimax does, so a site can show every move MCTS visited and filter them by
+  `visits / nodes` itself. MCTS searches the same whatever it reports, so a request's first lines
+  are those of a request for fewer; minimax keeps 1–5, since each line costs it depth.
+- The package README says the built-in MCTS net learned from games whose handicaps were drawn from
+  4 to 10 points; 0.19.0's still gave the 5.5 points of `mcts2/g000`.
+
 ### Runner and engines
 
 - The runner no longer dies when an engine it asks who it is (at the start of an evaluation, a

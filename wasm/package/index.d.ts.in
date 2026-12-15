@@ -45,7 +45,10 @@ export interface AnalysisRequest {
    * search. The 3x3 and 5x5 boards ignore it.
    */
   readonly maxNodes?: number;
-  /** 1–5 on the 7x7 board, 1–9 on the 3x3 board, and 1–25 on the 5x5 board; the default is 1. */
+  /**
+   * 1–5 on the 7x7 board (1–49 with `search: "mcts"`, which searches the same whatever it
+   * reports), 1–9 on the 3x3 board, and 1–25 on the 5x5 board; the default is 1.
+   */
   readonly multiPv?: number;
   /** The default is 7. The engine must have been created with the size. */
   readonly boardSize?: BoardSize;

@@ -239,8 +239,9 @@ extern template AnalysisResponse analyze_solved<5>(solved::Analyzer<5>&, const A
 // most of the memory it takes.
 [[nodiscard]] std::size_t search_table_bytes(const AnalyzerOptions& options) noexcept;
 
-// The most lines a request may ask for: 5 on the 7x7 board, every move on a solved one.
-[[nodiscard]] int largest_multi_pv(int board_size) noexcept;
+// The most lines a request may ask for: every move, except 5 for minimax on the 7x7 board, where
+// each line costs it depth. MCTS searches the same whatever it reports.
+[[nodiscard]] int largest_multi_pv(int board_size, SearchKind search) noexcept;
 // What Player 2 starts with when a request does not say. On a solved board it is twice the value
 // of the empty board (docs/solved-boards.md), so that perfect play draws; on the 7x7 board it is
 // the game's 7 points, the best estimate of its value.

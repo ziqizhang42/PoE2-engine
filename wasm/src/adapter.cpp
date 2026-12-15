@@ -23,7 +23,7 @@ namespace poe2::wasm {
 
 namespace {
 
-constexpr int kLargestFullBoardMultiPv = 5;
+constexpr int kLargestMinimaxMultiPv = 5;
 // The 3x3 table holds every position, so the search beside it never runs and gets the least
 // memory a search can have.
 constexpr std::size_t kSmallestBoardSearchBytes = 0;
@@ -70,7 +70,7 @@ constexpr std::size_t kSmallestBoardSearchBytes = 0;
 
 // What a request may ask of a board of this size, apart from the moves themselves.
 [[nodiscard]] std::optional<AnalysisError> limits_error(const AnalysisRequest& request,
-                                                        int board_size) {
+                                                        int board_size, int largest_lines) {
   const int handicap = handicap_half_points(request, board_size);
   if (handicap < 0 || handicap > kLargestHandicapHalfPoints) {
     return make_error(AnalysisErrorCode::kInvalidHandicap,
@@ -103,11 +103,10 @@ constexpr std::size_t kSmallestBoardSearchBytes = 0;
         "maxNodes must be an integer from 1 through " + std::to_string(kLargestMaxNodes),
         AnalysisErrorField::kMaxNodes);
   }
-  if (request.multi_pv < 1 || request.multi_pv > largest_multi_pv(board_size)) {
-    return make_error(
-        AnalysisErrorCode::kInvalidMultiPv,
-        "multiPv must be an integer from 1 through " + std::to_string(largest_multi_pv(board_size)),
-        AnalysisErrorField::kMultiPv);
+  if (request.multi_pv < 1 || request.multi_pv > largest_lines) {
+    return make_error(AnalysisErrorCode::kInvalidMultiPv,
+                      "multiPv must be an integer from 1 through " + std::to_string(largest_lines),
+                      AnalysisErrorField::kMultiPv);
   }
   return std::nullopt;
 }
@@ -229,8 +228,10 @@ template <int N>
 
 // The 7x7 position a request names, or what is wrong with the request.
 [[nodiscard]] std::variant<Position, AnalysisError> full_board_position(
-    const AnalysisRequest& request) {
-  if (std::optional<AnalysisError> error = limits_error(request, kBoardSize); error.has_value()) {
+    const AnalysisRequest& request, SearchKind search) {
+  if (std::optional<AnalysisError> error =
+          limits_error(request, kBoardSize, largest_multi_pv(kBoardSize, search));
+      error.has_value()) {
     return std::move(*error);
   }
 
@@ -271,7 +272,7 @@ template <int N>
                                                   const AnalysisRequest& request,
                                                   const std::atomic<std::int32_t>& stop_word,
                                                   const AnalysisProgressSink& progress) {
-  std::variant<Position, AnalysisError> parsed = full_board_position(request);
+  std::variant<Position, AnalysisError> parsed = full_board_position(request, SearchKind::kMinimax);
   if (auto* error = std::get_if<AnalysisError>(&parsed); error != nullptr) {
     return std::move(*error);
   }
@@ -375,7 +376,7 @@ template <int N>
                                                        const AnalysisRequest& request,
                                                        const std::atomic<std::int32_t>& stop_word,
                                                        const AnalysisProgressSink& progress) {
-  std::variant<Position, AnalysisError> parsed = full_board_position(request);
+  std::variant<Position, AnalysisError> parsed = full_board_position(request, SearchKind::kMcts);
   if (auto* error = std::get_if<AnalysisError>(&parsed); error != nullptr) {
     return std::move(*error);
   }
@@ -500,7 +501,7 @@ std::optional<AnalysisError> Analyzer::board_size_error(int board_size) const {
 template <int N>
 AnalysisResponse analyze_solved(solved::Analyzer<N>& analyzer, const AnalysisRequest& request,
                                 const AnalysisProgressSink& progress) {
-  if (std::optional<AnalysisError> error = limits_error(request, N); error.has_value()) {
+  if (std::optional<AnalysisError> error = limits_error(request, N, N * N); error.has_value()) {
     return std::move(*error);
   }
 
@@ -595,8 +596,9 @@ MctsEvaluator Analyzer::mcts_evaluator() const noexcept { return mcts_evaluator_
 
 const mcts::MctsNet& Analyzer::mcts_net() const noexcept { return *mcts_net_; }
 
-int largest_multi_pv(int board_size) noexcept {
-  return board_size == kBoardSize ? kLargestFullBoardMultiPv : board_size * board_size;
+int largest_multi_pv(int board_size, SearchKind search) noexcept {
+  return board_size == kBoardSize && search == SearchKind::kMinimax ? kLargestMinimaxMultiPv
+                                                                    : board_size * board_size;
 }
 
 int default_handicap_half_points(int board_size) noexcept {

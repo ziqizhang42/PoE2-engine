@@ -313,6 +313,17 @@ assert.deepEqual(
   mcts.analyze({ moves: mctsRequest.moves, maxNodes: 20000, multiPv: 3, handicapHalfPoints: 11 }),
   mctsResult,
 );
+// MCTS searches the same whatever it reports, so it may report every move: the first three lines
+// are those of the request for three, and no turn or mirror keeps d4, a1, and c4 in place.
+mcts.reset();
+const everyLine = mcts.analyze({ ...mctsRequest, multiPv: 49 });
+assert.equal(everyLine.lines.length, 46);
+assert.deepEqual({ ...everyLine, lines: everyLine.lines.slice(0, 3) }, mctsResult);
+const tooManyLines = mcts.analyze({ ...mctsRequest, multiPv: 50 });
+assert.deepEqual(
+  [tooManyLines.ok, tooManyLines.error.code, tooManyLines.error.message],
+  [false, "invalid_multi_pv", "multiPv must be an integer from 1 through 49"],
+);
 // maxDepth stops MCTS at the simulation that brings its average depth there.
 mcts.reset();
 const shallow = mcts.analyze({ ...mctsRequest, maxDepth: 2 });
