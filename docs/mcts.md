@@ -345,8 +345,9 @@ as for self-play records, [mcts-data.md](mcts-data.md#handicaps)), and prints ea
 position's value logit and then the policy logit of each legal move, in square order.
 `--iterations <n>` times n passes over the positions instead. `tests/fixtures/mcts-nets/<design>/`
 holds a reference net and 1,000 positions with their outputs, and the tests require every design
-the engine runs to reproduce them exactly. The outputs of `mcts-v1`'s positions were computed by
-the training package from the rules (`poe2_training.mcts_net`), apart from the engine.
+the engine runs to reproduce them exactly. The outputs of `mcts-v1`'s and `mcts-v2`'s positions
+were computed by the training package from the rules (`poe2_training.mcts_net`), apart from the
+engine.
 
 ### `mcts-v0`
 
@@ -402,6 +403,29 @@ two more, with fractional bits 10: line weights (5,148 × i16, knot-major: `knot
 pattern`) and gain weights (95 × i16, knot-major: `knot × 19 + summary`), 5,425 weights in all. A
 net reads 2.3 times as long as one of `mcts-v0`: 190 to 200 ns a position against 82 on the
 reference nets' 1,000 positions (release build, 2026-12-11).
+
+### `mcts-v2`
+
+`mcts-v1`'s value, and a policy that also reads the pattern of stones on each line through a
+square. An offline study of `mcts3/g000`'s games found `mcts-v1`'s policy far short of what its
+games could teach and these patterns most of the shortfall that a much larger net could learn
+([research log](research-log.md), 2026-12-15).
+
+- A legal move's policy logit is `mcts-v1`'s plus one weight for each scoring line through its
+  square, of the line's pattern with the square marked, in the phase.
+- A marked pattern is a line's pattern (as `mcts-v1` reads it: a base-3 digit per square, 1 the side
+  to move's stone, 2 the opponent's) and one of its empty places, a marked pattern and its reverse
+  sharing one: 3,573 in all, 3, 15, 54, 207, 729, and 2,565 for lengths 2 through 7. They are
+  numbered by length, then by pattern number, then by place, and a marked pattern takes the
+  number of the first of it and its reverse to be reached (`policy_line_classes`).
+- A square lies on three or four scoring lines: its row, its column, and each diagonal of two or
+  more squares through it; only the corners lie on three.
+
+So turning or mirroring a position turns its policy with it, as in `mcts-v0` and `mcts-v1`. The
+file has `mcts-v1`'s seven tables and one more, with fractional bits 10: policy line weights
+(25,011 × i16, phase-major: `phase × 3573 + marked pattern`), 30,436 weights in all. A net reads
+1.3 times as long as one of `mcts-v1`: 199 ns a position against 152 on the reference nets' 1,000
+positions (release build, 2026-12-15).
 
 ### Self-play data
 

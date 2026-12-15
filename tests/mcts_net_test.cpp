@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -236,6 +237,122 @@ TEST_CASE("an mcts-v1 net carries its line and gain weights and has one encoding
   require_rejected(resealed(sizes), "net table sizes do not match design mcts-v1");
 }
 
+TEST_CASE("an mcts-v2 net carries its policy line weights and has one encoding", "[mcts][net]") {
+  const std::vector<std::uint8_t> bytes = read_bytes(reference_net_path(poe2::mcts::kMctsV2Design));
+  const std::shared_ptr<const MctsNet> net = poe2::mcts::parse_mcts_net(bytes);
+  REQUIRE(net->design() == poe2::mcts::kMctsV2Design);
+  REQUIRE(net->name() == "reference/mcts-v2");
+  REQUIRE(net->parameters().value_patterns.has_value());
+  REQUIRE(net->parameters().policy_patterns.has_value());
+  REQUIRE(poe2::mcts::serialize_mcts_net(net->metadata(), net->parameters()) == bytes);
+
+  poe2::mcts::MctsNetParameters changed = net->parameters();
+  if (changed.policy_patterns.has_value()) {
+    std::int16_t& last_weight = changed.policy_patterns->line.back();
+    last_weight = static_cast<std::int16_t>(last_weight + 1);
+  }
+  const std::shared_ptr<const MctsNet> other =
+      poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "test/net"}}, changed));
+  REQUIRE(other->parameters() == changed);
+
+  // Without its policy line weights, the same net is one of design mcts-v1, which evaluates the
+  // same value.
+  poe2::mcts::MctsNetParameters without = net->parameters();
+  without.policy_patterns.reset();
+  const std::shared_ptr<const MctsNet> v1 =
+      poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "x"}}, without));
+  REQUIRE(v1->design() == poe2::mcts::kMctsV1Design);
+  for (const Position& position : random_positions(8, 40)) {
+    REQUIRE(evaluate(*v1, position).value_logit == evaluate(*net, position).value_logit);
+  }
+
+  poe2::mcts::MctsNetParameters headless = net->parameters();
+  headless.value_patterns.reset();
+  REQUIRE_THROWS_WITH((MctsNet{"0", {{"name", "x"}}, headless}),
+                      "an mcts-v2 net needs mcts-v1's line and gain weights");
+  poe2::mcts::MctsNetParameters short_policy = net->parameters();
+  if (short_policy.policy_patterns.has_value()) {
+    short_policy.policy_patterns->line.pop_back();
+  }
+  REQUIRE_THROWS_WITH((MctsNet{"0", {{"name", "x"}}, short_policy}),
+                      "an mcts-v2 net needs 25011 policy line weights");
+
+  constexpr std::size_t kFirstTableSizeOffset = 56;
+  constexpr std::size_t kPolicyTableSizeOffset =
+      kFirstTableSizeOffset + (std::size_t{7} * sizeof(std::uint32_t));
+  std::vector<std::uint8_t> sizes = bytes;
+  ++sizes[kPolicyTableSizeOffset];
+  require_rejected(resealed(sizes), "net table sizes do not match design mcts-v2");
+}
+
+TEST_CASE("mcts-v2 numbers each line pattern's empty places, a pattern and its reverse as one",
+          "[mcts][net]") {
+  const std::vector<std::uint16_t> classes = poe2::mcts::policy_line_classes();
+  REQUIRE(classes.size() == poe2::mcts::kLinePatternCount * poe2::kBoardSize);
+  std::vector<int> seen(poe2::mcts::kPolicyLineClassCount);
+  int first_pattern = 0;
+  int pattern_count = 9;
+  for (int length = 2; length <= poe2::kBoardSize; ++length) {
+    for (int code = 0; code < pattern_count; ++code) {
+      int reversed = 0;
+      for (int digits = code, place = 0; place < length; ++place, digits /= 3) {
+        reversed = (reversed * 3) + (digits % 3);
+      }
+      int digits = code;
+      for (int place = 0; place < poe2::kBoardSize; ++place, digits /= 3) {
+        const int marked_index = ((first_pattern + code) * poe2::kBoardSize) + place;
+        const auto marked = static_cast<std::size_t>(marked_index);
+        if (place >= length || digits % 3 != 0) {
+          REQUIRE(classes[marked] == poe2::mcts::kPolicyLineClassCount);
+          continue;
+        }
+        REQUIRE(classes[marked] < poe2::mcts::kPolicyLineClassCount);
+        ++seen[classes[marked]];
+        const int mirrored_index =
+            ((first_pattern + reversed) * poe2::kBoardSize) + (length - 1 - place);
+        const auto mirrored = static_cast<std::size_t>(mirrored_index);
+        REQUIRE(classes[mirrored] == classes[marked]);
+      }
+    }
+    first_pattern += pattern_count;
+    pattern_count *= 3;
+  }
+  // Every class holds one marked pattern, or two that reverse into each other.
+  REQUIRE(std::ranges::all_of(seen, [](int count) { return count == 1 || count == 2; }));
+  // The first classes are those of two-square lines: both empty, marked at either place, then one
+  // stone of the side to move beside the mark.
+  REQUIRE(classes[0] == 0);
+  REQUIRE(classes[1] == 0);
+  REQUIRE(classes[poe2::kBoardSize] == poe2::mcts::kPolicyLineClassCount);
+  REQUIRE(classes[poe2::kBoardSize + 1] == 1);
+}
+
+TEST_CASE("an mcts net judges a leaf from its bitboards as it evaluates the position",
+          "[mcts][net]") {
+  const std::string_view design = GENERATE(from_range(poe2::mcts::supported_mcts_net_designs()));
+  const std::shared_ptr<const MctsNet> net = reference_net(design);
+  for (const Position& position : random_positions(9, 200)) {
+    const NetOutput output = evaluate(*net, position);
+    const Bitboard one = position.board().bits(poe2::Player::kOne);
+    const Bitboard two = position.board().bits(poe2::Player::kTwo);
+    poe2::mcts::LeafEvaluation leaf;
+    net->evaluate_leaf(one, two, position.side_to_move(), position.ply(),
+                       poe2::kStandardHandicapHalfPoints, true, leaf);
+    REQUIRE(leaf.value_logit == output.value_logit);
+    const std::array<float, poe2::kCellCount> priors =
+        poe2::mcts::policy_priors(output, position.legal_moves());
+    REQUIRE(leaf.move_count == static_cast<std::size_t>(std::popcount(position.legal_moves())));
+    for (std::size_t index = 0; index < leaf.move_count; ++index) {
+      REQUIRE(leaf.priors[index] == priors[leaf.moves[index]]);
+    }
+    poe2::mcts::LeafEvaluation value_only;
+    net->evaluate_leaf(one, two, position.side_to_move(), position.ply(),
+                       poe2::kStandardHandicapHalfPoints, false, value_only);
+    REQUIRE(value_only.value_logit == output.value_logit);
+    REQUIRE(value_only.move_count == 0);
+  }
+}
+
 TEST_CASE("an mcts-v1 net numbers line patterns as minimax's pattern-gain does", "[mcts][net]") {
   // A pattern-gain net whose first knot's weight for each orbit is the orbit's number shows its
   // numbering in its lookup table at ply 0, which holds 28 times that knot's weight.
@@ -288,7 +405,7 @@ TEST_CASE("mcts nets the engine cannot run are refused", "[mcts][net]") {
                                std::string{poe2::minimax::kPatternGainDesign} / "reference.poe2net";
   require_rejected(read_bytes(minimax_net),
                    "net design \"pattern-gain-v1\" is not supported by this engine (supported: "
-                   "mcts-v0, mcts-v1)");
+                   "mcts-v0, mcts-v1, mcts-v2)");
   const auto refused = poe2::minimax::try_parse_net(valid);
   REQUIRE_FALSE(refused.has_value());
   REQUIRE(refused.error() ==
@@ -324,7 +441,7 @@ TEST_CASE("mcts loads a net of either engine's designs and names every design it
     REQUIRE(std::string{error.what()} ==
             "net file " + path.string() +
                 ": net design \"ncts-v0\" is not supported by this engine (supported: "
-                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1)");
+                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1, mcts-v2)");
   }
   fs::remove(path);
 
@@ -411,7 +528,7 @@ TEST_CASE("an mcts net's value reads the side to move's margin after the handica
 
 TEST_CASE("an mcts net reads another handicap only in the value's margin", "[mcts][net]") {
   constexpr int kLargest = poe2::mcts::kLargestNetHandicapHalfPoints;
-  for (const std::string_view design : {poe2::mcts::kMctsV0Design, poe2::mcts::kMctsV1Design}) {
+  for (const std::string_view design : poe2::mcts::supported_mcts_net_designs()) {
     const std::shared_ptr<const MctsNet> net = reference_net(design);
     for (const Position& position : random_positions(20, 200)) {
       const NetOutput standard = evaluate(*net, position);

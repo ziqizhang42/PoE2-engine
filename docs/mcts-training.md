@@ -118,7 +118,7 @@ settings added after `mcts1` (`selection`, `exploration`, `design`, the gate's
 `handicap_half_points`, and self-play's handicap range, which enters both as a pair) enter
 fingerprints and records only when they differ from their defaults, so `mcts1` keeps its own.
 
-For `mcts-v1`, training standardizes the 19 gain summaries by their count-weighted mean and
+For `mcts-v1` and `mcts-v2`, training standardizes the 19 gain summaries by their count-weighted mean and
 spread over the train split, so that one L2 strength suits summaries of every range, and turns
 the fitted weights back into weights on the summaries themselves, moving the means into the
 intercepts; the report records the standardization.

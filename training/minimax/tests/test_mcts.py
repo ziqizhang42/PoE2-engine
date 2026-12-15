@@ -16,7 +16,10 @@ from poe2_training.mcts_net import (
     MCTS_DESIGNS,
     MCTS_V0_DESIGN,
     MCTS_V1_DESIGN,
+    MCTS_V2_DESIGN,
     LINE_ORBIT_COUNT,
+    PHASE_COUNT,
+    POLICY_LINE_CLASS_COUNT,
     MctsNetParameters,
     decode_mcts_net,
     encode_mcts_net,
@@ -24,20 +27,25 @@ from poe2_training.mcts_net import (
     integer_outputs,
     is_mcts_net,
     line_orbits,
+    policy_line_classes,
     position_inputs,
     read_mcts_net,
+    scoring_lines,
     square_classes,
+    square_policy_line_classes,
     symmetric_squares,
 )
 from poe2_training.mcts_training import (
     FEATURE_DTYPE,
     OCCUPIED_GAIN,
     MctsDataError,
+    POLICY_LINE_PADDING,
     integer_parameters,
     line_orbit_ids,
     logits,
     open_mcts_features,
     parameters_from_report,
+    policy_line_ids,
     quantize,
     record_gain_summaries,
     record_handicaps,
@@ -175,6 +183,56 @@ class MctsNetTest(unittest.TestCase):
         with self.assertRaisesRegex(NetFileError, "both line and gain"):
             encode_mcts_net(replace(net.parameters, gain=None), net.metadata)
 
+    def test_v2_reference_net_round_trips_and_names_its_design(self) -> None:
+        path = MCTS_FIXTURES / MCTS_V2_DESIGN / "reference.poe2net"
+        net = read_mcts_net(path)
+        self.assertEqual(net.parameters.parameter_count, 5425 + 7 * 3573)
+        self.assertEqual(encode_mcts_net(net.parameters, net.metadata), path.read_bytes())
+        self.assertTrue(is_mcts_net(path))
+        without = replace(net.parameters, policy_line=None)
+        self.assertEqual(decode_mcts_net(encode_mcts_net(without, net.metadata)).design,
+                         MCTS_V1_DESIGN)
+        with self.assertRaisesRegex(NetFileError, "mcts-v1's line and gain"):
+            encode_mcts_net(replace(net.parameters, line=None, gain=None), net.metadata)
+
+    def test_v2_numbers_each_marked_line_pattern_with_its_reverse(self) -> None:
+        tables = policy_line_classes()
+        seen = np.zeros(POLICY_LINE_CLASS_COUNT, dtype=np.int64)
+        for length, table in tables.items():
+            for pattern in range(3 ** length):
+                digits = [pattern // 3 ** place % 3 for place in range(length)]
+                reversed_pattern = sum(digit * 3 ** place
+                                       for place, digit in enumerate(reversed(digits)))
+                for place in range(length):
+                    if digits[place] != 0:
+                        self.assertEqual(table[pattern, place], -1)
+                        continue
+                    seen[table[pattern, place]] += 1
+                    self.assertEqual(table[reversed_pattern, length - 1 - place],
+                                     table[pattern, place])
+        self.assertTrue(set(seen.tolist()) <= {1, 2})
+        # The empty two-square line, marked at either place, is the first class.
+        self.assertEqual((tables[2][0, 0], tables[2][0, 1], tables[2][1, 1]), (0, 0, 1))
+
+    def test_v2_policy_reads_every_line_through_a_square(self) -> None:
+        empty = square_policy_line_classes(0, 0)
+        lines_through = {square: sum(square in line for line in scoring_lines())
+                         for square in range(CELL_COUNT)}
+        self.assertEqual({square: len(classes) for square, classes in empty.items()},
+                         lines_through)
+        self.assertEqual(lines_through[0], 3)
+        self.assertEqual(lines_through[24], 4)
+        # A turned board marks the same classes on the turned squares.
+        one, two = 1 << 0 | 1 << 1 | 1 << 24, 1 << 8 | 1 << 16
+        classes = square_policy_line_classes(one, two)
+        for symmetry in range(8):
+            image = {square: symmetric_squares(square)[symmetry] for square in range(CELL_COUNT)}
+            turned = square_policy_line_classes(
+                *(sum(1 << image[square] for square in range(CELL_COUNT) if bits >> square & 1)
+                  for bits in (one, two)))
+            for square, square_classes_ in classes.items():
+                self.assertEqual(sorted(turned[image[square]]), sorted(square_classes_))
+
     def test_v1_inputs_follow_the_board(self) -> None:
         # The empty board: every line is empty, and each player's 49 moves gain a point each.
         empty = position_inputs(0, 0)
@@ -250,6 +308,64 @@ class MctsTrainingTest(unittest.TestCase):
             self.assertLessEqual(abs(float(value[index]) * LOGIT_SCALE - expected_value), 1.0)
             for square, logit in expected_policy.items():
                 self.assertEqual(round(float(policy[index, square]) * LOGIT_SCALE), logit)
+
+    def test_v2_model_logits_are_the_engines_integers_within_its_rounding(self) -> None:
+        net = read_mcts_net(MCTS_FIXTURES / MCTS_V2_DESIGN / "reference.poe2net").parameters
+        records = planted_records(net, 60, 5)
+        ids = policy_line_ids(records)
+        data = tensors(torch, records, MCTS_V2_DESIGN)
+        policy, value = logits(torch, integer_parameters(torch, net), data)
+        for index, record in enumerate(records):
+            inputs = record_inputs(record)
+            phase = min(inputs.ply // 7, PHASE_COUNT - 1)
+            expected_ids = {square: sorted(phase * POLICY_LINE_CLASS_COUNT + item
+                                           for item in classes)
+                            for square, classes in square_policy_line_classes(
+                                inputs.own_stones, inputs.opponent_stones).items()}
+            for square in range(CELL_COUNT):
+                self.assertEqual(sorted(int(item) for item in ids[index, square]
+                                        if item != POLICY_LINE_PADDING),
+                                 expected_ids.get(square, []))
+            expected_value, expected_policy = integer_outputs(net, inputs)
+            self.assertLessEqual(abs(float(value[index]) * LOGIT_SCALE - expected_value), 1.0)
+            for square, logit in expected_policy.items():
+                self.assertEqual(round(float(policy[index, square]) * LOGIT_SCALE), logit)
+
+    def test_v2_fits_policy_line_patterns_that_v1_cannot(self) -> None:
+        # Each class's weight is 600 times the side to move's stones two places from its mark less
+        # the opponent's, at every phase: the gains read only the stones next to a square, so
+        # mcts-v1's policy cannot express it.
+        weights = np.zeros(POLICY_LINE_CLASS_COUNT, dtype=np.int64)
+        for length, table in policy_line_classes().items():
+            for pattern in range(3 ** length):
+                digits = [pattern // 3 ** place % 3 for place in range(length)]
+                for place in range(length):
+                    if table[pattern, place] >= 0:
+                        apart = [digits[other] for other in (place - 2, place + 2)
+                                 if 0 <= other < length]
+                        weights[table[pattern, place]] = 600 * (apart.count(1) - apart.count(2))
+        planted = MctsNetParameters(
+            square_class=(0,) * 70, own_gain=(0,) * 7, opponent_gain=(0,) * 7,
+            value_intercept=(0,) * CELL_COUNT, value_slope=(0,) * CELL_COUNT,
+            line=(0,) * (3 * LINE_ORBIT_COUNT), gain=(0,) * 95,
+            policy_line=tuple(int(value) for value in np.tile(weights, PHASE_COUNT)))
+        records = planted_records(planted, 2000, 12)
+        reports = {}
+        with repository_temporary_directory() as temporary:
+            root = Path(temporary)
+            write_features(root / "features", records)
+            for design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN):
+                reports[design] = train(root / "features", root / design, l2_grid=(1e-6,),
+                                        max_iterations=200, threads=2, design=design)
+        v2 = reports[MCTS_V2_DESIGN]
+        self.assertEqual(v2["design"], MCTS_V2_DESIGN)
+        self.assertEqual(parameters_from_report(v2).design, MCTS_V2_DESIGN)
+        self.assertEqual(v2["clipped_parameters"], 0)
+        # 1,200 training positions are too few for 25,011 policy weights to generalize; the test
+        # asks only that v2 can express what v1 cannot.
+        train_loss = {design: report["fits"][0]["train"]["policy_cross_entropy"]
+                      for design, report in reports.items()}
+        self.assertLess(train_loss[MCTS_V2_DESIGN], train_loss[MCTS_V1_DESIGN] - 0.1)
 
     def test_v1_fits_line_patterns_that_v0_cannot(self) -> None:
         # Each orbit's weight is 400 times the side to move's stones in it less the opponent's.

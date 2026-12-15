@@ -211,7 +211,7 @@ assert.deepEqual(
   [policyValue.info.search, policyValue.info.evaluator, policyValue.info.threads, policyValue.info.hashMb],
   ["mcts", "policy-value", 1, 64],
 );
-assert.deepEqual(policyValue.info.designs, ["mcts-v0", "mcts-v1"]);
+assert.deepEqual(policyValue.info.designs, ["mcts-v0", "mcts-v1", "mcts-v2"]);
 const builtInMctsNetInfo = {
   name: builtInMctsNet.name,
   id: builtInMctsNet.id,
@@ -635,7 +635,7 @@ for (const net of mctsNets) {
 for (const [options, reason] of [
   [
     { search: "mcts", net: defaultNet },
-    `net design "${engine.info.net.design}" is not supported by this engine (supported: mcts-v0, mcts-v1)`,
+    `net design "${engine.info.net.design}" is not supported by this engine (supported: mcts-v0, mcts-v1, mcts-v2)`,
   ],
   [
     { net: builtInMctsNetBytes },

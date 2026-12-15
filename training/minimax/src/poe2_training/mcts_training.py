@@ -1,11 +1,13 @@
-"""Train mcts-v0 nets on MCTS self-play features (docs/mcts-data.md)."""
+"""Train MCTS nets on MCTS self-play features (docs/mcts-data.md)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import warnings
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +24,15 @@ from .mcts_net import (
     MCTS_DESIGNS,
     MCTS_V0_DESIGN,
     MCTS_V1_DESIGN,
+    MCTS_V2_DESIGN,
     PHASE_COUNT,
     PLAYER_TWO_HANDICAP_HALF_POINTS,
     PLIES_PER_PHASE,
+    POLICY_LINE_CLASS_COUNT,
     SQUARE_CLASS_COUNT,
     MctsNetParameters,
     PositionInputs,
+    policy_line_classes,
     scoring_lines,
     square_classes,
     validate_parameters,
@@ -144,7 +149,8 @@ def record_inputs(record: np.void) -> PositionInputs:
 
 @dataclass(frozen=True)
 class Tensors:
-    """One split's records as the model reads them; mcts-v1's inputs only for that design."""
+    """One split's records as the model reads them; mcts-v1's and mcts-v2's inputs only for
+    those designs."""
 
     legal: Any
     own: Any
@@ -159,6 +165,86 @@ class Tensors:
     line_phase: Any = None
     summaries: Any = None
     gain_phase: Any = None
+    policy_lines: Any = None
+
+
+# A record's policy line inputs hold, for each square and each of the at most 4 scoring lines
+# through it, the index of its mcts-v2 weight among all phases' (phase-major), or this index, one
+# past the last weight, where the square is occupied or lies on fewer lines.
+POLICY_LINE_PADDING = PHASE_COUNT * POLICY_LINE_CLASS_COUNT
+MOST_LINES_THROUGH_A_SQUARE = 4
+
+
+def policy_line_ids(records: np.ndarray) -> np.ndarray:
+    """Return each record's mcts-v2 policy weight indices, shaped records x squares x 4."""
+    first = records["ply"] % 2 == 0
+    own = np.where(first, records["player_one"], records["player_two"])
+    opponent = np.where(first, records["player_two"], records["player_one"])
+    phase = np.minimum(records["ply"].astype(np.int64) // PLIES_PER_PHASE, PHASE_COUNT - 1)
+    ids = np.full((len(records), CELL_COUNT, MOST_LINES_THROUGH_A_SQUARE), POLICY_LINE_PADDING,
+                  dtype=np.int64)
+    slots = np.zeros(CELL_COUNT, dtype=np.int64)
+    for line in scoring_lines():
+        pattern = np.zeros(len(records), dtype=np.int64)
+        for place, square in enumerate(line):
+            shift = np.uint64(square)
+            digit = ((own >> shift) & np.uint64(1)) + 2 * ((opponent >> shift) & np.uint64(1))
+            pattern += digit.astype(np.int64) * 3 ** place
+        table = policy_line_classes()[len(line)]
+        for place, square in enumerate(line):
+            classes = table[pattern, place]
+            ids[:, square, slots[square]] = np.where(
+                classes >= 0, phase * POLICY_LINE_CLASS_COUNT + classes, POLICY_LINE_PADDING)
+            slots[square] += 1
+    return ids
+
+
+@dataclass(frozen=True)
+class PolicyLineMatrix:
+    """Records' mcts-v2 policy weight indices as a sparse matrix from all phases' weights to
+    each record's squares (row record x squares + square), and its transpose; an entry counts
+    how often the weight applies to the square."""
+
+    matrix: Any
+    transpose: Any
+
+
+def policy_line_matrix(torch: Any, records: np.ndarray) -> PolicyLineMatrix:
+    """Return records' mcts-v2 policy inputs as the sparse product the model computes."""
+    ids = policy_line_ids(records)
+    rows = np.repeat(np.arange(len(records) * CELL_COUNT), MOST_LINES_THROUGH_A_SQUARE)
+    columns = ids.reshape(-1)
+    applies = columns != POLICY_LINE_PADDING
+    rows = torch.from_numpy(rows[applies])
+    columns = torch.from_numpy(columns[applies])
+    ones = torch.ones(len(rows), dtype=torch.float64)
+
+    def compressed(indices: Any, shape: tuple[int, int]) -> Any:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="Sparse invariant checks are implicitly")
+            warnings.filterwarnings("ignore", message="Sparse CSR tensor support is in beta")
+            return torch.sparse_coo_tensor(indices, ones, shape).coalesce().to_sparse_csr()
+
+    shape = (len(records) * CELL_COUNT, POLICY_LINE_PADDING)
+    return PolicyLineMatrix(matrix=compressed(torch.stack([rows, columns]), shape),
+                            transpose=compressed(torch.stack([columns, rows]), shape[::-1]))
+
+
+@cache
+def _sparse_product(torch: Any) -> Any:
+    # A sparse matrix-vector product and its gradient. It replaces an embedding_bag lookup,
+    # whose backward pass on the CPU took 30 times as long.
+    class SparseProduct(torch.autograd.Function):
+        @staticmethod
+        def forward(context: Any, weights: Any, lines: PolicyLineMatrix) -> Any:
+            context.lines = lines
+            return torch.mv(lines.matrix, weights)
+
+        @staticmethod
+        def backward(context: Any, gradient: Any) -> tuple[Any, None]:
+            return torch.mv(context.lines.transpose, gradient), None
+
+    return SparseProduct.apply
 
 
 def line_orbit_ids(records: np.ndarray) -> np.ndarray:
@@ -190,7 +276,7 @@ def tensors(torch: Any, records: np.ndarray, design: str = MCTS_V0_DESIGN) -> Te
     ply = records["ply"].astype(np.int64)
     float64 = torch.float64
     patterns = {}
-    if design == MCTS_V1_DESIGN:
+    if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN):
         plies = np.arange(CELL_COUNT)
         patterns = {
             "orbits": torch.from_numpy(line_orbit_ids(records)),
@@ -198,6 +284,8 @@ def tensors(torch: Any, records: np.ndarray, design: str = MCTS_V0_DESIGN) -> Te
             "summaries": torch.from_numpy(record_gain_summaries(records)),
             "gain_phase": torch.from_numpy(phase_interpolation(plies, GAIN_KNOTS)[ply]),
         }
+    if design == MCTS_V2_DESIGN:
+        patterns["policy_lines"] = policy_line_matrix(torch, records)
     return Tensors(
         legal=torch.from_numpy(legal),
         own=torch.from_numpy(np.where(legal, records["own_gains"], 0).astype(np.float64)),
@@ -221,10 +309,12 @@ V0_PARAMETER_SHAPES = {
     "value_intercept": (CELL_COUNT,),
     "value_slope": (CELL_COUNT,),
 }
+V1_PARAMETER_SHAPES = {**V0_PARAMETER_SHAPES, "line": (len(LINE_KNOTS), LINE_ORBIT_COUNT),
+                       "gain": (len(GAIN_KNOTS), GAIN_SUMMARY_COUNT)}
 PARAMETER_SHAPES = {
     MCTS_V0_DESIGN: V0_PARAMETER_SHAPES,
-    MCTS_V1_DESIGN: {**V0_PARAMETER_SHAPES, "line": (len(LINE_KNOTS), LINE_ORBIT_COUNT),
-                     "gain": (len(GAIN_KNOTS), GAIN_SUMMARY_COUNT)},
+    MCTS_V1_DESIGN: V1_PARAMETER_SHAPES,
+    MCTS_V2_DESIGN: {**V1_PARAMETER_SHAPES, "policy_line": (PHASE_COUNT, POLICY_LINE_CLASS_COUNT)},
 }
 
 
@@ -240,6 +330,9 @@ def logits(torch: Any, parameters: dict[str, Any], data: Tensors) -> tuple[Any, 
         per_knot = torch.nn.functional.embedding_bag(data.orbits, parameters["line"].T, mode="sum")
         value = value + (per_knot * data.line_phase).sum(dim=1)
         value = value + ((data.summaries @ parameters["gain"].T) * data.gain_phase).sum(dim=1)
+    if "policy_line" in parameters:
+        policy = policy + _sparse_product(torch)(
+            parameters["policy_line"].reshape(-1), data.policy_lines).reshape(policy.shape)
     return policy, value
 
 
@@ -287,14 +380,16 @@ def fit(torch: Any, data: Tensors, l2: float, max_iterations: int,
         list(raw.values()), lr=1.0, max_iter=max_iterations, history_size=50,
         tolerance_grad=1e-10, tolerance_change=1e-14, line_search_fn="strong_wolfe")
     regularized = ("square_class", "own_gain", "opponent_gain", "value_slope")
-    if design == MCTS_V1_DESIGN:
+    if design == MCTS_V2_DESIGN:
+        regularized = (*regularized, "policy_line")
+    if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN):
         assert scaling is not None
         regularized = (*regularized, "line", "gain")
         knots_by_ply = torch.from_numpy(phase_interpolation(np.arange(CELL_COUNT), GAIN_KNOTS))
 
     def model() -> dict[str, Any]:
         result = {**raw, "value_slope": raw["value_slope"] / MARGIN_SCALE}
-        if design == MCTS_V1_DESIGN:
+        if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN):
             centered = (raw["gain"] * (scaling.center / scaling.scale)).sum(dim=1)
             result["gain"] = raw["gain"] / scaling.scale
             result["value_intercept"] = raw["value_intercept"] - knots_by_ply @ centered
@@ -335,6 +430,8 @@ def quantize(parameters: dict[str, Any]) -> tuple[MctsNetParameters, int]:
     patterns = {}
     if "line" in parameters:
         patterns = {"line": scaled("line", *weight), "gain": scaled("gain", *weight)}
+    if "policy_line" in parameters:
+        patterns["policy_line"] = scaled("policy_line", *weight)
     result = MctsNetParameters(
         square_class=scaled("square_class", *weight),
         own_gain=scaled("own_gain", *weight),
@@ -408,7 +505,8 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
     features = open_mcts_features(features_directory)
     train_data = tensors(torch, split_records(features.records, "train"), design)
     validation_data = tensors(torch, split_records(features.records, "validation"), design)
-    scaling = gain_scaling(torch, train_data) if design == MCTS_V1_DESIGN else None
+    scaling = (gain_scaling(torch, train_data) if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN)
+               else None)
     root = reserve_report_directory(output_directory, TRAINING_SCHEMA)
     fits = []
     best: tuple[float, float, dict[str, Any]] | None = None

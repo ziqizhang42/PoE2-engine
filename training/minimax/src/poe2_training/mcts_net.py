@@ -1,5 +1,5 @@
-"""Read and write MCTS nets of designs mcts-v0 and mcts-v1, and compute their outputs from the
-rules."""
+"""Read and write MCTS nets of designs mcts-v0, mcts-v1, and mcts-v2, and compute their outputs
+from the rules."""
 
 from __future__ import annotations
 
@@ -29,7 +29,10 @@ MCTS_V0_DESIGN = "mcts-v0"
 # mcts-v0 plus a value that reads the patterns of stones on the scoring lines and summaries of
 # the gains.
 MCTS_V1_DESIGN = "mcts-v1"
-MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN)
+# mcts-v1 plus a policy that reads, for each empty square, the pattern of stones on each scoring
+# line through it and the square's place on that line.
+MCTS_V2_DESIGN = "mcts-v2"
+MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN, MCTS_V2_DESIGN)
 # Logits count 2^-10.
 FRACTIONAL_BITS = 10
 LOGIT_SCALE = 1 << FRACTIONAL_BITS
@@ -48,24 +51,30 @@ LINE_KNOTS = (0, 28, 49)
 GAIN_KNOTS = (0, 12, 24, 36, 49)
 LINE_ORBIT_COUNT = REVERSAL_ORBIT_COUNT
 GAIN_SUMMARY_COUNT = len(GAIN_SUMMARY_NAMES)
+# Patterns of a scoring line with one empty square marked, a marked pattern and its reverse as one
+# (policy_line_classes).
+POLICY_LINE_CLASS_COUNT = 3573
 # Square-class weights (i16, phase-major), own-gain and opponent-gain weights (i16, by phase),
 # value intercepts (i32, by ply), and value slopes (i16, by ply); mcts-v1 adds line weights and
-# gain weights (i16, knot-major).
+# gain weights (i16, knot-major), and mcts-v2 policy line weights (i16, phase-major).
 V0_TABLE_SIZES = (PHASE_COUNT * SQUARE_CLASS_COUNT, PHASE_COUNT, PHASE_COUNT, CELL_COUNT,
                   CELL_COUNT)
 V1_TABLE_SIZES = V0_TABLE_SIZES + (len(LINE_KNOTS) * LINE_ORBIT_COUNT,
                                    len(GAIN_KNOTS) * GAIN_SUMMARY_COUNT)
-TABLE_SIZES = {MCTS_V0_DESIGN: V0_TABLE_SIZES, MCTS_V1_DESIGN: V1_TABLE_SIZES}
-_TABLE_CODES = "hhhihhh"
+V2_TABLE_SIZES = V1_TABLE_SIZES + (PHASE_COUNT * POLICY_LINE_CLASS_COUNT,)
+TABLE_SIZES = {MCTS_V0_DESIGN: V0_TABLE_SIZES, MCTS_V1_DESIGN: V1_TABLE_SIZES,
+               MCTS_V2_DESIGN: V2_TABLE_SIZES}
+_TABLE_CODES = "hhhihhhh"
 _TABLE_LABELS = ("square-class weights", "own-gain weights", "opponent-gain weights",
-                 "value intercepts", "value slopes", "line weights", "gain weights")
+                 "value intercepts", "value slopes", "line weights", "gain weights",
+                 "policy line weights")
 _DIRECTIONS = ((0, 1), (1, 0), (1, 1), (1, -1))
 
 
 @dataclass(frozen=True)
 class MctsNetParameters:
-    """Integer parameters of one MCTS net, in file order; mcts-v1 alone has line and gain
-    weights."""
+    """Integer parameters of one MCTS net, in file order; mcts-v1 and mcts-v2 have line and gain
+    weights, and mcts-v2 alone policy line weights."""
 
     square_class: tuple[int, ...]
     own_gain: tuple[int, ...]
@@ -74,9 +83,12 @@ class MctsNetParameters:
     value_slope: tuple[int, ...]
     line: tuple[int, ...] | None = None
     gain: tuple[int, ...] | None = None
+    policy_line: tuple[int, ...] | None = None
 
     @property
     def design(self) -> str:
+        if self.policy_line is not None:
+            return MCTS_V2_DESIGN
         return MCTS_V0_DESIGN if self.line is None else MCTS_V1_DESIGN
 
     @property
@@ -88,7 +100,9 @@ class MctsNetParameters:
                   self.value_slope)
         if self.line is None or self.gain is None:
             return tables
-        return (*tables, self.line, self.gain)
+        if self.policy_line is None:
+            return (*tables, self.line, self.gain)
+        return (*tables, self.line, self.gain, self.policy_line)
 
 
 @dataclass(frozen=True)
@@ -142,6 +156,8 @@ def phase_of_ply(ply: int) -> int:
 def validate_parameters(parameters: MctsNetParameters) -> None:
     _require((parameters.line is None) == (parameters.gain is None),
              "an mcts-v1 net has both line and gain weights")
+    _require(parameters.policy_line is None or parameters.line is not None,
+             "an mcts-v2 net has mcts-v1's line and gain weights")
     tables = parameters.tables()
     for values, size, label in zip(tables, TABLE_SIZES[parameters.design], _TABLE_LABELS,
                                    strict=False):
@@ -376,11 +392,56 @@ def pattern_value(parameters: MctsNetParameters, inputs: PositionInputs) -> int:
     return value + rounded_divide(gain_sum, span)
 
 
+@cache
+def policy_line_classes() -> dict[int, np.ndarray]:
+    """Return, for each line length, the class of each pattern with one empty place marked, at
+    [pattern, place], and -1 where the place is occupied. A pattern counts the side to move's stones
+    as 1 and the opponent's as 2, a base-3 digit per place along the line. Classes are numbered by
+    line length, then pattern, then place, a marked pattern and its reverse sharing the number the
+    first of them gets."""
+    tables = {}
+    next_class = 0
+    for length in range(2, BOARD_SIZE + 1):
+        count = 3 ** length
+        powers = 3 ** np.arange(length)
+        digits = (np.arange(count)[:, None] // powers) % 3
+        reversed_patterns = (digits[:, ::-1] * powers).sum(axis=1)
+        table = np.full((count, length), -1, dtype=np.int64)
+        for pattern in range(count):
+            for place in range(length):
+                if digits[pattern, place] != 0 or table[pattern, place] >= 0:
+                    continue
+                table[pattern, place] = next_class
+                table[reversed_patterns[pattern], length - 1 - place] = next_class
+                next_class += 1
+        table.setflags(write=False)
+        tables[length] = table
+    assert next_class == POLICY_LINE_CLASS_COUNT
+    return tables
+
+
+def square_policy_line_classes(own_stones: int, opponent_stones: int) -> dict[int, list[int]]:
+    """Return the policy line classes of each empty square: one for each scoring line through it."""
+    classes: dict[int, list[int]] = {}
+    for line in scoring_lines():
+        pattern = 0
+        for place, square in enumerate(line):
+            digit = 1 if own_stones >> square & 1 else 2 if opponent_stones >> square & 1 else 0
+            pattern += digit * 3 ** place
+        table = policy_line_classes()[len(line)]
+        for place, square in enumerate(line):
+            if table[pattern, place] >= 0:
+                classes.setdefault(square, []).append(int(table[pattern, place]))
+    return classes
+
+
 def integer_outputs(parameters: MctsNetParameters,
                     inputs: PositionInputs) -> tuple[int, dict[int, int]]:
     """Return the value logit and each legal square's policy logit, as the engine computes them."""
     phase = phase_of_ply(inputs.ply)
     classes = square_classes()
+    line_classes = ({} if parameters.policy_line is None else
+                    square_policy_line_classes(inputs.own_stones, inputs.opponent_stones))
     policy = {}
     for square, (own, opponent) in enumerate(zip(inputs.own_gains, inputs.opponent_gains,
                                                  strict=True)):
@@ -389,6 +450,9 @@ def integer_outputs(parameters: MctsNetParameters,
         policy[square] = (parameters.square_class[phase * SQUARE_CLASS_COUNT + classes[square]] +
                           parameters.own_gain[phase] * own +
                           parameters.opponent_gain[phase] * opponent)
+        if parameters.policy_line is not None:
+            policy[square] += sum(parameters.policy_line[phase * POLICY_LINE_CLASS_COUNT + item]
+                                  for item in line_classes[square])
     value = (parameters.value_intercept[inputs.ply] +
              parameters.value_slope[inputs.ply] * inputs.margin +
              pattern_value(parameters, inputs))

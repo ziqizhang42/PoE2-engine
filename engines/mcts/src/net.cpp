@@ -37,7 +37,8 @@ using Failure = std::unexpected<std::string>;
 using minimax::net_container::Reader;
 using minimax::net_container::Writer;
 
-constexpr std::array<std::string_view, 2> kSupportedDesigns{{kMctsV0Design, kMctsV1Design}};
+constexpr std::array<std::string_view, 3> kSupportedDesigns{
+    {kMctsV0Design, kMctsV1Design, kMctsV2Design}};
 
 // mcts-v0's tables in file order: square-class weights (i16, phase-major), own-gain weights
 // (i16), opponent-gain weights (i16), value intercepts (i32), value slopes (i16).
@@ -58,6 +59,17 @@ constexpr std::array<std::uint32_t, 7> kV1TableSizes{{
     kLineKnots.size() * kLinePatternOrbitCount,
     kGainKnots.size() * kGainSummaryCount,
 }};
+// mcts-v2's are mcts-v1's, then policy line weights (i16, phase-major).
+constexpr std::array<std::uint32_t, 8> kV2TableSizes{{
+    kPhaseCount * kSquareClassCount,
+    kPhaseCount,
+    kPhaseCount,
+    kValuePlyCount,
+    kValuePlyCount,
+    kLineKnots.size() * kLinePatternOrbitCount,
+    kGainKnots.size() * kGainSummaryCount,
+    kPolicyLineWeightCount,
+}};
 
 // The bounds that keep every logit inside 32 bits whatever the 16-bit weights are. A player's
 // score is at most 1,325 points: the lines of one direction score at most what full lines would,
@@ -66,6 +78,7 @@ constexpr std::array<std::uint32_t, 7> kV1TableSizes{{
 // points (docs/nets.md). An interpolated weight is at most a knot's weight in magnitude, and
 // mcts-v1's value adds one line weight for each scoring line and 19 gain weights times their
 // summaries: eight gains, eight counts of squares, two flags, and a difference of two gains.
+// mcts-v2's policy adds one weight for each scoring line through the square, at most four.
 constexpr std::int64_t kMaximumScore = 448 + 448 + 190 + 190 + kCellCount;
 constexpr std::int64_t kMaximumMarginHalfPoints =
     (2 * kMaximumScore) + kLargestNetHandicapHalfPoints;
@@ -77,7 +90,8 @@ static_assert(kMaximumValueIntercept +
                   (kWeightMagnitude *
                    (kMaximumMarginHalfPoints + kScoringLineCount + kMaximumSummaryTotal)) <=
               std::numeric_limits<std::int32_t>::max());
-static_assert(kWeightMagnitude * (1 + (2 * kMaximumGain)) <=
+constexpr std::int64_t kMostLinesThroughASquare = 4;
+static_assert(kWeightMagnitude * (1 + (2 * kMaximumGain) + kMostLinesThroughASquare) <=
               std::numeric_limits<std::int32_t>::max());
 
 constexpr std::array<std::uint8_t, kCellCount> kSquareClasses = [] {
@@ -100,7 +114,8 @@ constexpr std::array<std::uint8_t, kCellCount> kSquareClasses = [] {
 
 static_assert(std::ranges::max(kSquareClasses) + 1 == kSquareClassCount);
 
-[[nodiscard]] MctsNetParameters read_parameters(Reader& reader, bool value_patterns) noexcept {
+[[nodiscard]] MctsNetParameters read_parameters(Reader& reader, bool value_patterns,
+                                                bool policy_patterns) noexcept {
   MctsNetParameters parameters;
   for (std::int16_t& value : parameters.square_class) {
     value = reader.i16();
@@ -126,11 +141,24 @@ static_assert(std::ranges::max(kSquareClasses) + 1 == kSquareClassCount);
       value = reader.i16();
     }
   }
+  if (policy_patterns) {
+    for (std::int16_t& value : parameters.policy_patterns.emplace().line) {
+      value = reader.i16();
+    }
+  }
   return parameters;
 }
 
 // Returns why these parameters cannot make a net, or an empty string.
 [[nodiscard]] std::string contents_error(const MctsNetParameters& parameters) {
+  if (parameters.policy_patterns.has_value() && !parameters.value_patterns.has_value()) {
+    return "an mcts-v2 net needs mcts-v1's line and gain weights";
+  }
+  if (parameters.policy_patterns.has_value() &&
+      parameters.policy_patterns->line.size() != kPolicyLineWeightCount) {
+    return "an mcts-v2 net needs " + std::to_string(kPolicyLineWeightCount) +
+           " policy line weights";
+  }
   if (std::ranges::any_of(parameters.value_intercept, [](std::int32_t value) {
         return value < -kMaximumValueIntercept || value > kMaximumValueIntercept;
       })) {
@@ -626,13 +654,119 @@ struct LineSums {
   std::int32_t hi = 0;
 };
 
-template <bool ValuePatterns, bool NeedGains, typename LineWeights>
+// The places of mcts-v2's policy weights for one phase: [pattern * kBoardSize + place].
+constexpr std::size_t kPolicyLinePhaseSize = kLinePatternCount * kBoardSize;
+
+// The scoring lines in the order scan_all_lines reads them, which this list must follow, each as
+// its first square, the step to the next, and its length; a line's places count from its first
+// square.
+struct ScanLine {
+  int start = 0;
+  int stride = 0;
+  int length = 0;
+};
+
+consteval std::array<ScanLine, kScoringLineCount> make_scan_lines() {
+  std::array<ScanLine, kScoringLineCount> lines{};
+  std::size_t next = 0;
+  for (int row = 0; row < kBoardSize; ++row) {
+    lines[next++] = {.start = row * kBoardSize, .stride = 1, .length = kBoardSize};
+  }
+  for (int col = 0; col < kBoardSize; ++col) {
+    lines[next++] = {.start = col, .stride = kBoardSize, .length = kBoardSize};
+  }
+  for (int start = 0; start < kBoardSize - 1; ++start) {
+    lines[next++] = {.start = start, .stride = kBoardSize + 1, .length = kBoardSize - start};
+  }
+  for (int row = 1; row < kBoardSize - 1; ++row) {
+    lines[next++] = {
+        .start = row * kBoardSize, .stride = kBoardSize + 1, .length = kBoardSize - row};
+  }
+  lines[next++] = {.start = kBoardSize - 1, .stride = kBoardSize - 1, .length = kBoardSize};
+  for (int start = 1; start < kBoardSize - 1; ++start) {
+    lines[next++] = {
+        .start = kBoardSize - 1 - start, .stride = kBoardSize - 1, .length = kBoardSize - start};
+  }
+  for (int row = 1; row < kBoardSize - 1; ++row) {
+    lines[next++] = {.start = (row * kBoardSize) + (kBoardSize - 1),
+                     .stride = kBoardSize - 1,
+                     .length = kBoardSize - row};
+  }
+  return lines;
+}
+
+// Each square's lines, by their index in scan order, and its place on each. A corner lies on 3
+// lines; its fourth entry reads line kPolicyLineSlots - 1, which the scan sets to a pattern whose
+// weights there are 0, so that every square sums 4 weights without a branch.
+constexpr std::size_t kPolicyLinesPerSquare = 4;
+constexpr std::size_t kPolicyLineSlots = kScoringLineCount + 1;
+
+struct SquarePolicyLines {
+  std::array<std::uint8_t, kPolicyLinesPerSquare> line{};
+  std::array<std::uint8_t, kPolicyLinesPerSquare> place{};
+};
+
+consteval std::array<SquarePolicyLines, kCellCount> make_square_policy_lines() {
+  constexpr auto kLines = make_scan_lines();
+  std::array<SquarePolicyLines, kCellCount> squares{};
+  std::array<std::size_t, kCellCount> counts{};
+  for (std::size_t index = 0; index < kLines.size(); ++index) {
+    const ScanLine& line = kLines[index];
+    for (int place = 0; place < line.length; ++place) {
+      const int cell = line.start + (place * line.stride);
+      const auto square = static_cast<std::size_t>(cell);
+      squares[square].line[counts[square]] = static_cast<std::uint8_t>(index);
+      squares[square].place[counts[square]] = static_cast<std::uint8_t>(place);
+      ++counts[square];
+    }
+  }
+  for (std::size_t square = 0; square < kCellCount; ++square) {
+    if (counts[square] < 3 || counts[square] > kPolicyLinesPerSquare) {
+      throw "every square lies on 3 or 4 scoring lines";
+    }
+    if (counts[square] == 3) {
+      squares[square].line[3] = static_cast<std::uint8_t>(kPolicyLineSlots - 1);
+      squares[square].place[3] = 0;
+    }
+  }
+  return squares;
+}
+
+constexpr auto kSquarePolicyLines = make_square_policy_lines();
+
+// Both places of a line of two of the opponent's stones are occupied, so its weights are 0.
+constexpr std::uint16_t kZeroPolicyLineOffset =
+    static_cast<std::uint16_t>((kFirstPatterns[2] + 8) * kBoardSize);
+
+// Each scanned line's pattern as the offset of its weights within a phase.
+using PolicyLineOffsets = std::array<std::uint16_t, kPolicyLineSlots>;
+
+// The sum of an empty square's mcts-v2 policy weights over the lines through it. Gathering a
+// square's weights cost less than adding each line's weights to its empty squares.
+[[nodiscard, gnu::always_inline]] inline std::int32_t policy_line_sum(
+    const std::int16_t* phase_weights, const PolicyLineOffsets& offsets,
+    std::size_t square) noexcept {
+  const SquarePolicyLines& lines = kSquarePolicyLines[square];
+  std::int32_t sum = 0;
+  for (std::size_t k = 0; k < kPolicyLinesPerSquare; ++k) {
+    sum += phase_weights[offsets[lines.line[k]] + lines.place[k]];
+  }
+  return sum;
+}
+
+// With PolicyPatterns, also records each line's pattern in `policy_lines`, in the order of
+// make_scan_lines.
+template <bool ValuePatterns, bool NeedGains, bool PolicyPatterns = false, typename LineWeights>
 [[nodiscard, gnu::always_inline]] inline LineSums scan_all_lines(
     Bitboard own, Bitboard opp, Bitboard own_singletons, Bitboard opp_singletons,
     const LineWeights* line_weights, std::array<std::uint8_t, 64>& own_gains,
-    std::array<std::uint8_t, 64>& opp_gains) noexcept {
+    std::array<std::uint8_t, 64>& opp_gains, PolicyLineOffsets* policy_lines = nullptr) noexcept {
   LineSums sums;
   const Bitboard occupied = own | opp;
+  [[maybe_unused]] std::size_t line_index = 0;
+  if constexpr (PolicyPatterns) {
+    (*policy_lines)[kPolicyLineSlots - 1] = kZeroPolicyLineOffset;
+  }
 
   const auto process = [&]<typename Extract>(int start, int stride, int length,
                                              Bitboard occ_line_nonzero,
@@ -643,16 +777,25 @@ template <bool ValuePatterns, bool NeedGains, typename LineWeights>
         sums.lo += pair.lower;
         sums.hi += pair.upper;
       }
+      if constexpr (PolicyPatterns) {
+        (*policy_lines)[line_index++] = static_cast<std::uint16_t>(
+            kFirstPatterns[static_cast<std::size_t>(length)] * kBoardSize);
+      }
       return;
     }
     const unsigned m_own = extract(own);
     const unsigned m_opp = extract(opp);
-    if constexpr (ValuePatterns) {
+    if constexpr (ValuePatterns || PolicyPatterns) {
       const std::size_t pattern = kFirstPatterns[static_cast<std::size_t>(length)] +
                                   kBitsToTernary[m_own] + (2U * kBitsToTernary[m_opp]);
-      const auto pair = (*line_weights)[pattern];
-      sums.lo += pair.lower;
-      sums.hi += pair.upper;
+      if constexpr (ValuePatterns) {
+        const auto pair = (*line_weights)[pattern];
+        sums.lo += pair.lower;
+        sums.hi += pair.upper;
+      }
+      if constexpr (PolicyPatterns) {
+        (*policy_lines)[line_index++] = static_cast<std::uint16_t>(pattern * kBoardSize);
+      }
     }
     if constexpr (NeedGains) {
       const unsigned empty_line = ((1U << length) - 1U) & ~(m_own | m_opp);
@@ -788,6 +931,34 @@ const std::array<std::uint16_t, kLinePatternCount>& line_pattern_orbits() noexce
   return kLinePatternOrbits;
 }
 
+std::vector<std::uint16_t> policy_line_classes() {
+  constexpr auto kUnassigned = static_cast<std::uint16_t>(kPolicyLineClassCount);
+  std::vector<std::uint16_t> classes(kPolicyLinePhaseSize, kUnassigned);
+  std::uint16_t next = 0;
+  int count = 9;
+  for (int length = 2; length <= kBoardSize; ++length) {
+    const std::size_t first = kFirstPatterns[static_cast<std::size_t>(length)];
+    for (int code = 0; code < count; ++code) {
+      const auto reversed = static_cast<std::size_t>(reverse_ternary(code, length));
+      int digits = code;
+      for (int place = 0; place < length; ++place, digits /= 3) {
+        const std::size_t marked = ((first + static_cast<std::size_t>(code)) * kBoardSize) +
+                                   static_cast<std::size_t>(place);
+        if (digits % 3 != 0 || classes[marked] != kUnassigned) {
+          continue;
+        }
+        classes[marked] = next;
+        classes[((first + reversed) * kBoardSize) + static_cast<std::size_t>(length - 1 - place)] =
+            next;
+        ++next;
+      }
+    }
+    count *= 3;
+  }
+  assert(next == kPolicyLineClassCount);
+  return classes;
+}
+
 MctsNet::MctsNet(std::string sha256, minimax::NetMetadata metadata,
                  const MctsNetParameters& parameters)
     : sha256_(std::move(sha256)),
@@ -822,6 +993,19 @@ MctsNet::MctsNet(std::string sha256, minimax::NetMetadata metadata,
       }
     }
   }
+  if (parameters_.policy_patterns.has_value()) {
+    const std::vector<std::int16_t>& weights = parameters_.policy_patterns->line;
+    const std::vector<std::uint16_t> classes = policy_line_classes();
+    tables_.policy_line.assign(kPhaseCount * kPolicyLinePhaseSize, 0);
+    for (std::size_t phase = 0; phase < kPhaseCount; ++phase) {
+      for (std::size_t marked = 0; marked < kPolicyLinePhaseSize; ++marked) {
+        if (classes[marked] != kPolicyLineClassCount) {
+          tables_.policy_line[(phase * kPolicyLinePhaseSize) + marked] =
+              weights[(phase * kPolicyLineClassCount) + classes[marked]];
+        }
+      }
+    }
+  }
 }
 
 std::string_view MctsNet::name() const noexcept { return metadata_value("name"); }
@@ -837,6 +1021,7 @@ void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput>
   assert(positions.size() == outputs.size());
   assert(std::abs(handicap_half_points) <= kLargestNetHandicapHalfPoints);
   const bool value_patterns = parameters_.value_patterns.has_value();
+  const bool policy_patterns = parameters_.policy_patterns.has_value();
   for (std::size_t index = 0; index < positions.size(); ++index) {
     const Position& position = positions[index];
     const Bitboard legal_moves = position.legal_moves();
@@ -853,12 +1038,14 @@ void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput>
     const Score own_w = parameters_.own_gain[phase];
     const Score opp_w = parameters_.opponent_gain[phase];
     const bool is_p1 = stm == Player::kOne;
-    if (value_patterns) {
+    const auto with_value_patterns = [&]<bool PolicyPatterns>() {
       const Bracket lines = bracket(kLineKnots, ply);
       alignas(32) std::array<std::uint8_t, 64> own_gains{};
       alignas(32) std::array<std::uint8_t, 64> opp_gains{};
-      const LineSums sums = scan_all_lines<true, false>(own, opp, 0, 0, &tables_.line[lines.lower],
-                                                        own_gains, opp_gains);
+      PolicyLineOffsets policy_lines;
+      const LineSums sums = scan_all_lines<true, false, PolicyPatterns>(
+          own, opp, 0, 0, &tables_.line[lines.lower], own_gains, opp_gains,
+          PolicyPatterns ? &policy_lines : nullptr);
       for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
         const int square = std::countr_zero(squares);
         const auto sq = static_cast<std::size_t>(square);
@@ -868,6 +1055,10 @@ void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput>
         own_gains[sq] = static_cast<std::uint8_t>(own_g);
         opp_gains[sq] = static_cast<std::uint8_t>(opp_g);
         output.policy_logits[sq] = sq_class[sq] + (own_w * own_g) + (opp_w * opp_g);
+        if constexpr (PolicyPatterns) {
+          output.policy_logits[sq] += policy_line_sum(
+              tables_.policy_line.data() + (phase * kPolicyLinePhaseSize), policy_lines, sq);
+        }
       }
       const int legal_count = kCellCount - ply;
       const RankedGains own_ranked = rank_gains_simd(own_gains, legal_moves, legal_count);
@@ -877,6 +1068,11 @@ void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput>
       output.value_logit = compute_value_logit<true>(
           ply, margin, parameters_, lines, sums.lo, sums.hi, own_ranked, opponent_ranked,
           legal_moves, own_gains[opp_best_sq], &tables_.gain[static_cast<std::size_t>(ply)]);
+    };
+    if (policy_patterns) {
+      with_value_patterns.template operator()<true>();
+    } else if (value_patterns) {
+      with_value_patterns.template operator()<false>();
     } else {
       for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
         const int square = std::countr_zero(squares);
@@ -896,7 +1092,7 @@ void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput>
 
 namespace {
 
-template <bool ValuePatterns, bool WithPolicy, typename Tables>
+template <bool ValuePatterns, bool WithPolicy, bool PolicyPatterns, typename Tables>
 inline void evaluate_leaf_impl(Bitboard player_one, Bitboard player_two, Player side_to_move,
                                int ply, int handicap_half_points,
                                const MctsNetParameters& parameters, const Tables& tables,
@@ -922,9 +1118,11 @@ inline void evaluate_leaf_impl(Bitboard player_one, Bitboard player_two, Player 
   const Bracket lines = ValuePatterns ? bracket(kLineKnots, ply) : Bracket{};
   alignas(32) std::array<std::uint8_t, 64> own_gains{};
   alignas(32) std::array<std::uint8_t, 64> opp_gains{};
-  const LineSums sums = scan_all_lines<ValuePatterns, true>(
+  PolicyLineOffsets policy_lines;
+  const LineSums sums = scan_all_lines<ValuePatterns, true, PolicyPatterns>(
       own, opp, own_s.singletons, opp_s.singletons,
-      ValuePatterns ? &tables.line[lines.lower] : nullptr, own_gains, opp_gains);
+      ValuePatterns ? &tables.line[lines.lower] : nullptr, own_gains, opp_gains,
+      PolicyPatterns ? &policy_lines : nullptr);
 
   std::size_t move_count = 0;
   if constexpr (WithPolicy) {
@@ -932,6 +1130,8 @@ inline void evaluate_leaf_impl(Bitboard player_one, Bitboard player_two, Player 
     const auto& sq_class = tables.square_class[phase];
     const Score own_w = parameters.own_gain[phase];
     const Score opp_w = parameters.opponent_gain[phase];
+    [[maybe_unused]] const std::int16_t* policy_weights =
+        PolicyPatterns ? tables.policy_line.data() + (phase * kPolicyLinePhaseSize) : nullptr;
     std::array<std::int32_t, kCellCount> logits;
     std::int32_t highest = std::numeric_limits<std::int32_t>::min();
     for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
@@ -939,7 +1139,10 @@ inline void evaluate_leaf_impl(Bitboard player_one, Bitboard player_two, Player 
       const auto sq = static_cast<std::size_t>(square);
       const Score own_g = own_gains[sq] == 0 ? 1 : own_gains[sq];
       const Score opp_g = opp_gains[sq] == 0 ? 1 : opp_gains[sq];
-      const std::int32_t logit = sq_class[sq] + (own_w * own_g) + (opp_w * opp_g);
+      std::int32_t logit = sq_class[sq] + (own_w * own_g) + (opp_w * opp_g);
+      if constexpr (PolicyPatterns) {
+        logit += policy_line_sum(policy_weights, policy_lines, sq);
+      }
       out.moves[move_count] = static_cast<std::uint8_t>(square);
       logits[move_count] = logit;
       highest = std::max(highest, logit);
@@ -972,6 +1175,18 @@ inline void evaluate_leaf_impl(Bitboard player_one, Bitboard player_two, Player 
   }
 }
 
+// mcts-v2's leaf, out of line, so that evaluate_leaf's code for mcts-v1 stays as it was.
+template <typename Tables>
+[[gnu::noinline]] void evaluate_leaf_with_policy_patterns(Bitboard player_one, Bitboard player_two,
+                                                          Player side_to_move, int ply,
+                                                          int handicap_half_points,
+                                                          const MctsNetParameters& parameters,
+                                                          const Tables& tables,
+                                                          LeafEvaluation& out) noexcept {
+  evaluate_leaf_impl<true, true, true>(player_one, player_two, side_to_move, ply,
+                                       handicap_half_points, parameters, tables, out);
+}
+
 }  // namespace
 
 void MctsNet::evaluate_leaf(Bitboard player_one, Bitboard player_two, Player side_to_move, int ply,
@@ -979,18 +1194,23 @@ void MctsNet::evaluate_leaf(Bitboard player_one, Bitboard player_two, Player sid
                             LeafEvaluation& out) const noexcept {
   if (parameters_.value_patterns.has_value()) {
     if (with_policy) [[likely]] {
-      evaluate_leaf_impl<true, true>(player_one, player_two, side_to_move, ply,
-                                     handicap_half_points, parameters_, tables_, out);
+      if (parameters_.policy_patterns.has_value()) {
+        evaluate_leaf_with_policy_patterns(player_one, player_two, side_to_move, ply,
+                                           handicap_half_points, parameters_, tables_, out);
+        return;
+      }
+      evaluate_leaf_impl<true, true, false>(player_one, player_two, side_to_move, ply,
+                                            handicap_half_points, parameters_, tables_, out);
     } else {
-      evaluate_leaf_impl<true, false>(player_one, player_two, side_to_move, ply,
-                                      handicap_half_points, parameters_, tables_, out);
+      evaluate_leaf_impl<true, false, false>(player_one, player_two, side_to_move, ply,
+                                             handicap_half_points, parameters_, tables_, out);
     }
   } else if (with_policy) {
-    evaluate_leaf_impl<false, true>(player_one, player_two, side_to_move, ply, handicap_half_points,
-                                    parameters_, tables_, out);
+    evaluate_leaf_impl<false, true, false>(player_one, player_two, side_to_move, ply,
+                                           handicap_half_points, parameters_, tables_, out);
   } else {
-    evaluate_leaf_impl<false, false>(player_one, player_two, side_to_move, ply,
-                                     handicap_half_points, parameters_, tables_, out);
+    evaluate_leaf_impl<false, false, false>(player_one, player_two, side_to_move, ply,
+                                            handicap_half_points, parameters_, tables_, out);
   }
 }
 
@@ -1050,10 +1270,12 @@ std::expected<std::shared_ptr<const MctsNet>, std::string> try_parse_mcts_net(
                    std::to_string(kLogitFractionalBits) + " fractional bits; the file has " +
                    std::to_string(header->fractional_bits)};
   }
-  const bool value_patterns = header->design == kMctsV1Design;
+  const bool policy_patterns = header->design == kMctsV2Design;
+  const bool value_patterns = policy_patterns || header->design == kMctsV1Design;
   const std::span<const std::uint32_t> table_sizes =
-      value_patterns ? std::span<const std::uint32_t>{kV1TableSizes}
-                     : std::span<const std::uint32_t>{kV0TableSizes};
+      policy_patterns  ? std::span<const std::uint32_t>{kV2TableSizes}
+      : value_patterns ? std::span<const std::uint32_t>{kV1TableSizes}
+                       : std::span<const std::uint32_t>{kV0TableSizes};
   if (!std::ranges::equal(header->table_sizes, table_sizes)) {
     return Failure{"net table sizes do not match design " + header->design};
   }
@@ -1061,7 +1283,7 @@ std::expected<std::shared_ptr<const MctsNet>, std::string> try_parse_mcts_net(
   const std::span<const std::uint8_t> body = minimax::net_container::body(bytes);
   Reader reader{body};
   static_cast<void>(reader.take(header->header_bytes));
-  const MctsNetParameters parameters = read_parameters(reader, value_patterns);
+  const MctsNetParameters parameters = read_parameters(reader, value_patterns, policy_patterns);
   std::expected<minimax::NetMetadata, std::string> metadata =
       minimax::net_container::read_metadata(reader, body.size(), *header);
   if (!metadata.has_value()) {
@@ -1091,12 +1313,16 @@ std::vector<std::uint8_t> serialize_mcts_net(const minimax::NetMetadata& metadat
                                              const MctsNetParameters& parameters) {
   Writer writer;
   const bool value_patterns = parameters.value_patterns.has_value();
-  minimax::net_container::write_header(writer, value_patterns ? kMctsV1Design : kMctsV0Design,
-                                       static_cast<std::uint32_t>(kLogitFractionalBits),
-                                       value_patterns
-                                           ? std::span<const std::uint32_t>{kV1TableSizes}
-                                           : std::span<const std::uint32_t>{kV0TableSizes},
-                                       metadata);
+  const bool policy_patterns = parameters.policy_patterns.has_value();
+  const std::string_view design = policy_patterns  ? kMctsV2Design
+                                  : value_patterns ? kMctsV1Design
+                                                   : kMctsV0Design;
+  const std::span<const std::uint32_t> table_sizes =
+      policy_patterns  ? std::span<const std::uint32_t>{kV2TableSizes}
+      : value_patterns ? std::span<const std::uint32_t>{kV1TableSizes}
+                       : std::span<const std::uint32_t>{kV0TableSizes};
+  minimax::net_container::write_header(
+      writer, design, static_cast<std::uint32_t>(kLogitFractionalBits), table_sizes, metadata);
   for (const std::int16_t value : parameters.square_class) {
     writer.i16(value);
   }
@@ -1117,6 +1343,11 @@ std::vector<std::uint8_t> serialize_mcts_net(const minimax::NetMetadata& metadat
       writer.i16(value);
     }
     for (const std::int16_t value : parameters.value_patterns->gain) {
+      writer.i16(value);
+    }
+  }
+  if (policy_patterns) {
+    for (const std::int16_t value : parameters.policy_patterns->line) {
       writer.i16(value);
     }
   }

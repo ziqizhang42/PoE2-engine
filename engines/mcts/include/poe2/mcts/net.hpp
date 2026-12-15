@@ -28,6 +28,9 @@ inline constexpr int kLargestNetHandicapHalfPoints = 1000;
 // mcts-v0 plus a value that reads the patterns of stones on the scoring lines and summaries of
 // the gains.
 inline constexpr std::string_view kMctsV1Design = "mcts-v1";
+// mcts-v1 plus a policy that reads, for each empty square, the pattern of stones on each scoring
+// line through it and the square's place on that line.
+inline constexpr std::string_view kMctsV2Design = "mcts-v2";
 
 // The squares of the board fall into 10 classes under its turns and mirrors.
 inline constexpr std::size_t kSquareClassCount = 10;
@@ -51,6 +54,10 @@ inline constexpr std::size_t kLinePatternOrbitCount = 1716;
 inline constexpr std::size_t kGainSummaryCount = 19;
 inline constexpr std::array<std::uint8_t, 3> kLineKnots{{0, 28, 49}};
 inline constexpr std::array<std::uint8_t, 5> kGainKnots{{0, 12, 24, 36, 49}};
+// mcts-v2's policy has one weight per phase for each pattern of a scoring line with one of its
+// empty squares marked, a marked pattern and its reverse sharing one (see policy_line_classes).
+inline constexpr std::size_t kPolicyLineClassCount = 3573;
+inline constexpr std::size_t kPolicyLineWeightCount = kPhaseCount * kPolicyLineClassCount;
 
 // The class of each square, numbered in the order the classes first appear by square index: a1
 // is class 0, b1 class 1, and so on.
@@ -70,6 +77,14 @@ struct ValuePatternParameters {
   friend bool operator==(const ValuePatternParameters&, const ValuePatternParameters&) = default;
 };
 
+// The weights mcts-v2 adds to mcts-v1's policy, in file order.
+struct PolicyPatternParameters {
+  // Phase-major: [phase * kPolicyLineClassCount + class].
+  std::vector<std::int16_t> line = std::vector<std::int16_t>(kPolicyLineWeightCount);
+
+  friend bool operator==(const PolicyPatternParameters&, const PolicyPatternParameters&) = default;
+};
+
 // Every learned value of a net, in file order.
 struct MctsNetParameters {
   // [phase * kSquareClassCount + class].
@@ -82,8 +97,10 @@ struct MctsNetParameters {
   std::array<std::int32_t, kValuePlyCount> value_intercept{};
   // Per ply, times the side to move's margin in half-points after the handicap.
   std::array<std::int16_t, kValuePlyCount> value_slope{};
-  // Present in design mcts-v1 only.
+  // Present in designs mcts-v1 and mcts-v2.
   std::optional<ValuePatternParameters> value_patterns;
+  // Present in design mcts-v2 only.
+  std::optional<PolicyPatternParameters> policy_patterns;
 
   friend bool operator==(const MctsNetParameters&, const MctsNetParameters&) = default;
 };
@@ -113,6 +130,9 @@ class MctsNet final {
   MctsNet(std::string sha256, minimax::NetMetadata metadata, const MctsNetParameters& parameters);
 
   [[nodiscard]] std::string_view design() const noexcept {
+    if (parameters_.policy_patterns.has_value()) {
+      return kMctsV2Design;
+    }
     return parameters_.value_patterns.has_value() ? kMctsV1Design : kMctsV0Design;
   }
   [[nodiscard]] std::string_view sha256() const noexcept { return sha256_; }
@@ -150,6 +170,9 @@ class MctsNet final {
     std::array<std::array<std::int16_t, kCellCount>, kPhaseCount> square_class{};
     std::array<std::array<LineWeightPair, kLinePatternCount>, kLineKnots.size() - 1> line{};
     std::array<std::array<std::int32_t, kGainSummaryCount>, kValuePlyCount> gain{};
+    // mcts-v2's policy weights by phase, then [pattern * kBoardSize + place], with the pattern
+    // numbered as for the value; empty for other designs, whose nets keep their size.
+    std::vector<std::int16_t> policy_line;
   };
 
   std::string sha256_;
@@ -162,6 +185,12 @@ class MctsNet final {
 // them (docs/nets.md): a line's pattern counts the side to move's stones as 1 and the
 // opponent's as 2, a base-3 digit per cell along the line, after the patterns of shorter lines.
 [[nodiscard]] const std::array<std::uint16_t, kLinePatternCount>& line_pattern_orbits() noexcept;
+
+// The class of each line pattern with one empty square marked, at [pattern * kBoardSize + place]
+// for a pattern numbered as line_pattern_orbits numbers them, and kPolicyLineClassCount where the
+// place is occupied or beyond the line. Classes are numbered by line length, then by pattern
+// number, then by place, a marked pattern and its reverse sharing the first number either gets.
+[[nodiscard]] std::vector<std::uint16_t> policy_line_classes();
 
 // The side to move's margin in half-points after Player 2's handicap: the value's input.
 [[nodiscard]] Score side_to_move_margin(

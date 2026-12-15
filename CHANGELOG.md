@@ -10,6 +10,11 @@
   device), from which a site can show progress toward the next depth. Minimax's depth stays a whole
   number, and `go depth` and `maxDepth` still stop the search once the average reaches the whole
   depth asked for ([docs/mcts.md](docs/mcts.md#output), [docs/wasm.md](docs/wasm.md)).
+- A new MCTS net design, `mcts-v2`: `mcts-v1`'s value, and a policy that also reads the pattern of
+  stones on each line through a square, one weight per pattern and marked square in each phase
+  (30,436 weights where `mcts-v1` has 5,425). `poe2_mcts`, the browser package (`engine.info.designs`),
+  and training read it, and nets of the earlier designs search as before
+  ([docs/mcts.md](docs/mcts.md#mcts-v2)).
 
 ### Training
 
