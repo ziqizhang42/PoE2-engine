@@ -215,9 +215,11 @@ TEST_CASE("the browser package's mcts nets match their records", "[wasm][nets][m
     REQUIRE(gate->at("games") == packaged.gate_games);
     REQUIRE(gate->at("score_percent") == packaged.gate_score_percent);
     REQUIRE(gate->at("opening_book") == "eval/openings/" + packaged.gate_book + ".txt");
-    // A run's index names its base by generation, or `playouts`, MCTS without a net.
+    // A run's index names its base by generation, by an archived net's name (which holds its
+    // run), or `playouts`, MCTS without a net.
     const std::string& base = gate->at("base");
-    REQUIRE((base == "playouts" ? base : gate->at("run") + "/" + base) == packaged.gate_against);
+    const bool named_in_full = base == "playouts" || base.contains('/');
+    REQUIRE((named_in_full ? base : gate->at("run") + "/" + base) == packaged.gate_against);
 
     if (index + 1 < nets.size()) {
       REQUIRE(packaged.gate_against == nets[index + 1].name);

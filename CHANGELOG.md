@@ -8,6 +8,10 @@
   refused when it loads (`plan`, `validate`), where the runner refused it only when the match
   started, and an MCTS recipe's `plan` names its gate's handicap when it is not 5.5 points, as a
   minimax recipe's does ([docs/training-workflow.md](docs/training-workflow.md#handicap)).
+- An MCTS recipe can start from a net another run trained: `[models]` names MCTS nets archived
+  under `models/`, and a generation whose `parent` is one of them is taught by that net and gated
+  against it, so a new run's first generation can play the built-in net in its gate and replace
+  it by `handoff` ([docs/mcts-training.md](docs/mcts-training.md#recipes)).
 
 ## 0.18.0 - 2026-12-15 · net run2/g000 · mcts net mcts2/g000
 

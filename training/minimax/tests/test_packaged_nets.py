@@ -83,7 +83,7 @@ class PackagedNetsTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(PackagedNetsError, message):
                 packaged_row(self.net, {**self.gate, **change})
 
-    def test_an_mcts_row_names_its_gates_base_by_run_and_generation(self) -> None:
+    def test_an_mcts_row_names_its_gates_base_with_its_run(self) -> None:
         net = read_mcts_net(REFERENCE_MCTS_NET)
         gate = {"run": "reference", "generation": "mcts-v1", "net_sha256": net.sha256,
                 "sequential_decision": "accept_alt", "base": "playouts", "games": "108",
@@ -94,6 +94,8 @@ class PackagedNetsTest(unittest.TestCase):
         self.assertEqual(mcts_packaged_row(net, gate), row)
         self.assertEqual(mcts_packaged_row(net, {**gate, "base": "g000"}),
                          {**row, "gate_against": "reference/g000"})
+        self.assertEqual(mcts_packaged_row(net, {**gate, "base": "mcts2/g000"}),
+                         {**row, "gate_against": "mcts2/g000"})
         for change, message in (({"generation": "g001"}, "gated as reference/g001"),
                                 ({"sequential_decision": "continue"}, "no gate that"),
                                 ({"net_sha256": "0" * 64}, "no gate that"),

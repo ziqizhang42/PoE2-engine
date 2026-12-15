@@ -84,6 +84,7 @@ from .workflow_adapters import (
 from .workflow_config import (
     LARGEST_HANDICAP_HALF_POINTS,
     MODEL_ARCHIVE_DIRECTORY,
+    MODEL_ID_PATTERN,
     RECIPE_HANDICAP_HALF_POINTS,
     MatchConfig,
     WorkflowConfigError,
@@ -212,6 +213,17 @@ class CandidateSettings:
 
 
 @dataclass(frozen=True)
+class ArchivedNet:
+    """An MCTS net archived under models/ that a recipe names in [models], to be a parent."""
+
+    name: str
+    model_id: str
+    path: Path
+    sha256: str
+    net_name: str
+
+
+@dataclass(frozen=True)
 class Generation:
     name: str
     parent: str
@@ -223,6 +235,7 @@ class Generation:
     gate: MatchConfig
     dataset_root: Path
     root: Path
+    archived_parent: ArchivedNet | None = None
 
     @property
     def taught_by_playouts(self) -> bool:
@@ -429,7 +442,8 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
     _require(repository is not None, f"recipe is not inside a repository: {path}")
     assert repository is not None
     _require(document.get("schema_version") == 1, "schema_version must be 1")
-    unknown = sorted(set(document) - {"schema_version", "run", "defaults", "generations"})
+    unknown = sorted(set(document) - {"schema_version", "run", "defaults", "models",
+                                      "generations"})
     _require(not unknown, f"an MCTS recipe has no {', '.join(unknown)}")
     run = _table(document.get("run"), "run")
     _require(set(run) <= {"engine", "name", "output_dir", "build_preset"} and
@@ -449,6 +463,7 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
     unknown = sorted(set(defaults) - {"selfplay", "search", "training", "candidate_validation",
                                       "engine_gate"})
     _require(not unknown, f"defaults has unknown tables: {', '.join(unknown)}")
+    archived = _archived_nets(repository, document.get("models", {}))
     raw_generations = document.get("generations")
     _require(isinstance(raw_generations, list) and bool(raw_generations),
              "an MCTS recipe needs [[generations]]")
@@ -464,10 +479,13 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
         _require(isinstance(generation_name, str) and
                  _NAME.fullmatch(generation_name) is not None and generation_name != PLAYOUTS,
                  f"{label}.name must be a lowercase name other than {PLAYOUTS}")
+        _require(generation_name not in archived,
+                 f"{label}.name {generation_name} also names a net in [models]")
         parent = table.get("parent")
         earlier = [item.name for item in generations]
-        _require(parent == PLAYOUTS or parent in earlier,
-                 f"{label}.parent must be {PLAYOUTS} or an earlier generation")
+        _require(parent == PLAYOUTS or parent in earlier or parent in archived,
+                 f"{label}.parent must be {PLAYOUTS}, an earlier generation, or a net in "
+                 "[models]")
         _require(generation_name not in earlier, f"generation {generation_name} appears twice")
         seed = table.get("seed")
         _require(isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0,
@@ -512,10 +530,66 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
             name=generation_name, parent=parent, seed=seed, selfplay=selfplay, search=search,
             training=training, candidate=candidate, gate=gate,
             dataset_root=output_directory / "datasets" / generation_name,
-            root=output_directory / "iterations" / generation_name))
+            root=output_directory / "iterations" / generation_name,
+            archived_parent=archived.get(parent)))
     return MctsConfig(path=path, contents=contents, digest=hashlib.sha256(contents).hexdigest(),
                       repository=repository, name=name, output_directory=output_directory,
                       build_preset=preset, generations=tuple(generations))
+
+
+def _archived_nets(repository: Path, value: Any) -> dict[str, ArchivedNet]:
+    """Return the recipe's [models]: MCTS nets that promote-gate archived, by recipe name."""
+    table = _table(value, "models")
+    directory = repository / MODEL_ARCHIVE_DIRECTORY
+    result: dict[str, ArchivedNet] = {}
+    for name, model_id in table.items():
+        field_name = f"models.{name}"
+        _require(_NAME.fullmatch(name) is not None and name != PLAYOUTS,
+                 f"{field_name} must be a lowercase name other than {PLAYOUTS}")
+        match = MODEL_ID_PATTERN.fullmatch(model_id) if isinstance(model_id, str) else None
+        _require(match is not None,
+                 f"{field_name} must be an archived model ID: candidate-sha256-<digest>")
+        path = directory / f"{model_id}{FILE_SUFFIX}"
+        record_path = directory / f"{model_id}.json"
+        _require(path.is_file() and record_path.is_file(),
+                 f"{field_name} is not archived under {MODEL_ARCHIVE_DIRECTORY}/: {model_id}")
+        try:
+            record = json.loads(record_path.read_bytes())
+            net = read_mcts_net(path)
+        except (OSError, json.JSONDecodeError, NetFileError) as error:
+            raise MctsWorkflowError(f"{field_name} is unusable: {error}") from error
+        _require(isinstance(record, dict) and record.get("schema") == ARCHIVE_SCHEMA and
+                 record.get("model_id") == model_id,
+                 f"{field_name} is not an archived MCTS net: {record_path}")
+        _require(net.sha256 == match.group(1),
+                 f"{field_name} archived net does not match its model ID: {path}")
+        result[name] = ArchivedNet(name=name, model_id=model_id, path=path, sha256=net.sha256,
+                                   net_name=net.name)
+    return result
+
+
+def parent_net(config: MctsConfig, generation: Generation) -> Path | None:
+    """Return the net that plays a generation's self-play and its gate's base, or None for
+    random playouts."""
+    if generation.taught_by_playouts:
+        return None
+    if (archived := generation.archived_parent) is not None:
+        _require(sha256_file(archived.path) == archived.sha256,
+                 f"archived net changed: {archived.path}")
+        return archived.path
+    return config.generation(generation.parent).net_path
+
+
+def _parent_label(generation: Generation) -> str:
+    """Return how records name a generation's parent: playouts, a generation of the same run,
+    or an archived net's own name, which holds its run."""
+    archived = generation.archived_parent
+    return generation.parent if archived is None else archived.net_name
+
+
+def _parent_identity(generation: Generation) -> str:
+    archived = generation.archived_parent
+    return generation.parent if archived is None else archived.model_id
 
 
 def corpus_id(config: MctsConfig, generation: Generation) -> str:
@@ -527,7 +601,11 @@ def net_name(config: MctsConfig, generation: Generation) -> str:
 
 
 def _teacher_name(config: MctsConfig, generation: Generation) -> str:
-    return PLAYOUTS if generation.taught_by_playouts else f"{config.name}/{generation.parent}"
+    if generation.taught_by_playouts:
+        return PLAYOUTS
+    if generation.archived_parent is not None:
+        return generation.archived_parent.net_name
+    return f"{config.name}/{generation.parent}"
 
 
 def stage_definitions(config: MctsConfig) -> dict[str, Any]:
@@ -536,7 +614,7 @@ def stage_definitions(config: MctsConfig) -> dict[str, Any]:
     for generation in config.generations:
         selfplay = {
             "corpus_id": corpus_id(config, generation), "seed": generation.seed,
-            "teacher": generation.parent,
+            "teacher": _parent_identity(generation),
             **{key: value for key, value in selfplay_record(generation.selfplay).items()
                if key != "workers"},
             "search": None if generation.taught_by_playouts else search_record(generation.search),
@@ -553,7 +631,7 @@ def stage_definitions(config: MctsConfig) -> dict[str, Any]:
             "teacher": _teacher_name(config, generation),
             "search": search_record(generation.search)}
         result[f"iteration:{generation.name}:engine-gate"] = {
-            **match_settings(generation.gate), "parent": generation.parent}
+            **match_settings(generation.gate), "parent": _parent_identity(generation)}
     return result
 
 
@@ -758,7 +836,7 @@ def blocked_generations(config: MctsConfig) -> dict[str, Blocked]:
     """Return each generation that cannot start because an ancestor's gate did not accept it."""
     result: dict[str, Blocked] = {}
     for generation in config.generations:
-        if generation.taught_by_playouts:
+        if generation.taught_by_playouts or generation.archived_parent is not None:
             continue
         if generation.parent in result:
             ancestor = result[generation.parent]
@@ -827,12 +905,12 @@ class MctsRunner(WorkflowRunner):
         self._tools_ready = True
 
     def parent_net(self, generation: Generation) -> Path | None:
-        if generation.taught_by_playouts:
-            return None
-        parent = self.config.generation(generation.parent)
-        if _decision(parent.gate_directory) != "accept_alt":
-            raise MctsWorkflowError(f"{generation.name}'s parent {parent.name} was not accepted")
-        return parent.net_path
+        if not generation.taught_by_playouts and generation.archived_parent is None:
+            parent = self.config.generation(generation.parent)
+            if _decision(parent.gate_directory) != "accept_alt":
+                raise MctsWorkflowError(
+                    f"{generation.name}'s parent {parent.name} was not accepted")
+        return parent_net(self.config, generation)
 
     def run_generation(self, generation: Generation) -> str | None:
         teacher = self.parent_net(generation)
@@ -1101,11 +1179,15 @@ def print_plan(config: MctsConfig) -> None:
     for generation in config.generations:
         settings = generation.selfplay
         search = generation.search
+        teacher_name = _teacher_name(config, generation)
         teacher = (f"{PLAYOUTS} (UCB1, random playouts)" if generation.taught_by_playouts else
-                   f"{config.name}/{generation.parent} by UCB1 with its value, "
-                   f"c={search.exploration!r}" if search.selection == "ucb1" else
-                   f"{config.name}/{generation.parent} by PUCT, c={search.puct!r}")
+                   f"{teacher_name} by UCB1 with its value, c={search.exploration!r}"
+                   if search.selection == "ucb1" else
+                   f"{teacher_name} by PUCT, c={search.puct!r}")
         print(f"generation {generation.name}: parent={generation.parent}")
+        if (archived := generation.archived_parent) is not None:
+            print(f"  parent net: {archived.net_name}, archived as "
+                  f"{config.recorded_path(archived.path)}")
         print(f"  self-play: {settings.games} games of {settings.simulations} simulations, "
               f"temperature for {settings.temperature_plies} plies, "
               f"{len(generation.chunk_ranges())} chunks, teacher {teacher}")
@@ -1131,8 +1213,7 @@ def validate_existing(config: MctsConfig) -> list[str]:
     for generation in config.generations:
         if _path_state(generation.corpus_directory) != "complete":
             continue
-        teacher = None if generation.taught_by_playouts else (
-            config.generation(generation.parent).net_path)
+        teacher = parent_net(config, generation)
         teacher_sha256 = None if teacher is None else sha256_file(teacher)
         corpus = authenticate_corpus(config, generation, teacher_sha256)
         authenticated.append(f"selfplay:{generation.name}:corpus")
@@ -1206,11 +1287,6 @@ def _archive_record(config: MctsConfig, generation: Generation, candidate: dict[
     return (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
 
 
-def _teacher_net(config: MctsConfig, generation: Generation) -> Path | None:
-    return None if generation.taught_by_playouts else (
-        config.generation(generation.parent).net_path)
-
-
 def _authenticated_gate(config: MctsConfig, generation: Generation,
                         teacher: Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Authenticate a generation's stages again, and return its candidate and its gate."""
@@ -1225,7 +1301,7 @@ def _authenticated_gate(config: MctsConfig, generation: Generation,
 def promote_gate(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, Any]:
     """Preview or record one MCTS gate: ledger row, archived net and record, and index row."""
     generation = config.generation(name)
-    teacher = _teacher_net(config, generation)
+    teacher = parent_net(config, generation)
     if teacher is not None:
         parent_id = f"candidate-sha256-{sha256_file(teacher)}"
         _require((config.repository / MODEL_ARCHIVE_DIRECTORY / f"{parent_id}.json").is_file(),
@@ -1243,7 +1319,7 @@ def promote_gate(config: MctsConfig, name: str, *, apply: bool = False) -> dict[
     test = candidate["test"]
     index_row = [
         saved.values["created_at_utc"], config.name, generation.name, candidate["net_id"],
-        generation.parent, "" if teacher is None else sha256_file(teacher)[:12],
+        _parent_label(generation), "" if teacher is None else sha256_file(teacher)[:12],
         gate["sequential_decision"], str(games), score, saved.values.get("normalized_elo", ""),
         f"{test['policy_cross_entropy']:.4f}", f"{test['top_move_agreement']:.4f}",
         f"{test['value_log_loss']:.4f}", gate["run_id"], candidate["net_sha256"],
@@ -1300,7 +1376,7 @@ def handoff(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, 
     """Preview or install one recorded gate winner as poe2_mcts's built-in net, listed in the
     browser package with its search."""
     generation = config.generation(name)
-    teacher = _teacher_net(config, generation)
+    teacher = parent_net(config, generation)
     candidate, gate = _authenticated_gate(config, generation, teacher)
     directory = config.repository / MODEL_ARCHIVE_DIRECTORY
     archived_net = directory / f"{candidate['model_id']}{FILE_SUFFIX}"
@@ -1326,7 +1402,7 @@ def handoff(config: MctsConfig, name: str, *, apply: bool = False) -> dict[str, 
         "generation": name, "net_name": net_name(config, generation),
         "net_id": candidate["net_id"], "net_sha256": candidate["net_sha256"],
         "archived_net": str(archived_net), "recorded": recorded,
-        "gate_decision": gate["sequential_decision"], "base": generation.parent,
+        "gate_decision": gate["sequential_decision"], "base": _parent_label(generation),
         "tracked_net": str(target), "tracked_sha256": installed, "different": different,
         "project_version": version,
         "installed_project_version": next_version if different else version,

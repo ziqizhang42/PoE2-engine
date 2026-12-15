@@ -53,10 +53,34 @@ seed = 2
 Each generation names its `parent` and the `seed` of its self-play games. The parent plays the
 generation's games and is its gate opponent. `playouts` is the MCTS before nets of its own
 (UCB1 with random playouts and its default constant, 0.5), which is no file; every other parent
-is an earlier generation of the recipe, whose net is used straight from the run folder. A
-generation starts only once its parent's gate decided `accept_alt`; otherwise the run ends
-normally and names the generations it did not start. To continue after a loss, append a
-generation whose parent is an earlier winner.
+is an earlier generation of the recipe, whose net is used straight from the run folder, or an
+archived net of another run (below). A generation starts only once its parent's gate decided
+`accept_alt`; otherwise the run ends normally and names the generations it did not start. To
+continue after a loss, append a generation whose parent is an earlier winner.
+
+A new run can start from a net another run trained. `[models]` names MCTS nets that
+`promote-gate` archived under `models/`, each by a name of the recipe's own, and a generation
+whose `parent` is one of those names is taught by that file and gated against it:
+
+```toml
+[models]
+mcts2-g000 = "candidate-sha256-d88c80ac0089b6872d029b157ef290c3b58201fd27466c3317ea8b1c8d4e9aa0"
+
+[[generations]]
+name = "g000"
+parent = "mcts2-g000"
+seed = 1
+```
+
+Loading the recipe checks that the net and its record are archived, that the record is an MCTS
+net's, and that the file's SHA-256 is the one its model ID names; the workflow checks the file
+again each time it uses it. An archived net already won its own gate, so its children start
+without one in this run. It plays the generation's games and its gate with the generation's
+`[search]` settings, as a parent of the same run does. Its model ID, not the recipe's name for
+it, enters the fingerprints of the generation's self-play and gate, and the net's own name
+(`mcts2/g000`) is the teacher and parent its child's net and records name, and the base of the
+child's row in `models/mcts-index.csv`. Since its gate plays the archived file, a child that wins
+it beat that net, so if the net is the built-in one the child may replace it by `handoff`.
 
 The tables under `[defaults]` hold settings every generation shares, and a generation's own
 tables of the same names override them key by key:

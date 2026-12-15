@@ -220,6 +220,89 @@ class MctsRecipeTest(MctsRecipeFixture):
             "selfplay:g001:corpus", "iteration:g001:candidate", "iteration:g001:engine-gate"})
 
 
+MCTS2_G000 = "candidate-sha256-d88c80ac0089b6872d029b157ef290c3b58201fd27466c3317ea8b1c8d4e9aa0"
+MCTS2_G001 = "candidate-sha256-9770185dff6828384ea80a8396a5bd97055b8bbe822c91f47fa8b51af8217fc6"
+RUN2_G000 = "candidate-sha256-167376a49b9fd585f6bc5211b118aefac0a321eb6f7f7663af7d73a14d5a91f6"
+ARCHIVED_CHAIN = CHAIN.replace('parent = "playouts"', 'parent = "mcts2-g000"').replace(
+    "[[generations]]", f'[models]\nmcts2-g000 = "{MCTS2_G000}"\n\n[[generations]]', 1)
+
+
+class MctsArchivedParentTest(MctsRecipeFixture):
+    def test_an_archived_parent_teaches_and_is_the_gate_base(self) -> None:
+        config = self.chain(ARCHIVED_CHAIN)
+        first, second = config.generations
+        archived = REPOSITORY / "models" / f"{MCTS2_G000}.poe2net"
+        self.assertEqual(mcts_workflow.parent_net(config, first), archived)
+        self.assertEqual(mcts_workflow.parent_net(config, second), first.net_path)
+        self.assertEqual(mcts_workflow._teacher_name(config, first), "mcts2/g000")
+        self.assertEqual(mcts_workflow._parent_label(first), "mcts2/g000")
+        self.assertEqual(mcts_workflow._parent_label(second), "g000")
+        self.assertEqual(first.gate.base_engine_args, first.gate.new_engine_args)
+        self.assertEqual(engine_arguments(first, archived)[-4:],
+                         ["--net", str(archived), "--tree-mb", "64"])
+        self.assertEqual(blocked_generations(config), {})
+        output = io.StringIO()
+        with mock.patch("sys.stdout", output):
+            mcts_workflow.print_plan(config)
+        lines = output.getvalue().splitlines()
+        self.assertIn("generation g000: parent=mcts2-g000", lines)
+        self.assertIn(f"  parent net: mcts2/g000, archived as models/{MCTS2_G000}.poe2net", lines)
+        self.assertTrue(any(line.endswith("teacher mcts2/g000 by PUCT, c=1.5") for line in lines))
+
+    def test_the_archived_net_and_not_its_recipe_name_enters_fingerprints(self) -> None:
+        before = stage_fingerprints(self.chain(ARCHIVED_CHAIN))
+        renamed = ARCHIVED_CHAIN.replace("mcts2-g000", "earlier")
+        self.assertEqual(stage_fingerprints(self.chain(renamed)), before)
+        other = stage_fingerprints(self.chain(ARCHIVED_CHAIN.replace(MCTS2_G000, MCTS2_G001)))
+        self.assertEqual({stage for stage in before if before[stage] != other[stage]},
+                         {stage for stage in before if stage.startswith("selfplay:g000:")
+                          and not stage.endswith(":features")} |
+                         {"iteration:g000:candidate", "iteration:g000:engine-gate"})
+        unused = CHAIN.replace("[[generations]]", f'[models]\nold = "{MCTS2_G000}"\n\n'
+                               "[[generations]]", 1)
+        self.assertEqual(stage_fingerprints(self.chain(unused)), stage_fingerprints(self.chain()))
+
+    def test_archived_parent_errors_are_refused(self) -> None:
+        missing = "candidate-sha256-" + "0" * 64
+        cases = {
+            "or a net in \\[models\\]": ARCHIVED_CHAIN.replace('parent = "mcts2-g000"',
+                                                                 'parent = "mcts2-g009"'),
+            "is not archived under models/": ARCHIVED_CHAIN.replace(MCTS2_G000, missing),
+            "must be an archived model ID": ARCHIVED_CHAIN.replace(MCTS2_G000, "mcts2/g000"),
+            "unusable|not an archived MCTS net": ARCHIVED_CHAIN.replace(MCTS2_G000, RUN2_G000),
+            "also names a net in \\[models\\]": ARCHIVED_CHAIN.replace(
+                'name = "g001"', 'name = "mcts2-g000"'),
+            "other than playouts": ARCHIVED_CHAIN.replace("mcts2-g000 =", "playouts ="),
+        }
+        for message, body in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(
+                    (MctsWorkflowError, WorkflowConfigError), message):
+                self.chain(body)
+
+    def test_an_archived_net_that_does_not_match_its_model_id_is_refused(self) -> None:
+        repository = self.root / "repository"
+        (repository / ".git").mkdir(parents=True)
+        (repository / "eval/openings").mkdir(parents=True)
+        for book in ("development-v2.txt", "holdout-v2.txt"):
+            (repository / "eval/openings" / book).write_bytes(
+                (REPOSITORY / "eval/openings" / book).read_bytes())
+        (repository / "models").mkdir()
+        for suffix in (".poe2net", ".json"):
+            (repository / "models" / f"{MCTS2_G000}{suffix}").write_bytes(
+                (REPOSITORY / "models" / f"{MCTS2_G000}{suffix}").read_bytes())
+        recipe = repository / "recipe.toml"
+        recipe.write_text(textwrap.dedent(ARCHIVED_CHAIN).format(output="run"),
+                          encoding="utf-8")
+        config = load_mcts_config(recipe)
+        archived = repository / "models" / f"{MCTS2_G000}.poe2net"
+        other = (REPOSITORY / "models" / f"{MCTS2_G001}.poe2net").read_bytes()
+        archived.write_bytes(other)
+        with self.assertRaisesRegex(MctsWorkflowError, "archived net changed"):
+            mcts_workflow.parent_net(config, config.generation("g000"))
+        with self.assertRaisesRegex(MctsWorkflowError, "does not match its model ID"):
+            load_mcts_config(recipe)
+
+
 class MctsChainTest(MctsRecipeFixture):
     def write_gate(self, directory: Path, decision: str) -> None:
         directory.mkdir(parents=True)

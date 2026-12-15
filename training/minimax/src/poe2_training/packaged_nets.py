@@ -76,9 +76,10 @@ def mcts_packaged_row(net: MctsNetFile, gate: Mapping[str, str]) -> dict[str, st
         raise PackagedNetsError(f"net {net.name} was gated as {name}")
     if gate["net_sha256"] != net.sha256 or gate["sequential_decision"] != "accept_alt":
         raise PackagedNetsError(f"models/mcts-index.csv records no gate that {name} won")
-    # The index names a parent by its generation in the same run.
+    # The index names a parent by its generation in the same run, or an archived parent of
+    # another run by its net's name, which holds the run.
     base = gate["base"]
-    against = base if base == PLAYOUTS_BASE else f"{gate['run']}/{base}"
+    against = base if base == PLAYOUTS_BASE or "/" in base else f"{gate['run']}/{base}"
     row = {"name": name, "id": net.net_id, "design": net.design, "sha256": net.sha256,
            "gate_against": against, "gate_games": gate["games"],
            "gate_score_percent": gate["score_percent"],
