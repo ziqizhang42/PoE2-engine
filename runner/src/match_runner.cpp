@@ -976,6 +976,9 @@ void analyze_series_result(SeriesResult& result, const SeriesOptions& options) n
 
 EngineIdentity query_engine_identity(const std::string& command,
                                      std::chrono::milliseconds timeout) {
+  // An engine may exit on the first quit before stop() writes its own, and a write to its closed
+  // pipe must fail instead of ending the runner.
+  std::signal(SIGPIPE, SIG_IGN);
   EngineProcess engine{command};
   engine.start();
   std::string output;
