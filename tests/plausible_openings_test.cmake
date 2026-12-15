@@ -1,4 +1,5 @@
-if(NOT DEFINED RUNNER OR NOT DEFINED ENGINE OR NOT DEFINED SOURCE_DIR OR NOT DEFINED TEST_ROOT)
+if(NOT DEFINED RUNNER OR NOT DEFINED ENGINE OR NOT DEFINED SOURCE_DIR OR NOT DEFINED TEST_ROOT
+   OR NOT DEFINED NODES)
   message(FATAL_ERROR "missing plausible-openings test path")
 endif()
 
@@ -24,7 +25,7 @@ file(WRITE "${TEST_ROOT}/run-14/manifest.json" "{\n  \"handicap_half_points\": 1
 run_runner(fit-balance
   --run "${TEST_ROOT}/run-14"
   --engine "${ENGINE}"
-  --nodes 2000
+  --nodes ${NODES}
   --hash-mb 1
   --min-openings 4
   --out "${TEST_ROOT}/correction-14.txt"
@@ -38,7 +39,7 @@ execute_process(
           --run "${TEST_ROOT}/run-14"
           --run "${SOURCE_DIR}/tests/fixtures/opening-balance-run"
           --engine "${ENGINE}"
-          --nodes 2000
+          --nodes ${NODES}
           --hash-mb 1
           --min-openings 4
           --out "${TEST_ROOT}/correction-mixed.txt"

@@ -28,7 +28,7 @@ constexpr std::string_view kUsage =
     "usage:\n"
     "  poe2_solved_table database <board size> <directory> [--memory-gb <n>] [--threads <n>]\n"
     "  poe2_solved_table cut <board size> <database directory> <last ply> <table file>\n"
-    "  poe2_solved_table check <board size> <table file>\n";
+    "  poe2_solved_table check <board size> <table file> [--below-ply <n>]\n";
 
 [[nodiscard]] std::optional<std::uint64_t> parse_number(std::string_view text) {
   if (text.empty() || text.size() > 12) {
@@ -72,8 +72,8 @@ void describe(const Table<N>& table, std::size_t file_bytes) {
 
 // Every position below the last ply must be worth what its best move leads to.
 template <int N>
-[[nodiscard]] bool agrees_with_children(const Table<N>& table) {
-  const std::uint64_t unlike = table.count_unlike_children();
+[[nodiscard]] bool agrees_with_children(const Table<N>& table, int below_ply) {
+  const std::uint64_t unlike = table.count_unlike_children(below_ply);
   std::cout << "positions that differ from their best move: " << unlike << "\n";
   return unlike == 0;
 }
@@ -82,7 +82,7 @@ template <int N>
 int cut(const fs::path& database, int last_ply, const fs::path& table_path) {
   Table<N> table(last_ply);
   poe2::solved::fill_from_database(table, database);
-  if (!agrees_with_children(table)) {
+  if (!agrees_with_children(table, last_ply)) {
     return EXIT_FAILURE;
   }
   const std::vector<std::uint8_t> file = table.to_file();
@@ -97,7 +97,7 @@ int cut(const fs::path& database, int last_ply, const fs::path& table_path) {
 }
 
 template <int N>
-int check(const fs::path& table_path) {
+int check(const fs::path& table_path, int below_ply) {
   const std::vector<std::uint8_t> file = read_file(table_path);
   const std::expected<Table<N>, std::string> table = Table<N>::from_file(file);
   if (!table.has_value()) {
@@ -105,7 +105,7 @@ int check(const fs::path& table_path) {
     return EXIT_FAILURE;
   }
   describe(*table, file.size());
-  return agrees_with_children(*table) ? EXIT_SUCCESS : EXIT_FAILURE;
+  return agrees_with_children(*table, below_ply) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 template <int N>
@@ -153,7 +153,13 @@ int run(std::string_view command, std::span<const std::string_view> arguments) {
     }
   }
   if (command == "check" && arguments.size() == 1) {
-    return check<N>(fs::path{arguments[0]});
+    return check<N>(fs::path{arguments[0]}, N * N);
+  }
+  if (command == "check" && arguments.size() == 3 && arguments[1] == "--below-ply") {
+    const std::optional<std::uint64_t> below_ply = parse_number(arguments[2]);
+    if (below_ply.has_value() && *below_ply <= static_cast<std::uint64_t>(N * N)) {
+      return check<N>(fs::path{arguments[0]}, static_cast<int>(*below_ply));
+    }
   }
   std::cerr << kUsage;
   return EXIT_FAILURE;

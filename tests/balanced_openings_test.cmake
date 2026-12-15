@@ -1,4 +1,5 @@
-if(NOT DEFINED RUNNER OR NOT DEFINED ENGINE OR NOT DEFINED SOURCE_DIR OR NOT DEFINED TEST_ROOT)
+if(NOT DEFINED RUNNER OR NOT DEFINED ENGINE OR NOT DEFINED SOURCE_DIR OR NOT DEFINED TEST_ROOT
+   OR NOT DEFINED NODES)
   message(FATAL_ERROR "missing balanced-openings test path")
 endif()
 
@@ -21,7 +22,7 @@ foreach(workers 1 3)
   run_runner(fit-balance
     --run "${SOURCE_DIR}/tests/fixtures/opening-balance-run"
     --engine "${ENGINE}"
-    --nodes 2000
+    --nodes ${NODES}
     --hash-mb 1
     --min-openings 4
     --workers ${workers}
@@ -37,7 +38,7 @@ if(NOT correction_differs EQUAL 0)
   message(FATAL_ERROR "the fitted correction depends on the number of workers")
 endif()
 file(READ "${TEST_ROOT}/correction-1.txt" correction_text)
-foreach(expected "fitted on 48 games of 24 openings from 1 runs" "node_search=" "nodes=2000"
+foreach(expected "fitted on 48 games of 24 openings from 1 runs" "node_search=" "nodes=${NODES}"
                  "hash_mb=1" "correction_2=" "correction_4=" "correction_6=")
   string(FIND "${correction_text}" "${expected}" found)
   if(found EQUAL -1)

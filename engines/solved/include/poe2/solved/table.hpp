@@ -45,7 +45,11 @@ class Table final {
 
   // How many positions below the last ply are not worth the best of gain(move) - value(child)
   // over their moves, which every value must be. The last ply has no children to compare with.
-  [[nodiscard]] std::uint64_t count_unlike_children() const noexcept;
+  [[nodiscard]] std::uint64_t count_unlike_children() const noexcept {
+    return count_unlike_children(last_ply());
+  }
+  // The same count over the positions with fewer than below_ply stones only.
+  [[nodiscard]] std::uint64_t count_unlike_children(int below_ply) const noexcept;
 
   [[nodiscard]] static std::uint64_t colourings(int ply) noexcept {
     return binomial(ply, (ply + 1) / 2);

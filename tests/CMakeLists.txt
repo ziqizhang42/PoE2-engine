@@ -144,14 +144,17 @@ catch_discover_tests(poe2_match_runner_tests)
 catch_discover_tests(poe2_solved_tests)
 
 # Forty games find most faults the program is for. Only `make exact-stress`, with 1,500, finds a
-# table entry that answers wrongly once in hundreds of searches.
-add_test(NAME exact_stress_short COMMAND poe2_exact_stress 40 16)
+# table entry that answers wrongly once in hundreds of searches. The unoptimized debug build plays
+# ten, so that the release build alone pays for the full count.
+add_test(NAME exact_stress_short COMMAND poe2_exact_stress $<IF:$<CONFIG:Debug>,10,40> 16)
 
 # The check unpacks the table, which verifies its checksum, and compares every position below
-# the last ply with its best move.
+# the last ply with its best move. The debug build compares those with fewer than 6 stones and
+# leaves the rest to the release build: unpacking alone costs it 9 seconds.
 add_test(
   NAME solved_table_5x5
   COMMAND poe2_solved_table check 5 ${PROJECT_SOURCE_DIR}/engines/solved/tables/5x5.poe2table
+          --below-ply $<IF:$<CONFIG:Debug>,6,25>
 )
 set_tests_properties(solved_table_5x5 PROPERTIES
   PASS_REGULAR_EXPRESSION

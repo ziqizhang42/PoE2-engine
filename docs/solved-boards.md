@@ -133,12 +133,13 @@ Each figure is the median and the slowest of 60 to 100 positions. More search me
 
 ```bash
 poe2_solved_table cut 5 <database directory> 8 <table file>
-poe2_solved_table check 5 <table file>
+poe2_solved_table check 5 <table file> [--below-ply <n>]
 ```
 
 `cut` reads the plies from a database, confirms that every position below the last ply is
 worth what its best move leads to, packs the table, unpacks it again to compare, and writes
-the file. `check` unpacks a file and repeats the comparison with the best moves.
+the file. `check` unpacks a file and repeats the comparison with the best moves, for the
+positions with fewer than `--below-ply` stones if it is given.
 
 A table file is a 32-byte header and one range-coded payload. Integers are little-endian.
 
@@ -188,7 +189,9 @@ end where its last value ends, or fails the checksum.
 `engines/solved/tables/5x5.poe2table` is the 5x5 table through 8 stones: 2,691,342 bytes,
 SHA-256 `1f669876dd502e90c85d9c7661051bf94caf05d24b2f19764f07a7cf39b9218e`. The browser
 package ships it as `poe2-table-5x5.bin` and analyzes the 5x5 board with it
-([wasm.md](wasm.md#board-sizes)). The test `solved_table_5x5` runs `check` on it.
+([wasm.md](wasm.md#board-sizes)). The test `solved_table_5x5` runs `check` on it: in full in
+the release build, and below 6 stones in the debug build, which takes 9 seconds to unpack it
+and would take 35 for the full comparison.
 
 It came from the commands above. To make it again:
 

@@ -181,6 +181,8 @@ set_tests_properties(runner_opening_corpus_holdout_golden PROPERTIES
   FIXTURES_REQUIRED opening_corpus_generation
 )
 
+# The unoptimized debug build fits and searches with a tenth of the nodes, through the same code,
+# so that the release build alone pays for the full budget.
 add_test(
   NAME runner_balanced_openings_reproducible
   COMMAND ${CMAKE_COMMAND}
@@ -188,6 +190,7 @@ add_test(
           -DENGINE=$<TARGET_FILE:poe2_minimax>
           -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
           -DTEST_ROOT=${CMAKE_BINARY_DIR}/balanced-openings-test
+          -DNODES=$<IF:$<CONFIG:Debug>,200,2000>
           -P ${PROJECT_SOURCE_DIR}/tests/balanced_openings_test.cmake
 )
 set_tests_properties(runner_balanced_openings_reproducible PROPERTIES TIMEOUT 120)
@@ -199,6 +202,7 @@ add_test(
           -DENGINE=$<TARGET_FILE:poe2_minimax>
           -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
           -DTEST_ROOT=${CMAKE_BINARY_DIR}/plausible-openings-test
+          -DNODES=$<IF:$<CONFIG:Debug>,200,2000>
           -P ${PROJECT_SOURCE_DIR}/tests/plausible_openings_test.cmake
 )
 set_tests_properties(runner_plausible_openings_reproducible PROPERTIES TIMEOUT 120)

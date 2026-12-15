@@ -390,10 +390,10 @@ int Table<N>::remaining_margin(const Position& position) const noexcept {
 }
 
 template <int N>
-std::uint64_t Table<N>::count_unlike_children() const noexcept {
+std::uint64_t Table<N>::count_unlike_children(int below_ply) const noexcept {
   const Rules<N>& rules = Rules<N>::instance();
   std::uint64_t unlike = 0;
-  for (int ply = 0; ply < last_ply(); ++ply) {
+  for (int ply = 0; ply < std::min(below_ply, last_ply()); ++ply) {
     const auto mover = static_cast<std::size_t>(ply % 2);
     const std::span<const std::int8_t> ply_values = values(ply);
     std::size_t index = 0;
