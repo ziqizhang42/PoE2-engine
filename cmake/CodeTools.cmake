@@ -63,12 +63,24 @@ if(POE2_CLANG_FORMAT AND POE2_FORMAT_FILES)
 endif()
 
 if(POE2_CLANG_TIDY AND POE2_TIDY_FILES)
-  add_custom_target(tidy
-    COMMAND ${POE2_CLANG_TIDY} -p ${CMAKE_BINARY_DIR} ${POE2_TIDY_FILES}
-    COMMENT "Running clang-tidy"
-    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-    VERBATIM
-  )
+  # One command a file lets the build tool run them in parallel. Their outputs are symbolic, so
+  # every file is checked on every run, as it was when one command checked them all.
+  set(POE2_TIDY_OUTPUTS)
+  foreach(POE2_TIDY_FILE IN LISTS POE2_TIDY_FILES)
+    file(RELATIVE_PATH POE2_TIDY_NAME "${PROJECT_SOURCE_DIR}" "${POE2_TIDY_FILE}")
+    set(POE2_TIDY_OUTPUT "${CMAKE_BINARY_DIR}/tidy/${POE2_TIDY_NAME}")
+    add_custom_command(
+      OUTPUT "${POE2_TIDY_OUTPUT}"
+      COMMAND ${POE2_CLANG_TIDY} --quiet -p ${CMAKE_BINARY_DIR} ${POE2_TIDY_FILE}
+      COMMENT "clang-tidy ${POE2_TIDY_NAME}"
+      WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+      VERBATIM
+    )
+    set_source_files_properties("${POE2_TIDY_OUTPUT}" PROPERTIES SYMBOLIC TRUE)
+    list(APPEND POE2_TIDY_OUTPUTS "${POE2_TIDY_OUTPUT}")
+  endforeach()
+
+  add_custom_target(tidy DEPENDS ${POE2_TIDY_OUTPUTS})
 
   add_custom_target(tidy-fix
     COMMAND ${POE2_CLANG_TIDY} --fix -p ${CMAKE_BINARY_DIR} ${POE2_TIDY_FILES}

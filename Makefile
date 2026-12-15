@@ -32,6 +32,7 @@ EXACT_STRESS_GAMES ?= 1500
 EXACT_STRESS_FIRST_EMPTIES ?= 16
 TSAN_STRESS_GAMES ?= 10
 EXACT_STRESS_THREADS ?= 1 4
+TEST_JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 .PHONY: configure build test format format-check tidy tidy-fix fix check full-check exact-stress tsan-check ready clean debug release release-package release-verify training-test train-plan train-validate train-status train-run train-iteration train-comparison wasm-configure wasm-build wasm-test require-clean git-configure git-build git-test require-base require-eval-engines eval-gate eval-smoke
 
@@ -45,7 +46,7 @@ build: configure
 	cmake --build --preset $(PRESET)
 
 test: build
-	ctest --preset $(PRESET)
+	ctest --preset $(PRESET) --parallel $(TEST_JOBS)
 
 format: configure
 	cmake --build --preset $(PRESET) --target format
@@ -75,10 +76,11 @@ full-check:
 # Once for each number of threads: a helper storing a reduced score unmarked fails only with threads.
 exact-stress:
 	$(MAKE) build PRESET=release
-	for threads in $(EXACT_STRESS_THREADS); do \
+	pids=; for threads in $(EXACT_STRESS_THREADS); do \
 	  build/release/tests/poe2_exact_stress $(EXACT_STRESS_GAMES) $(EXACT_STRESS_FIRST_EMPTIES) \
-	    $$threads || exit 1; \
-	done
+	    $$threads & pids="$$pids $$!"; \
+	done; \
+	status=0; for pid in $$pids; do wait $$pid || status=1; done; exit $$status
 
 # The tests where threads share a table, built with ThreadSanitizer, which fails a run that races.
 tsan-check:
@@ -179,7 +181,7 @@ git-build: git-configure
 	cmake --build $(GIT_BUILD_DIR)
 
 git-test: git-build
-	ctest --test-dir $(GIT_BUILD_DIR) --output-on-failure
+	ctest --test-dir $(GIT_BUILD_DIR) --output-on-failure --parallel $(TEST_JOBS)
 
 eval-gate: require-base require-eval-engines git-test
 	$(GIT_BUILD_DIR)/runner/poe2_runner eval \
