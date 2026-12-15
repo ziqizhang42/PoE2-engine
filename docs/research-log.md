@@ -4,6 +4,107 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-15: is MCTS's net at its capacity, and does a policy of line patterns lift it?
+
+Its policy was, and line patterns lift it. Design `mcts-v1`'s policy (84 weights: a square class
+and two gain weights in each phase) is far short of what `mcts3/g000`'s games can teach; its value
+is not, on positions like those games'. Design `mcts-v2` adds to the policy one weight per phase for
+each line pattern with an empty square marked, and `mcts4/g000`, trained on exactly
+`mcts3/g000`'s games, won its gate against `mcts2/g000` with 58.3% where `mcts3/g000` had 54.0%,
+and beat `mcts3/g000` with 57.7% in a direct match.
+
+**The probe.** Models were fitted by hand on the train split of `mcts3/g000`'s corpus (341,625
+positions, `mcts2/g000`'s games at 4 to 10 points with 12 temperature plies) and measured on its
+test split and on the test split of a different corpus, `mcts2/g000`'s games from mixed starts at
+5.5 points (`build/mcts-pipeline/v1/start/`, the 2026-12-11 entry's C), with the trainer's
+count-weighted losses. The rules were set before the fits: the net is at capacity if no model beats
+it by 0.025 in policy cross-entropy and 0.005 in value log loss on `mcts3`'s test positions, and
+short of it at 0.05 or 0.01, if the model fits the train split no better than the test split.
+
+- `m0`: `mcts-v1`'s policy refitted (84 weights), and `mcts3/g000` itself.
+- `m1`: plus one weight for each marked line pattern at the line knots 0, 28, and 49, interpolated
+  by ply, summed over the lines through the square (3 × 3,573).
+- `m1p`: the same with one weight per phase (7 × 3,573), which needs no interpolation.
+- `cnn`: a residual convolutional net of 6 blocks of 64 channels with a policy and a value head
+  (461,111 weights), trained 20 epochs, still improving at the last: a ceiling, not a candidate.
+
+Policy cross-entropy and top-move agreement on the test splits (the visits' own entropy is 1.814
+and 1.799):
+
+| Model | `mcts3` test | Mixed starts | Top move, `mcts3` | Top move, mixed |
+|---|---:|---:|---:|---:|
+| `mcts3/g000` (`mcts-v1`) | 2.4165 | 2.2290 | 40.7% | 50.6% |
+| `m0` refitted | 2.4164 | 2.2295 | 40.7% | 50.3% |
+| `m1` | 2.1922 | 2.1625 | 57.9% | 53.4% |
+| `m1p` | 2.1868 | 2.1748 | 56.7% | 51.7% |
+| `cnn` | 1.9985 | 1.9735 | 60.7% | 54.6% |
+
+The line patterns take 0.23 off the policy's loss, more than four times the threshold, with train
+and test losses alike (2.158 and 2.187 for `m1p`); the conv net takes 0.42. On a quarter and half
+of the train split `m1p` reached 2.1910 and 2.1886, so 10,000 games are enough for it. The values,
+in log loss on the same splits:
+
+| Model | `mcts3` test | Mixed starts |
+|---|---:|---:|
+| `mcts3/g000` | 0.2044 | 0.2431 |
+| `cnn`, on `mcts3`'s games | 0.2012 | 0.1264 |
+| `mcts-v1` refitted on both corpora | 0.2152 | 0.1237 |
+
+So the value is not short on positions like its own games, but it carries poorly to others, where
+the conv net trained on `mcts3`'s games alone does as well as `mcts-v1` refitted on both. Most of
+`mcts-v1`'s loss there is on a few positions far from even, where its value is linear in the margin
+(a second opinion, Gemini 4 Neon, counted 505 test positions holding 43.5% of it).
+
+**Per phase or interpolated.** The rule set before the probe made `m1p` the design if it came
+within 0.01 of `m1` on `mcts3`'s test positions, being simpler and faster to evaluate; it was
+0.005 better. `m1` was 0.012 better from mixed starts, which the second opinion took as reason to
+prefer it. Fitted on both corpora together, `m1p` was better on both (2.2003 and 2.1010 against
+2.2054 and 2.1037), and fitted on the mixed starts alone too (2.2399 and 2.1006 against 2.2441 and
+2.1056): `m1`'s advantage is in carrying narrow games to other positions, and `m1p`'s capacity wins
+once the games are varied. `mcts-v2` is `m1p` ([mcts.md](mcts.md#mcts-v2)).
+
+**The engine and the trainer.** A net of `mcts-v2` evaluates a position in 199 ns where one of
+`mcts-v1` takes 152 (the reference nets, release build). Adding each line's weights to its empty
+squares took 240 ns, and adding them to every square without a branch, which the second opinion
+suggested, 270; gathering each legal square's three or four weights after the scan is what
+`mcts-v2` does. Nets trained alike for 100 iterations searched 0.91 to 1.03 times the simulations
+a second of `mcts-v1`'s from the empty board to 10 stones and 0.79 after 20 (1 s searches, medians
+of 7), where the two nets' trees differ too. `mcts-v1`'s nets return the same searches as before
+and 0.993 to 1.003 of 637c275's simulations a second. The trainer's lookup of the policy weights
+(`embedding_bag`) spent 3 s of each step in its backward pass on the CPU; a sparse matrix product
+does the same in 0.09 s, so a fit of `mcts-v2` takes about as long as one of `mcts-v1`. Fits of
+`mcts-v2` continued to 2,000 iterations lowered the validation policy loss only 0.0006 below its
+value at 500, the recipes' setting, and the value loss 0.003 (L2 1e-6) and 0.006 (1e-7) below it.
+
+**The run.** `mcts4` is `mcts3` with design `mcts-v2`: same parent, seed, and settings, so its
+self-play replayed `mcts3/g000`'s games and its corpus and features are byte for byte
+`mcts3`'s. The net's validation policy loss is 2.155 where `mcts3/g000`'s is 2.385, its value
+0.2136 where `mcts3/g000`'s is 0.2145.
+
+| Match (100 ms a move, 7 points, `holdout-v3`) | Games | Score | 95% interval |
+|---|---:|---:|---:|
+| `mcts3/g000` against `mcts2/g000` (its gate) | 534 | 54.0% | 49.8–58.4% |
+| `mcts4/g000` against `mcts2/g000` (its gate) | 264 | 58.3% | 51.7–64.6% |
+| `mcts4/g000` against `mcts3/g000` | 222 | 57.7% | 52.7–62.8% |
+| `mcts3/g000` against minimax with `run2/g000` | 200 | 53.2% | 45.0–60.9% |
+| `mcts4/g000` against minimax with `run2/g000` | 200 | 59.8% | 51.3–67.4% |
+
+The gates stopped at their sequential bound, and the direct match ran at the gate's settings to
+the same bound (+113 normalized Elo estimated). Both matches against minimax played the same 100
+openings (seed 1) with both sides swapped, `mcts3/g000`'s on 0.18.0's build and `mcts4/g000`'s on
+the run's (a428ce2), where minimax is the same; none of these three matches is in the ledger.
+
+Conclusion: at 10,000 games the policy was the net's limit, and `mcts-v2` lifts it. Against
+minimax with its built-in net at 100 ms a move, `mcts4/g000` is the first MCTS whose interval lies
+above even, though 200 games only just show it (`mcts2/g000` scored 56.0%, 48.6–63.9%, at 5.5
+points on `holdout-v2`, and `mcts3/g000` 53.2%). The value is the next limit, not on the positions
+of the net's own games but away from them, where `mcts-v1`'s value narrows (the 2026-12-11 entry)
+and a richer value trained on the same games did as well as `mcts-v1` trained on varied ones. The
+next candidates are varied data for `mcts-v2`, which kept `mcts-v1`'s value from narrowing, and a
+value that does not grow linearly with the margin. The scripts and results are in
+`build/mcts-capacity/` (the probe), `build/mcts-v2/` (timing and fits), and `build/mcts4/`
+(matches).
+
 ## 2026-12-15: do the v3 books tell engines apart as fast as the v2 books?
 
 Yes, as far as 4,000 games can tell: in normalized Elo the v2 and v3 books separate two engines
