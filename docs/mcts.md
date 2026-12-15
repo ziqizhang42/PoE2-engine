@@ -443,13 +443,16 @@ against the one before: [mcts-training.md](mcts-training.md).
 
 ## Speed
 
-With its built-in net, PUCT runs 1.02 million simulations a second on one thread after `d4 c3`
-and 1.06 million after 10 stones, and UCB1 with random playouts 1.55 and 1.44 million (the release
-build on the development machine, searches of one second, 64 MiB tree, 2026-12-14; 0.17.0 ran
-0.52, 0.54, 1.01, and 1.00 million, with the same results at a fixed number of simulations). Two,
-four, and eight threads with the net run 1.32, 1.93, and 2.34 million after `d4 c3` and 1.42, 2.10,
-and 2.45 million after 10 stones, 1.3, 1.9 to 2.0, and 2.3 times one thread on the same 256 MiB
-tree ([research log](research-log.md), 2026-12-14).
+With its built-in net, `mcts4/g000`, PUCT runs 0.85 million simulations a second on one thread after
+`d4 c3` and 1.08 million after 10 stones, and UCB1 with random playouts 1.68 and 1.87 million (the
+release build on the development machine, searches of one second against 7 points, 64 MiB tree,
+2026-12-15). `mcts2/g000`, the built-in net through 0.18.0, runs 1.11 and 1.15 million in the same
+runs: an `mcts-v2` net reads a position in 1.3 times as long ([`mcts-v2`](#mcts-v2)). Two, four, and
+eight threads with the built-in net run 1.11, 1.70, and 2.12 million after `d4 c3` and 1.42, 2.06,
+and 2.36 million after 10 stones, 1.3, 1.9 to 2.0, and 2.2 to 2.5 times one thread on the same 256
+MiB tree. 0.17.0 ran 0.52, 0.54, 1.01, and 1.00 million with `mcts2/g000` and random playouts, with
+the same results at a fixed number of simulations ([research log](research-log.md), 2026-12-14 and
+2026-12-15).
 
 Earlier, on 2026-12-09, the release build ran 0.61 to 0.83 million simulations a second on one
 thread with playouts. With minimax's net as its value it ran 0.23 to 0.34 million from the empty

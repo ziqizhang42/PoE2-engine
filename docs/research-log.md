@@ -4,6 +4,45 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-15: does 0.19.0 search as fast as 0.18.0?
+
+Minimax and random playouts, yes; MCTS with a net of the earlier design, yes apart from 0.4% in
+Chromium. 0.19.0's speed as a share of 0.18.0's, in 1 s searches on new engines after `d4 c3` and
+after 10 stones, from the released 0.18.0 package and 0.19.0's from `make release-verify` at
+20c31dd:
+
+- **Minimax, one thread:** Chromium 151 (11 rounds) 1.000 and 0.994 with 0.18.0 timed first, 0.996
+  and 0.992 second; WebKit 26.5 1.022 and 1.006 first, 1.000 and 0.988 second; Firefox 153 (Mozilla
+  build, 8 sessions of each) 1.004 and 1.002; Firefox 162 (4 sessions, which ranged 2.5% apart)
+  0.993 and 0.993; Node 24 0.99 to 1.01. In the package minimax returns what 0.18.0 returns (four
+  sets of options of `build/release-0.19.0/same.mjs`).
+- **Random playouts:** 1.000 to 1.015 in Chromium, WebKit, Firefox 153, and Node.
+- **PUCT with `mcts2/g000`**, 0.18.0's built-in net, which 0.19.0 runs when it is given as `net`:
+  level in WebKit (0.997 to 1.005), Firefox 153 (0.997 and 1.009), Node (0.995 to 1.004), and
+  natively (0.993 to 1.003), and 0.995 to 0.999 in Chromium in 8 of 8 comparisons, where 0.18.0
+  against a copy of itself in the same runs gave 0.999 to 1.001. With the net given to both
+  packages, so that both load it the same way, 0.19.0 ran 0.995 to 1.000 of 0.18.0's. The cause was
+  not looked for: the search code is the same, and the net's evaluation now dispatches on its design
+  among three variants, which natively costs nothing measurable. The owner chose to release with
+  it. Given that net, the package returns what 0.18.0 returned at 20,000 visits (win rate, visits,
+  principal variation, and progress reports), apart from the depth's two decimals.
+
+The new built-in net, `mcts4/g000`, runs 0.58M to 0.60M simulations a second after `d4 c3` in the
+browsers and Node, 0.80 of `mcts2/g000`'s, and 0.71M to 0.73M after 10 stones, 0.95 to 0.99 of
+it; natively 0.85M and 1.08M against 1.11M and 1.15M. Four threads with it ran 1.39M and 1.66M in
+Chromium and 1.28M and 1.57M in WebKit. Its policy concentrates the search: after `d4 a1 c4`,
+20,000 simulations reach an average depth of 5.60 against `mcts2/g000`'s 3.24, and for 202
+openings of `holdout-v3` (every 20th) the package in Node returned the native engine's best move,
+principal variation, and win rate every time. An MCTS engine with it needs no more memory than with
+`mcts2/g000` (19 MiB with `hashMb: 16`, 68 MiB with the default 64, 22 MiB on 4 threads with 16),
+within what `index.mjs` makes (32, 80, and 38 MiB).
+
+The release checks passed: native debug and release tests, the exactness check on one and four
+threads, the training tests, the package's smoke test, CI's check job in the local container, the
+browsers' checks, MCTS task, and stop job (Chromium, Firefox, WebKit, isolated and not, at 5.5
+points, which the harness's expectations name), the Vite site that imports every net, and Firefox
+162 on 256 threads. The scripts and results are in `build/release-0.19.0/`.
+
 ## 2026-12-15: is MCTS's net at its capacity, and does a policy of line patterns lift it?
 
 Its policy was, and line patterns lift it. Design `mcts-v1`'s policy (84 weights: a square class
