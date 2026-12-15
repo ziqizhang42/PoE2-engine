@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Runner and engines
+
+- The runner no longer dies when an engine it asks who it is (at the start of an evaluation, a
+  gate, or an opening book) exits on the first `quit` before the runner sends its second: on a busy
+  machine the engine could win that race, and the runner ended by SIGPIPE without a message, about
+  once in 70 runs of the tests in parallel.
+
+### Solved boards
+
+- `poe2_solved_table check` takes `--below-ply <n>`, which compares only the positions with fewer
+  than n stones with their best moves.
+
+### Checks
+
+- `make check` runs the tests in parallel, as many as the machine has cores (`TEST_JOBS`), and
+  clang-tidy one file a core: on the development machine it takes 61 s in the debug build, where
+  it took about 6.5 minutes. The debug build plays smaller versions of its four slowest tests (10
+  `exact_stress_short` games instead of 40, opening books searched with 200 nodes instead of
+  2,000, and the 5x5 table compared below 6 stones), and the release build plays them in full.
+  `make exact-stress` plays its two thread counts at once.
+- CI runs on branch pushes that change what it checks, never on tags, cancels a run that a newer
+  push replaces, keeps a compiler cache, and builds the browser package only when what goes into
+  it changes.
+
 ## 0.19.0 - 2026-12-15 · net run2/g000 · mcts net mcts4/g000
 
 MCTS has a new built-in net, `mcts4/g000` (`245f1b2e9421`), the first of a new design, `mcts-v2`, whose policy also reads the pattern of stones on each line through a square. It learned from the same games as `mcts3/g000`, and at 100 ms a move on `holdout-v3` at 7 points it beat 0.18.0's net, `mcts2/g000`, with 58.3% in its gate (264 games, 95% interval 51.7% to 64.6%), and scored 59.8% against minimax with its built-in net (200 games, 51.3% to 67.4%), the first MCTS whose interval against minimax lies above even ([research log](docs/research-log.md), 2026-12-15). Minimax and its net, `run2/g000`, are unchanged: minimax returns 0.18.0's results and searches as fast natively and in Chromium 151, Firefox 153 and 162, WebKit 26.5, and Node 24. Nets of the earlier MCTS designs return what they returned, at 0.18.0's speed natively and in Firefox, WebKit, and Node, and 0.4% slower in Chromium. The new net's search runs 0.80 of `mcts2/g000`'s simulations a second after `d4 c3` and 0.95 to 0.99 after 10 stones, about 0.58M to 0.73M on one thread in the browsers ([research log](docs/research-log.md), 2026-12-15). The net's gate is this release's one gated change, so it was compared with 0.18.0 by that gate alone.
