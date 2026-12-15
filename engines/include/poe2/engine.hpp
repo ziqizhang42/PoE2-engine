@@ -45,10 +45,17 @@ struct CompletedSearchIteration {
                                    const CompletedSearchIteration&) = default;
 };
 
+// Hundredths of a depth, for engines whose depth is an average.
+inline constexpr std::uint64_t kHundredthsPerDepth = 100;
+
 struct EngineResult {
   std::optional<Move> best_move;
   std::optional<Score> score;
   int depth = 0;
+  // From an engine whose depth is an average, as MCTS's is (its simulations' mean depth), that
+  // average in hundredths, rounded down. Info lines give it with two decimals in place of `depth`,
+  // which is its whole part.
+  std::optional<std::uint64_t> depth_hundredths;
   // The most moves from the root the search looked, from an engine whose search goes deeper in
   // some lines than `depth` says (UCI's seldepth).
   std::optional<int> selective_depth;

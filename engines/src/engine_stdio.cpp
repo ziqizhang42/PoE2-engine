@@ -13,6 +13,14 @@ namespace poe2::engine_stdio {
 
 namespace {
 
+// A count of hundredths as a number with two decimals: 342 as "3.42", 7 as "0.07".
+[[nodiscard]] std::string two_decimals(std::uint64_t hundredths) {
+  constexpr std::uint64_t kTenths = 10;
+  const std::uint64_t fraction = hundredths % engine::kHundredthsPerDepth;
+  return std::to_string(hundredths / engine::kHundredthsPerDepth) +
+         (fraction < kTenths ? ".0" : ".") + std::to_string(fraction);
+}
+
 [[nodiscard]] std::optional<std::uint64_t> parse_positive_u64(std::string_view text) noexcept {
   std::uint64_t value = 0;
   const char* begin = text.data();
@@ -135,7 +143,10 @@ std::optional<std::string> format_result_fields(const EngineResult& result) {
   }
 
   std::string info;
-  if (result.depth != 0) {
+  if (result.depth_hundredths.has_value()) {
+    info += " depth ";
+    info += two_decimals(*result.depth_hundredths);
+  } else if (result.depth != 0) {
     info += " depth ";
     info += std::to_string(result.depth);
   }

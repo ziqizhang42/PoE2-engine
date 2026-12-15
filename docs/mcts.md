@@ -282,16 +282,16 @@ While it searches, the engine reports what it would answer if it stopped: after 
 makes another move the most visited (the first included), and after a simulation when 500 ms have
 passed since the start or the last report, checked every 64 simulations. The reports only read
 the tree, so they change no search. After the search it reports two lines before `bestmove`.
-From the empty board with `go nodes 100000` and `--selection ucb1 --value playout`, 69 reports,
+From the empty board with `go nodes 100000` and `--selection ucb1 --value playout`, 56 reports,
 of which the first three, then the last two lines:
 
 ```text
-info depth 1 seldepth 1 score -63 wdl 0 0 1000 nodes 1 pv g4
-info depth 1 seldepth 1 score 51 wdl 1000 0 0 nodes 3 pv a1
-info depth 1 seldepth 2 score 28 wdl 1000 0 0 nodes 50 pv f3 a3
+info depth 1.00 seldepth 1 score -66 wdl 0 0 1000 nodes 1 pv g4
+info depth 1.00 seldepth 1 score 48 wdl 1000 0 0 nodes 3 pv a1
+info depth 1.02 seldepth 2 score 25 wdl 1000 0 0 nodes 50 pv f3 a3
 ...
-info objective win value playout winrate 0.6189 meanmargin 17.95 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 reused 0 lowestmargin -303 highestmargin 329
-info depth 3 seldepth 5 score 18 wdl 619 0 381 nodes 100000 pv d4 e3 b5 e4 a1
+info objective win value playout winrate 0.5971 meanmargin 15.66 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 reused 0 lowestmargin -292 highestmargin 358
+info depth 3.77 seldepth 5 score 16 wdl 591 13 396 nodes 100000 pv d4 e4 d5 e5 a1
 bestmove d4
 ```
 
@@ -299,14 +299,15 @@ With `--selection ucb1 --net engines/minimax/nets/default.poe2net` (minimax's bu
 `run2/g000`), the last two:
 
 ```text
-info objective win value net winrate 0.7183 meanmargin 6.47 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 reused 0 lowestmargin -43.34375 highestmargin 43.8125
-info depth 9 seldepth 17 score 6 wdl 718 0 282 nodes 100000 pv d4 d3 e4 c4 c3 e5 d5 f3 b5 f4 d6 f5 f2 e3 d2 f6 g5
+info objective win value net winrate 0.5072 meanmargin 0.51 simulations 100000 treenodes 100001 treecapacity 5592405 prunings 0 reused 0 lowestmargin -40.375 highestmargin 48.9375
+info depth 9.02 seldepth 15 score 1 wdl 507 0 493 nodes 100000 pv d4 d5 c4 e4 c3 e5 c5 c6 e3 f3 c2 f2 b6 f4 a1
 bestmove d4
 ```
 
 In the reports and the line after the diagnostics, `depth` is the average number of moves from
 the root to where the search's simulations left the tree (the node each one added, or the node where it
-found no room or no move), rounded down, and `seldepth` the most, as Lc0 reports them. `score` is
+found no room or no move), with two decimals, rounded down, and `seldepth` the most. Lc0 reports
+both, `depth` as the average's whole part, which this engine reported through 0.18.0. `score` is
 the best move's mean final margin and `wdl` its wins, draws, and losses in thousandths, both for
 the side to move; a draw is a final margin of 0, which needs a whole-point handicap, or with the
 net value a position the net scores exactly at 0. `nodes` is the root's visits, which a new tree has one of for each

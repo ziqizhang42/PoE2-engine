@@ -141,6 +141,18 @@ TEST_CASE("engine stdio formats a selective depth and wins, draws, and losses", 
       poe2::engine_stdio::format_result_fields(poe2::engine_stdio::EngineResult{}).has_value());
 }
 
+TEST_CASE("engine stdio gives an average depth with two decimals", "[engine_stdio]") {
+  poe2::engine_stdio::EngineResult result{.depth = 3, .depth_hundredths = 342, .nodes = 99};
+  REQUIRE(poe2::engine_stdio::format_info_result(result) == "info depth 3.42 nodes 99");
+  result.depth_hundredths = 300;
+  REQUIRE(poe2::engine_stdio::format_info_result(result) == "info depth 3.00 nodes 99");
+  result.depth = 0;
+  result.depth_hundredths = 7;
+  REQUIRE(poe2::engine_stdio::format_info_result(result) == "info depth 0.07 nodes 99");
+  result.depth_hundredths = 50;
+  REQUIRE(poe2::engine_stdio::format_info_result(result) == "info depth 0.50 nodes 99");
+}
+
 namespace {
 
 class HandicapEngine final : public poe2::engine_stdio::Engine {

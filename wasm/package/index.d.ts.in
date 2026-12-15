@@ -109,7 +109,8 @@ export interface AnalysisSuccess {
   readonly lines: readonly AnalysisLine[];
   /**
    * On the 3x3 and 5x5 boards, the number of empty squares. With MCTS, the average number of moves
-   * from the position to where its simulations left the tree, rounded down (Lc0's depth).
+   * from the position to where its simulations left the tree, rounded down to two decimals, so
+   * not always a whole number (Lc0's depth, which is the whole part).
    */
   readonly completedDepth: number;
   /**

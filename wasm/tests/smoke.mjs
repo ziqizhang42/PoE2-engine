@@ -268,7 +268,7 @@ policyThreads.dispose();
 // with random playouts, which give a mean margin too. A search with a simulation limit gives what
 // the native engine gives: `poe2_mcts --selection ucb1 --value playout` with `go nodes 20000`
 // after `position startpos handicap 11 moves d4 a1 c4` plays e4 with Player 2's win rate 0.3027
-// and mean margin -28.30, depth 3, seldepth 4, and the principal variation e4 f2 c3 c1, after 29
+// and mean margin -28.30, depth 3.05, seldepth 4, and the principal variation e4 f2 c3 c1, after 29
 // progress lines, the last at 11359 simulations. Evaluations and win rates are Player 1's.
 const playouts = { wasmUrl: wasmPath, search: "mcts", evaluator: "random-playouts" };
 const mcts = await createEngine(playouts);
@@ -282,7 +282,7 @@ assert.equal(mctsResult.bestMove, "e4");
 assert.deepEqual(mctsResult.principalVariation, ["e4", "f2", "c3", "c1"]);
 assert.deepEqual(
   [mctsResult.nodes, mctsResult.completedDepth, mctsResult.selectiveDepth, mctsResult.exact],
-  [20000, 3, 4, false],
+  [20000, 3.05, 4, false],
 );
 assert.equal(mctsResult.evaluationHalfPoints, 28);
 assert(Math.abs(mctsResult.lines[0].winRate - (1 - 0.3027)) < 0.00005);

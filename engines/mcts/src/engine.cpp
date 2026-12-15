@@ -47,6 +47,7 @@ engine::EngineResult engine_result(const SearchResult& result, const Search& sea
       .principal_variation = result.principal_variation,
   };
   if (result.simulations > 0) {
+    engine_result.depth_hundredths = result.average_depth_hundredths;
     engine_result.selective_depth = result.selective_depth;
   }
   if (!result.root_moves.empty()) {

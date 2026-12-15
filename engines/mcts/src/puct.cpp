@@ -230,6 +230,7 @@ class PuctSearch final {
                         .prunings = prunings_};
     if (simulations_ > 0) {
       result.average_depth = static_cast<double>(depth_sum_) / static_cast<double>(simulations_);
+      result.average_depth_hundredths = depth_sum_ * engine::kHundredthsPerDepth / simulations_;
       result.selective_depth = static_cast<int>(selective_depth_);
     }
     const Children children = children_now(0);

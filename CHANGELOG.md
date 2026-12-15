@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### MCTS
+
+- MCTS reports its depth, the average depth of its simulations in the tree, with two decimals,
+  rounded down, where it reported the whole part: `poe2_mcts`'s `info depth 3.24` and the browser
+  package's `completedDepth` of 3.24 (both computed from whole counts, so the same on every
+  device), from which a site can show progress toward the next depth. Minimax's depth stays a whole
+  number, and `go depth` and `maxDepth` still stop the search once the average reaches the whole
+  depth asked for ([docs/mcts.md](docs/mcts.md#output), [docs/wasm.md](docs/wasm.md)).
+
 ### Training
 
 - A recipe whose gate or comparison names an opening book balanced for another handicap is

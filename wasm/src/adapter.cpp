@@ -140,7 +140,7 @@ void set_best_line_aliases(AnalysisSuccess& success) {
 [[nodiscard]] AnalysisSuccess make_success(const minimax::AnalysisResult& result,
                                            Player root_player, int handicap_half_points) {
   AnalysisSuccess success{
-      .completed_depth = result.completed_depth,
+      .completed_depth = static_cast<double>(result.completed_depth),
       .nodes = result.nodes,
   };
   const Score handicap_shift = kReferenceHandicapHalfPoints - handicap_half_points;
@@ -193,7 +193,7 @@ template <int N>
                                                   const AnalysisRequest& request) {
   const bool player_one_to_move = position.side_to_move() == 0;
   AnalysisSuccess success{
-      .completed_depth = solved::Rules<N>::kCellCount - position.ply(),
+      .completed_depth = static_cast<double>(solved::Rules<N>::kCellCount - position.ply()),
       .nodes = analysis.nodes,
   };
   const std::size_t line_count =
@@ -324,7 +324,8 @@ template <int N>
                                                 const Position& position, int multi_pv,
                                                 bool margins) {
   AnalysisSuccess success{
-      .completed_depth = static_cast<int>(result.average_depth),
+      .completed_depth = static_cast<double>(result.average_depth_hundredths) /
+                         static_cast<double>(engine::kHundredthsPerDepth),
       .selective_depth = result.selective_depth,
       .nodes = result.reused_visits + result.simulations,
   };

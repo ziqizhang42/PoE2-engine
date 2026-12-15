@@ -600,7 +600,8 @@ TEST_CASE("WASM adapter analyzes the 7x7 board with MCTS's random playouts when 
   REQUIRE(expected.best_move.has_value());
   REQUIRE(poe2::parse_move(result.best_move) == expected.best_move);
   REQUIRE(result.principal_variation.size() == expected.principal_variation.size());
-  REQUIRE(result.completed_depth == static_cast<int>(expected.average_depth));
+  // The average depth to two decimals, rounded down, as the native engine's info lines give it.
+  REQUIRE(result.completed_depth == static_cast<double>(expected.average_depth_hundredths) / 100.0);
   REQUIRE(result.completed_depth >= 1);
   REQUIRE(result.selective_depth == expected.selective_depth);
   REQUIRE(result.selective_depth >= static_cast<int>(result.principal_variation.size()));
@@ -752,7 +753,8 @@ TEST_CASE("WASM adapter's MCTS searches by PUCT with the built-in MCTS net by de
   };
   const poe2::mcts::SearchResult expected = direct(poe2::mcts::built_in_net());
   REQUIRE(poe2::parse_move(result.best_move) == expected.best_move);
-  REQUIRE(result.completed_depth == static_cast<int>(expected.average_depth));
+  // The average depth to two decimals, rounded down, as the native engine's info lines give it.
+  REQUIRE(result.completed_depth == static_cast<double>(expected.average_depth_hundredths) / 100.0);
   REQUIRE(result.selective_depth == expected.selective_depth);
   const poe2::mcts::RootMove& best = expected.root_moves.front();
   REQUIRE(result.lines.front().visits == best.visits);

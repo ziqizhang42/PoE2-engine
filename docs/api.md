@@ -170,6 +170,7 @@ the average depth of its simulations, which stops a search that has one of the o
 one's root by moves the tree holds, so the visits it reuses count toward `go nodes`, until
 `newgame` or with `--tree-reuse off` ([mcts.md](mcts.md#tree-reuse)).
 While it searches it sends `info` lines of what it would answer then, whenever another move
-becomes the most visited and at least every 500 ms. Its `info` lines add two fields minimax's
-lacks: `seldepth <n>` after `depth`, and `wdl <win> <draw> <loss>` after `score`, the best move's
-results in thousandths for the side to move, as Lc0 sends them ([mcts.md](mcts.md#output)).
+becomes the most visited and at least every 500 ms. Its `info` lines give `depth` with two
+decimals, the average depth of its simulations rounded down (`depth 3.24`), and add two fields
+minimax's lacks: `seldepth <n>` after `depth`, and `wdl <win> <draw> <loss>` after `score`, the best
+move's results in thousandths for the side to move, as Lc0 sends them ([mcts.md](mcts.md#output)).

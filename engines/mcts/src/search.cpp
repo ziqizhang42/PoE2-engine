@@ -215,6 +215,7 @@ class TreeSearch final {
       result.lowest_margin = half_points(load(lowest_margin_));
       result.highest_margin = half_points(load(highest_margin_));
       result.average_depth = static_cast<double>(depth_sum_) / static_cast<double>(simulations_);
+      result.average_depth_hundredths = depth_sum_ * engine::kHundredthsPerDepth / simulations_;
       result.selective_depth = static_cast<int>(selective_depth_);
     }
 

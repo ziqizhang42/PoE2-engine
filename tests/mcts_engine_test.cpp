@@ -224,13 +224,17 @@ TEST_CASE("mcts engine returns the search's move, margin, and line", "[mcts][eng
   REQUIRE(result.nodes == 300);
   REQUIRE(result.depth == static_cast<int>(expected.average_depth));
   REQUIRE(result.depth >= 1);
+  // The info lines give the average depth to two decimals, rounded down.
+  REQUIRE(result.depth_hundredths == expected.average_depth_hundredths);
+  REQUIRE(expected.average_depth_hundredths ==
+          static_cast<std::uint64_t>(expected.average_depth * 100.0));
   REQUIRE(result.selective_depth == expected.selective_depth);
   REQUIRE(result.win_draw_loss.has_value());
   REQUIRE_FALSE(result.exact);
   REQUIRE(result.principal_variation == expected.principal_variation);
   REQUIRE(lines ==
           expected_info(search, poe2::Position{}, poe2::engine::EngineLimits{.nodes = 300}));
-  REQUIRE(lines.front().starts_with("depth 1 seldepth 1 score "));
+  REQUIRE(lines.front().starts_with("depth 1.00 seldepth 1 score "));
   search.new_game();
   const std::optional<poe2::Move> first =
       search.search(poe2::Position{}, poe2::engine::EngineLimits{.nodes = 1}).best_move;
@@ -299,13 +303,13 @@ TEST_CASE("mcts engine plays through the stdio protocol", "[mcts][engine]") {
   REQUIRE(text.contains("\nid objective win\nid value net\nid net "));
   REQUIRE(text.contains("\npoe2ok\nreadyok\n"));
   REQUIRE(text.contains("\ninfo objective win value net winrate "));
-  REQUIRE(text.contains("\ninfo depth 1 seldepth 1 score "));
+  REQUIRE(text.contains("\ninfo depth 1.00 seldepth 1 score "));
   REQUIRE(text.contains(" wdl "));
   REQUIRE(text.contains(" nodes 300 pv "));
   REQUIRE(text.contains("\ninfo error mcts_requires_nodes_or_movetime\n"));
   REQUIRE(text.contains("\nbestmove a1\n"));
   // A depth stops a search with a limit once its simulations reach it on average.
-  REQUIRE(text.contains("\ninfo depth 2 seldepth "));
+  REQUIRE(text.contains("\ninfo depth 2.00 seldepth "));
   REQUIRE_FALSE(text.contains(" nodes 1000000 "));
 }
 

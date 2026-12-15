@@ -258,6 +258,9 @@ struct SearchResult {
   // are Lc0's depth and seldepth.
   double average_depth = 0.0;
   int selective_depth = 0;
+  // average_depth in hundredths, rounded down. It is computed from the counts in integers, so the
+  // engine's reports and the browser package give the same two decimals on every device.
+  std::uint64_t average_depth_hundredths = 0;
   // The lowest and highest final margins of the search's simulations, for player one, in
   // half-points. PUCT keeps none, and gives 0.
   double lowest_margin = 0.0;

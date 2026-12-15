@@ -134,8 +134,10 @@ struct AnalysisSuccess {
   std::optional<Score> evaluation_half_points = 0;
   std::vector<std::string> principal_variation;
   std::vector<AnalysisLine> lines;
-  // With MCTS, the average depth of its simulations in the tree, rounded down.
-  int completed_depth = 0;
+  // The last depth the search completed, a whole number. With MCTS, the average depth of its
+  // simulations in the tree, rounded down to two decimals, as the native engine's info lines give
+  // it.
+  double completed_depth = 0.0;
   // MCTS's deepest simulation in the tree; the other searches have none.
   std::optional<int> selective_depth;
   std::uint64_t nodes = 0;
