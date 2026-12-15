@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.20.0 - 2026-12-15 · net run2/g000 · mcts net mcts4/g000
+
+An engine created with `search: "mcts"` may report a line for every move it visited, `multiPv` up to 49 on the 7x7 board, so a site can choose which to show. No search changed: minimax and MCTS return 0.19.0's results with the same nets. The runner no longer dies when an engine it asks who it is exits quickly, and the checks take a fraction of their time: `make check` about a minute where it took about 6.5, and a clang-tidy warning now fails it. There is no gated change, so the release was compared with 0.19.0 by the same results alone.
 
 ### Browser package
 
