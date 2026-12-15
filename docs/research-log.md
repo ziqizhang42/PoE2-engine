@@ -4,6 +4,63 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-15: do the v3 books tell engines apart as fast as the v2 books?
+
+Yes, as far as 4,000 games can tell: in normalized Elo the v2 and v3 books separate two engines
+2.2 and 2.5 times as strongly as the rule-generated books, so a gate on either needs about a fifth
+of the games for the same certainty. The v3 books get there with fewer pairs won twice and many
+pairs of a win and a draw, which draws at 7 points allow. Their plausible openings are quieter than
+their random ones but not measurably slower. This answers the question the 2026-12-14 entry on the
+v3 books left open.
+
+The same two engines played each generation's development book: minimax 0.18.0 (build
+`000355-1f897d41aea9`) with `run2/g000` against itself with `run1/g002`, the net `run2/g000`
+replaced, at 600,000 nodes a move (about 100 ms), 4,000 games in 2,000 side-swapped pairs, each on
+a different opening, nothing in the ledger. A fixed node count makes each game the same whatever
+the machine's load. Minimax plays the same moves at every handicap, so the rule-generated book at
+5.5 and at 7 points is the same 4,000 games scored to each.
+
+| | `development.txt`, 5.5 | `development.txt`, 7 | `development-v2`, 5.5 | `development-v3`, 7 |
+|---|---:|---:|---:|---:|
+| Pairs won twice by one net | 6.8% | 3.6% | 27.1% | 12.8% |
+| Pairs of a win and a draw | — | 7.0% | — | 31.4% |
+| Pairs of a win each | 93.2% | 88.2% | 73.0% | 50.4% |
+| Pairs of two draws | — | 1.1% | — | 5.3% |
+| First player's wins and draws | 63.9% | 54.1%, 4.6% | 51.7% | 42.0%, 21.0% |
+| First player's score | 63.9% | 56.4% | 51.7% | 52.5% |
+| `run2/g000`'s score | 51.4% | 51.2% | 56.1% | 56.0% |
+| Normalized Elo (95% interval, bootstrap of pairs) | 27 (16–36) | 25 (14–35) | 60 (49–70) | 67 (57–78) |
+| First player's final lead after the handicap, mean ± sd, points | +3.0 ± 8.7 | +1.5 ± 8.7 | +0.0 ± 2.3 | +0.1 ± 1.8 |
+| Games ending within 1 point of even | 9% | 15% | 33% | 61% |
+
+A pair of a win and a draw is 1.5 to 0.5, half as far from even as a pair won twice, so counting
+it as half, 28.5% of the v3 book's pairs were decided against 27.1% of the v2 book's. The v3 book's
+normalized Elo exceeds the v2 book's by 7 (95% interval -8 to +22), no difference at this size. The
+games a gate needs for the same certainty go as the inverse square of the normalized Elo: 20 on the
+v2 book and 16 on the v3 book for every 100 on the rule-generated book at 5.5 points. Moving that
+book to 7 points does not help (116): its openings stay lopsided, and only the mean lead moves.
+
+Within `development-v3`, by the source of the opening:
+
+| | plausible, 829 pairs | random, 1,138 pairs |
+|---|---:|---:|
+| Pairs won twice | 11.3% | 13.7% |
+| Pairs of a win and a draw | 31.4% | 31.2% |
+| Pairs of two draws | 8.0% | 3.3% |
+| Games drawn | 23.6% | 18.9% |
+| Final lead's sd, points | 1.6 | 2.0 |
+| Normalized Elo | 59 | 70 |
+
+The random openings' lead is 11 normalized Elo (-11 to +32), so the plausible openings cost a gate
+at most a modest share of its speed, and possibly none.
+
+Conclusion: the v3 books keep the v2 books' gain over the rule-generated ones, and the gates'
+alternative of 20 normalized Elo is about the same real difference on both. The 2026-11-18 entry
+found the v2 book at 2.0 to 2.1 times the rule-generated book's normalized Elo with two other
+pairs of engines; this pair gave 2.2. It is one pair of engines that differ by net, at a fixed node
+count; engines that differ by search may separate differently. The script, runs, and analysis
+(`analyze.py`, `results.json`) are in `build/book-compare/`.
+
 ## 2026-12-15: does 0.18.0 search as fast as 0.17.1?
 
 Yes, both engines. Minimax searches the same positions at every handicap, with scores 3 half-points lower at 7 points, and one thread runs 0.17.1's positions a second. 0.18.0's speed as a share of 0.17.1's, in 1 s searches on new engines after `d4 c3` and after 10 stones, from the released packages (0.18.0's from `make release-verify` at 22ffe96; the package built at 35ce607 has the same bytes):
