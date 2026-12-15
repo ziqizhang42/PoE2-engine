@@ -794,12 +794,25 @@ TEST_CASE("WASM adapter's MCTS searches by PUCT with the built-in MCTS net by de
 
 TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
           "[wasm][adapter][mcts]") {
-  for (const poe2::wasm::MctsEvaluator evaluator :
-       {poe2::wasm::MctsEvaluator::kPolicyValue, poe2::wasm::MctsEvaluator::kRandomPlayouts}) {
-    poe2::wasm::Analyzer analyzer{poe2::wasm::AnalyzerOptions{
-        .search = poe2::wasm::SearchKind::kMcts,
-        .mcts_evaluator = evaluator,
-    }};
+  // The reference nets, not the built-in one: how often the best move changes depends on the net.
+  const auto reference_net = [](std::string_view design) {
+    return poe2::mcts::load_any_net_file(std::filesystem::path{POE2_SOURCE_DIR} / "tests" /
+                                         "fixtures" / "mcts-nets" / design / "reference.poe2net")
+        .mcts;
+  };
+  const std::vector<poe2::wasm::AnalyzerOptions> searches{
+      {.search = poe2::wasm::SearchKind::kMcts,
+       .mcts_net = reference_net(poe2::mcts::kMctsV1Design)},
+      {.search = poe2::wasm::SearchKind::kMcts,
+       .mcts_net = reference_net(poe2::mcts::kMctsV2Design)},
+      random_playouts(),
+  };
+  for (const poe2::wasm::AnalyzerOptions& options : searches) {
+    REQUIRE((options.mcts_evaluator == poe2::wasm::MctsEvaluator::kRandomPlayouts ||
+             options.mcts_net != nullptr));
+    CAPTURE(options.mcts_net == nullptr ? "random playouts" : options.mcts_net->design());
+    const poe2::wasm::MctsEvaluator evaluator = options.mcts_evaluator;
+    poe2::wasm::Analyzer analyzer{options};
     const poe2::wasm::AnalysisRequest request{
         .moves = {"d4", "a1", "c4"}, .search_time_ms = 600000, .max_nodes = 5000, .multi_pv = 3};
     const poe2::wasm::AnalysisSuccess unreported = require_success(analyzer.analyze(request));

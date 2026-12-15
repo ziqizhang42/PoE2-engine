@@ -153,7 +153,9 @@ TEST_CASE("the mcts engine searches with random playouts only when asked", "[mct
       {"--value", "playout"},
       "--selection puct searches with --value net; random playouts search with --selection ucb1");
   require_engine_rejected({"--objective", "margin"},
-                          "the built-in net, of design mcts-v1, needs --objective win");
+                          "the built-in net, of design " +
+                              std::string{poe2::mcts::built_in_net()->design()} +
+                              ", needs --objective win");
   require_engine_rejected({"--net", minimax_net},
                           "--selection puct needs a net of an MCTS design (--net)");
   require_engine_rejected({"--exploration", "0.5"},
