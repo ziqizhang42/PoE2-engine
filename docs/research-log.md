@@ -152,6 +152,17 @@ the same bound (+113 normalized Elo estimated). Both matches against minimax pla
 openings (seed 1) with both sides swapped, `mcts3/g000`'s on 0.18.0's build and `mcts4/g000`'s on
 the run's (a428ce2), where minimax is the same; none of these three matches is in the ledger.
 
+**The last fits**, which finished after the release of `mcts4/g000`, change none of this. `m1` and
+`m1p` fitted for 2,000 iterations chose L2 1e-7 by validation and were 0.0005 better on `mcts3`'s
+test positions (2.1914 and 2.1863) but 0.054 and 0.046 worse from mixed starts (2.2169 and 2.2207),
+so the recipes' 500 iterations at 1e-6 carry better to other positions. The conv net trained on
+both corpora has the lowest value loss from mixed starts (0.1108) but a higher one on `mcts3`'s
+(0.2211, where trained on `mcts3`'s games alone it has 0.2012), with its train loss at 0.153: in 20
+epochs its value overfits the games' results, so it bounds the value less tightly than the policy.
+Trained on the mixed starts alone it did worse from mixed starts than trained on `mcts3`'s games, in
+policy and value (2.0241 and 0.1432 against 1.9735 and 0.1264), where `m1p` did better (2.1006
+against 2.1748).
+
 Conclusion: at 10,000 games the policy was the net's limit, and `mcts-v2` lifts it. Against
 minimax with its built-in net at 100 ms a move, `mcts4/g000` is the first MCTS whose interval lies
 above even, though 200 games only just show it (`mcts2/g000` scored 56.0%, 48.6–63.9%, at 5.5
