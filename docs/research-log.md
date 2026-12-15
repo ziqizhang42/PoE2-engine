@@ -4,6 +4,20 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-15: does 0.18.0 search as fast as 0.17.1?
+
+Yes, both engines. Minimax searches the same positions at every handicap, with scores 3 half-points lower at 7 points, and one thread runs 0.17.1's positions a second. 0.18.0's speed as a share of 0.17.1's, in 1 s searches on new engines after `d4 c3` and after 10 stones, from the released packages (0.18.0's from `make release-verify` at 22ffe96; the package built at 35ce607 has the same bytes):
+
+- **Chromium 151** (11 rounds): 1.007 and 1.002 with 0.17.1 timed first, 0.990 and 1.008 with it second.
+- **WebKit 26.5** (11 rounds): 1.007 and 1.007 first, 0.998 and 1.002 second.
+- **Firefox 153** (Mozilla build, 8 sessions of each): 0.994 and 1.001. **Firefox 162** (4 sessions): 1.017 and 1.017, from two sessions of each 2 to 3% apart and two level.
+- **Node 24**: 1.00 to 1.02 with 0.17.1 first, 0.99 to 1.00 second (medians of 5, four positions).
+- **Natively**, against 0.17.1's engine build (554f65f), to depth 9 and 10 from four positions (7 runs each, a new process a search): the same node counts, and 1.000 to 1.015 of its speed.
+
+MCTS at 5.5 points (`handicapHalfPoints: 11`, `handicap 11` natively) runs as 0.17.1 does: with the net on one thread 0.996 to 1.004 of its simulations a second in Chromium and WebKit, 0.998 to 1.000 in Node, and 0.998 to 1.001 natively; with random playouts within 1%, and on four threads within 1.5%. At 7 points, the default, it searches a different tree, and its speed differs by position: 0.97 to 1.08 in the browsers and Node, and natively 0.93 (after 6 stones) to 1.09 (after `d4 c3`). So the difference is the handicap's, not the code's.
+
+At 5.5 points the package returns what 0.17.1 returned (the comparison of `build/release-0.18.0/same.mjs`, four sets of options), and the browser checks pass in Chromium, Firefox, and WebKit, isolated and not, and in Firefox 162 on 256 threads. At 7 points MCTS's results in the package, with its net and with random playouts, are the native engine's at 7 points. The scripts and results are in `build/release-0.18.0/`.
+
 ## 2026-12-14: which openings are even at 7 points, and are plausible lines better candidates?
 
 The game moved to 7 points, and the v2 books were balanced for 5.5 with a correction fitted on
