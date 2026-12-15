@@ -1,0 +1,55 @@
+name: Browser Package
+
+# The paths are what the package's Docker build copies, and the files that drive it. It reads
+# models/ only through the net lists in wasm/.
+on:
+  push:
+    branches: ['**']
+    paths:
+      - '.dockerignore'
+      - '.emscripten-version'
+      - '.github/workflows/wasm.yml'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'Makefile'
+      - 'cmake/**'
+      - 'docker/**'
+      - 'engines/**'
+      - 'game/**'
+      - 'tests/fixtures/nets/**'
+      - 'wasm/**'
+  pull_request:
+    paths:
+      - '.dockerignore'
+      - '.emscripten-version'
+      - '.github/workflows/wasm.yml'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'Makefile'
+      - 'cmake/**'
+      - 'docker/**'
+      - 'engines/**'
+      - 'game/**'
+      - 'tests/fixtures/nets/**'
+      - 'wasm/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    name: Browser WebAssembly Package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build, test, and pack
+        run: make release-package DIST_DIR=build/dist/ci

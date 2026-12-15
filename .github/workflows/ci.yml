@@ -1,9 +1,29 @@
 name: CI
 
+# A tag names a commit its branch push has already checked, and no test reads the files ignored
+# here: docs, notes, archived models (create-only, and read only through files that are checked),
+# the ledger's rows, and the training project, which CI does not test.
 on:
   push:
+    branches: ['**']
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'models/**'
+      - 'training/**'
+      - 'eval/results.csv'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'models/**'
+      - 'training/**'
+      - 'eval/results.csv'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,6 +33,10 @@ jobs:
     name: Build, Test, Format, Tidy
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_MAXSIZE: 500M
 
     steps:
       - name: Checkout
@@ -20,7 +44,6 @@ jobs:
 
       - name: Install tools
         run: |
-          sudo apt-get update
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
             | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
           echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
@@ -28,22 +51,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes \
             build-essential \
+            ccache \
             clang-format-22 \
             clang-tidy-22 \
             cmake \
             ninja-build
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+
+      - name: Restore compiler cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-
 
       - name: Check
         run: make check
 
-  wasm:
-    name: Browser WebAssembly Package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Build, test, and pack
-        run: make release-package DIST_DIR=build/dist/ci
+      - name: Compiler cache statistics
+        run: ccache --show-stats
