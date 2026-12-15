@@ -31,6 +31,8 @@
   `exact_stress_short` games instead of 40, opening books searched with 200 nodes instead of
   2,000, and the 5x5 table compared below 6 stones), and the release build plays them in full.
   `make exact-stress` plays its two thread counts at once.
+- A clang-tidy warning fails `make check` and CI, where it was only printed; `make fix` still
+  applies the fixes it can.
 - CI runs on branch pushes that change what it checks, never on tags, cancels a run that a newer
   push replaces, keeps a compiler cache, and builds the browser package only when what goes into
   it changes.

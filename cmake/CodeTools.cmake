@@ -82,8 +82,11 @@ if(POE2_CLANG_TIDY AND POE2_TIDY_FILES)
 
   add_custom_target(tidy DEPENDS ${POE2_TIDY_OUTPUTS})
 
+  # Fixing is not checking: the warnings it fixes would otherwise fail it as errors, and `make fix`
+  # would stop before formatting.
   add_custom_target(tidy-fix
-    COMMAND ${POE2_CLANG_TIDY} --fix -p ${CMAKE_BINARY_DIR} ${POE2_TIDY_FILES}
+    COMMAND ${POE2_CLANG_TIDY} --fix --warnings-as-errors=-* -p ${CMAKE_BINARY_DIR}
+            ${POE2_TIDY_FILES}
     COMMENT "Applying clang-tidy fixes"
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     VERBATIM
