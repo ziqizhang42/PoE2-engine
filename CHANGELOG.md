@@ -29,6 +29,16 @@ PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "p
   ([docs/mcts-training.md](docs/mcts-training.md#window)).
 - Both are 0 and 1 by default and enter fingerprints only when they change what a stage does, so
   `mcts1` to `mcts4` keep their fingerprints, commands, and records.
+- MCTS training builds its records' inputs once, as 16- and 32-bit numbers, and sums the loss and
+  its gradient in float64 over chunks of 8,192 records, so a fit peaks at 0.3 to 0.6 times the
+  memory and an evaluation takes 0.3 to 0.6 times as long: on three copies of `mcts4/g000`'s
+  corpus an `mcts-v2` fit peaked at 4.4 GiB, where it took 14.0 GiB. The loss and gradient are
+  0.21.0's but for the order of float64 sums, which takes L-BFGS along another path since fits
+  stop at 500 iterations unconverged: trained again with their recipes' settings, `mcts1/g000`,
+  `mcts3/g000`, and `mcts4/g000` keep their selected L2 and their losses to 2.5e-4 but differ in
+  55 to 66% of their integers, where the old trainer's own `mcts4/g000` net differs in 47% when it
+  reads the same records in reverse order. Recipes keep their fingerprints and records
+  ([docs/mcts-training.md](docs/mcts-training.md#memory)).
 
 ### Browser package
 

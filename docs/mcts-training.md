@@ -146,10 +146,10 @@ so no earlier train position is one the generation holds out, and the trainer re
 in which one is. For `mcts-v1` and `mcts-v2`, the standardization of the gain summaries is over
 the whole window's train records.
 
-The trainer holds every record of the window in memory and estimates nothing first: a fit of
-`mcts-v2` peaked at 5.3 GiB on the train split of one 10,000-game corpus (`mcts4/g000`'s, 341,625
-records) and at 13.6 GiB on three copies of it, and took 3 times as long a step (2026-12-16).
-The workflow's memory limit, the machine's memory less 4 GiB, stops a window that does not fit.
+The trainer keeps every train record of the window in memory, in a compact form
+([Memory](#memory)), and estimates nothing first: an `mcts-v2` fit peaks at about 2.2 GiB on one
+10,000-game corpus and 4.4 GiB on three. The workflow's memory limit, the machine's memory less
+4 GiB, stops a window that does not fit.
 
 The training stage's fingerprint names the generations the window adds and not `window` itself,
 so a window that adds none, as for a generation taught by `playouts` or an archived net, keeps
@@ -157,6 +157,62 @@ its fingerprint, and `window` can go in `[defaults.training]` of a run whose fir
 started. The training report and the archived net's record list the earlier corpora under
 `earlier_features`: each one's corpus ID and manifest digests, and the train records it added.
 `mcts_training` takes them as `--earlier-features <directory>`, once each.
+
+## Memory
+
+`mcts_training` builds each train and validation record's inputs once, 8,192 records at a time
+(`CHUNK_RECORDS`), and keeps them as small numbers: gains as 16-bit integers, visits as the
+features' 32-bit counts with each record's total, line orbits as 32-bit integers, the gain
+summaries, which are integers, as 32-bit floats, and `mcts-v2`'s policy line matrices with 32-bit
+indices. The model turns them into float64 as it reads them. Each evaluation of the loss
+differentiates one chunk at a time with respect to a detached copy of the model's parameters, adds
+the chunks' gradients, and carries their sum back to the fitted parameters once, so only one
+chunk's intermediates exist at a time; metrics are summed over the chunks the same way. Parameters,
+losses, and gradients are float64 throughout, as the strong-Wolfe line search of L-BFGS needs.
+Earlier corpora are read one at a time, and no records are kept once their inputs are built.
+
+The loss and gradient are those of the trainer of 0.21.0, which read all records at once, but for
+the order of float64 sums: on `mcts4/g000`'s train split, at the parameters recorded for
+`mcts1/g000` (`mcts-v0`), `mcts3/g000` (`mcts-v1`), and `mcts4/g000` (`mcts-v2`), the two give the
+same loss to 4e-16 and the same gradient to 4e-14, relative. Every fit stops at its 500
+iterations without converging, so that difference in rounding takes L-BFGS along another path,
+and the net it fits differs from the old trainer's though its losses do not. With their recipes'
+settings on their own features, the trainer fitted nets for `mcts1/g000`, `mcts3/g000`, and
+`mcts4/g000` that chose the L2 the recorded ones chose, whose losses on the train and validation
+splits are within 2.5e-4 of the recorded ones, either way, and whose integers differ from the
+recorded nets' in 120 of 182 (by up to 47, in units of 2^-10), 3,479 of 5,425 (up to 505), and
+16,775 of 30,436 (up to 765). The old trainer is as sensitive: it fits `mcts4/g000`'s recorded
+net again exactly, but given the same records in reverse order, the same loss summed in another
+order, its fit at L2 1e-6 differs from the recorded one in 14,231 of the 30,436 integers, by up
+to 325, with losses within 1e-4. Rounding to integers also settles near-ties between squares
+differently: the new `mcts-v1` net agrees with the most visited move on 0.4879 of the validation
+positions and the recorded one on 0.4930, though their fits agreed on 0.4883 and 0.4885.
+
+A full training of `mcts4/g000` (three fits of 500 iterations) took 20 minutes and peaked at
+2.3 GiB, where the old trainer took 35 minutes and peaked at 5.5 GiB; those of `mcts3/g000` and
+`mcts1/g000` took 19 and 3 minutes and peaked at 1.6 and 1.5 GiB.
+
+Peak memory and the time of an evaluation of the loss and gradient, over 20 L-BFGS iterations (23
+or 24 evaluations) on 8 threads, on the train split of `mcts4/g000`'s features (341,625 records)
+and on a window of three copies of it, before and after the change (2026-12-16):
+
+| Design | Window | Peak RSS before | after | Seconds an evaluation before | after |
+|---|---|---|---|---|---|
+| `mcts-v0` | 1 | 2.23 GiB | 1.38 GiB | 0.341 | 0.111 |
+| `mcts-v0` | 3 | 4.42 GiB | 1.86 GiB | 0.980 | 0.305 |
+| `mcts-v1` | 1 | 2.63 GiB | 1.48 GiB | 1.185 | 0.722 |
+| `mcts-v1` | 3 | 5.60 GiB | 2.12 GiB | 3.617 | 2.134 |
+| `mcts-v2` | 1 | 5.25 GiB | 2.22 GiB | 1.287 | 0.749 |
+| `mcts-v2` | 3 | 13.99 GiB | 4.40 GiB | 3.848 | 2.229 |
+
+About 0.9 GiB of each peak is the process with PyTorch loaded. A train record keeps about 0.5 KB
+for `mcts-v0`, 0.8 KB for `mcts-v1`, and 3.0 KB for `mcts-v2`, of which 2.2 KB are the policy line
+matrix and its transpose. Of chunks from 2,048 to 65,536 records, 8,192 made every design's evaluations
+about the fastest; `mcts-v0`'s took 0.106 s at 8,192 and 0.182 s at 32,768, presumably because a
+chunk's intermediates, 3 MB each, stay in the processors' caches. Before the change, `mcts-v2`
+peaked while it built its policy line matrices from every record at once. In `mcts-v1` and
+`mcts-v2`, most of an evaluation is the backward pass of the line orbits' `embedding_bag`, which
+`mcts-v0` does without (0.11 s against 0.72 s).
 
 ## Stages
 

@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import warnings
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -149,13 +150,15 @@ def record_inputs(record: np.void) -> PositionInputs:
 
 @dataclass(frozen=True)
 class Tensors:
-    """One split's records as the model reads them; mcts-v1's and mcts-v2's inputs only for
-    those designs."""
+    """Records as the model reads them; mcts-v1's and mcts-v2's inputs only for those designs.
+    Gains, visits, orbits, and summaries are integers kept as 16- or 32-bit numbers, which hold
+    them exactly, and the model turns them into float64 as it reads them."""
 
     legal: Any
     own: Any
     opponent: Any
-    target: Any
+    visits: Any
+    visit_total: Any
     phase: Any
     ply: Any
     margin: Any
@@ -166,6 +169,13 @@ class Tensors:
     summaries: Any = None
     gain_phase: Any = None
     policy_lines: Any = None
+
+
+# Training and metrics read records this many at a time: the float64 intermediates of the loss
+# and its gradient, a few dozen values per record and square, then take about 100 MB however many
+# records a window holds, and of the sizes from 2,048 to 65,536 records this one made every
+# design's L-BFGS evaluations about the fastest (docs/mcts-training.md#memory).
+CHUNK_RECORDS = 1 << 13
 
 
 # A record's policy line inputs hold, for each square and each of the at most 4 scoring lines
@@ -203,7 +213,8 @@ def policy_line_ids(records: np.ndarray) -> np.ndarray:
 class PolicyLineMatrix:
     """Records' mcts-v2 policy weight indices as a sparse matrix from all phases' weights to
     each record's squares (row record x squares + square), and its transpose; an entry counts
-    how often the weight applies to the square."""
+    how often the weight applies to the square. Both hold 32-bit indices, with which a product
+    took less than half the time it took with 64-bit ones."""
 
     matrix: Any
     transpose: Any
@@ -223,7 +234,11 @@ def policy_line_matrix(torch: Any, records: np.ndarray) -> PolicyLineMatrix:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="Sparse invariant checks are implicitly")
             warnings.filterwarnings("ignore", message="Sparse CSR tensor support is in beta")
-            return torch.sparse_coo_tensor(indices, ones, shape).coalesce().to_sparse_csr()
+            matrix = torch.sparse_coo_tensor(indices, ones, shape).coalesce().to_sparse_csr()
+            # values() is a view that would keep the 64-bit matrix alive.
+            return torch.sparse_csr_tensor(matrix.crow_indices().to(torch.int32),
+                                           matrix.col_indices().to(torch.int32),
+                                           matrix.values().clone(), shape)
 
     shape = (len(records) * CELL_COUNT, POLICY_LINE_PADDING)
     return PolicyLineMatrix(matrix=compressed(torch.stack([rows, columns]), shape),
@@ -272,34 +287,48 @@ def record_gain_summaries(records: np.ndarray) -> np.ndarray:
 def tensors(torch: Any, records: np.ndarray, design: str = MCTS_V0_DESIGN) -> Tensors:
     """Return the inputs and targets of records; each counts as often as the games reached it."""
     legal = records["own_gains"] != OCCUPIED_GAIN
-    visits = records["visits"].astype(np.float64)
     ply = records["ply"].astype(np.int64)
-    float64 = torch.float64
     patterns = {}
     if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN):
         plies = np.arange(CELL_COUNT)
+        summaries = record_gain_summaries(records)
+        compact_summaries = summaries.astype(np.float32)
+        assert np.array_equal(compact_summaries, summaries)
         patterns = {
-            "orbits": torch.from_numpy(line_orbit_ids(records)),
+            "orbits": torch.from_numpy(line_orbit_ids(records).astype(np.int32)),
             "line_phase": torch.from_numpy(phase_interpolation(plies, LINE_KNOTS)[ply]),
-            "summaries": torch.from_numpy(record_gain_summaries(records)),
+            "summaries": torch.from_numpy(compact_summaries),
             "gain_phase": torch.from_numpy(phase_interpolation(plies, GAIN_KNOTS)[ply]),
         }
     if design == MCTS_V2_DESIGN:
         patterns["policy_lines"] = policy_line_matrix(torch, records)
     return Tensors(
         legal=torch.from_numpy(legal),
-        own=torch.from_numpy(np.where(legal, records["own_gains"], 0).astype(np.float64)),
-        opponent=torch.from_numpy(
-            np.where(legal, records["opponent_gains"], 0).astype(np.float64)),
-        target=torch.from_numpy(visits / visits.sum(axis=1, keepdims=True)),
+        own=torch.from_numpy(np.where(legal, records["own_gains"], 0).astype(np.int16)),
+        opponent=torch.from_numpy(np.where(legal, records["opponent_gains"], 0).astype(np.int16)),
+        visits=torch.from_numpy(np.ascontiguousarray(records["visits"])),
+        visit_total=torch.from_numpy(records["visits"].sum(axis=1, dtype=np.uint64)
+                                     .astype(np.float64)),
         phase=torch.from_numpy(np.minimum(ply // PLIES_PER_PHASE, PHASE_COUNT - 1)),
         ply=torch.from_numpy(ply),
         margin=torch.from_numpy(records["margin"].astype(np.float64)),
         value_target=torch.from_numpy(
             records["result_sum"].astype(np.float64) / (2.0 * records["count"])),
-        weight=torch.as_tensor(records["count"].astype(np.float64), dtype=float64),
+        weight=torch.from_numpy(records["count"].astype(np.float64)),
         **patterns,
     )
+
+
+def tensor_chunks(torch: Any, parts: Iterable[np.ndarray],
+                  design: str = MCTS_V0_DESIGN) -> tuple[Tensors, ...]:
+    """Return the records of parts, in order, as tensors of at most CHUNK_RECORDS records."""
+    return tuple(tensors(torch, records[begin:begin + CHUNK_RECORDS], design)
+                 for records in parts for begin in range(0, len(records), CHUNK_RECORDS))
+
+
+def policy_target(torch: Any, data: Tensors) -> Any:
+    """Return each record's share of its root visits on each square."""
+    return data.visits.to(torch.float64) / data.visit_total[:, None]
 
 
 V0_PARAMETER_SHAPES = {
@@ -320,16 +349,18 @@ PARAMETER_SHAPES = {
 
 def logits(torch: Any, parameters: dict[str, Any], data: Tensors) -> tuple[Any, Any]:
     """Return natural-unit policy logits (illegal squares unspecified) and value logits."""
+    float64 = torch.float64
     classes = torch.tensor(square_classes(), dtype=torch.long)
     phase = data.phase
     policy = (parameters["square_class"][phase][:, classes] +
-              parameters["own_gain"][phase, None] * data.own +
-              parameters["opponent_gain"][phase, None] * data.opponent)
+              parameters["own_gain"][phase, None] * data.own.to(float64) +
+              parameters["opponent_gain"][phase, None] * data.opponent.to(float64))
     value = parameters["value_intercept"][data.ply] + parameters["value_slope"][data.ply] * data.margin
     if "line" in parameters:
         per_knot = torch.nn.functional.embedding_bag(data.orbits, parameters["line"].T, mode="sum")
         value = value + (per_knot * data.line_phase).sum(dim=1)
-        value = value + ((data.summaries @ parameters["gain"].T) * data.gain_phase).sum(dim=1)
+        value = value + ((data.summaries.to(float64) @ parameters["gain"].T) *
+                         data.gain_phase).sum(dim=1)
     if "policy_line" in parameters:
         policy = policy + _sparse_product(torch)(
             parameters["policy_line"].reshape(-1), data.policy_lines).reshape(policy.shape)
@@ -341,13 +372,13 @@ def _log_policy(torch: Any, policy: Any, legal: Any) -> Any:
     return torch.where(legal, log_probabilities, torch.zeros_like(log_probabilities))
 
 
-def losses(torch: Any, policy: Any, value: Any, data: Tensors) -> tuple[Any, Any]:
-    """Return the weighted mean policy cross-entropy and value log loss."""
-    total = data.weight.sum()
-    policy_loss = -(data.target * _log_policy(torch, policy, data.legal)).sum(dim=1)
+def loss_sums(torch: Any, policy: Any, value: Any, data: Tensors) -> tuple[Any, Any]:
+    """Return the count-weighted sums of the policy cross-entropy and value log loss."""
+    policy_loss = -(policy_target(torch, data) *
+                    _log_policy(torch, policy, data.legal)).sum(dim=1)
     value_loss = torch.nn.functional.binary_cross_entropy_with_logits(
         value, data.value_target, reduction="none")
-    return ((data.weight * policy_loss).sum() / total, (data.weight * value_loss).sum() / total)
+    return (data.weight * policy_loss).sum(), (data.weight * value_loss).sum()
 
 
 @dataclass(frozen=True)
@@ -361,14 +392,16 @@ class GainScaling:
     scale: Any
 
 
-def gain_scaling(torch: Any, data: Tensors) -> GainScaling:
+def gain_scaling(torch: Any, chunks: Sequence[Tensors]) -> GainScaling:
     """Return the train split's standardization of the gain summaries."""
-    standardization = fit_standardization(data.summaries.numpy(), weights=data.weight.numpy())
+    standardization = fit_standardization(
+        np.concatenate([data.summaries.numpy() for data in chunks]).astype(np.float64),
+        weights=np.concatenate([data.weight.numpy() for data in chunks]))
     return GainScaling(center=torch.from_numpy(standardization.center),
                        scale=torch.from_numpy(standardization.scale))
 
 
-def fit(torch: Any, data: Tensors, l2: float, max_iterations: int,
+def fit(torch: Any, chunks: Sequence[Tensors], l2: float, max_iterations: int,
         design: str = MCTS_V0_DESIGN,
         scaling: GainScaling | None = None) -> tuple[dict[str, Any], int]:
     """Minimize the training loss, a convex function, by L-BFGS from zero."""
@@ -395,16 +428,29 @@ def fit(torch: Any, data: Tensors, l2: float, max_iterations: int,
             result["value_intercept"] = raw["value_intercept"] - knots_by_ply @ centered
         return result
 
+    total = sum(data.weight.sum() for data in chunks)
+
+    # Each chunk's loss is differentiated with respect to a detached copy of the model's
+    # parameters, whose gradients add up over the chunks, and the sum is carried back to the raw
+    # parameters once, so a chunk's intermediates are freed before the next is read.
     def closure() -> Any:
         optimizer.zero_grad()
         parameters = model()
-        policy, value = logits(torch, parameters, data)
-        policy_loss, value_loss = losses(torch, policy, value, data)
-        loss = policy_loss + value_loss + l2 * sum(
+        leaves = {name: value.detach().requires_grad_() for name, value in parameters.items()}
+        loss = torch.zeros((), dtype=torch.float64)
+        for data in chunks:
+            policy, value = logits(torch, leaves, data)
+            policy_sum, value_sum = loss_sums(torch, policy, value, data)
+            chunk_loss = policy_sum / total + value_sum / total
+            chunk_loss.backward()
+            loss += chunk_loss.detach()
+        penalty = l2 * sum(
             (raw[name] ** 2).sum() if name == "gain" else (parameters[name] ** 2).sum()
             for name in regularized)
-        loss.backward()
-        return loss
+        gradients = (leaf.grad for leaf in leaves.values())
+        torch.autograd.backward((penalty, *parameters.values()),
+                                (torch.ones_like(penalty), *gradients))
+        return loss + penalty.detach()
 
     optimizer.step(closure)
     iterations = optimizer.state[optimizer._params[0]]["n_iter"]
@@ -451,44 +497,60 @@ def integer_parameters(torch: Any, parameters: MctsNetParameters) -> dict[str, A
             LOGIT_SCALE for name, shape in PARAMETER_SHAPES[parameters.design].items()}
 
 
-def metrics(torch: Any, parameters: dict[str, Any], data: Tensors) -> dict[str, float]:
+def metrics(torch: Any, parameters: dict[str, Any],
+            chunks: Sequence[Tensors]) -> dict[str, float]:
     """Return a split's losses, move agreement, and calibration, each position counted as often
     as the games reached it."""
+    float64 = torch.float64
+    sums = {name: torch.zeros((), dtype=float64) for name in (
+        "weight", "policy_cross_entropy", "policy_target_entropy", "policy_uniform_cross_entropy",
+        "top_move_agreement", "value_log_loss", "value_brier", "value_target_mean")}
+    bin_weight = torch.zeros(CALIBRATION_BINS, dtype=float64)
+    bin_gap = torch.zeros(CALIBRATION_BINS, dtype=float64)
+    positions = 0
     with torch.no_grad():
-        policy, value = logits(torch, parameters, data)
-        policy_loss, value_loss = losses(torch, policy, value, data)
-        total = data.weight.sum()
-        legal_count = data.legal.sum(dim=1).to(torch.float64)
-        target_entropy = -(data.target * torch.log(
-            torch.where(data.target > 0, data.target, torch.ones_like(data.target)))).sum(dim=1)
-        # The engine breaks ties by the lower square, as argmax does.
-        chosen = policy.masked_fill(~data.legal, -math.inf).argmax(dim=1)
-        visited = data.target.argmax(dim=1)
-        agreement = (data.weight * (chosen == visited).to(torch.float64)).sum() / total
-        chance = torch.sigmoid(value)
-        brier = (data.weight * (chance - data.value_target) ** 2).sum() / total
-        bins = torch.clamp((chance * CALIBRATION_BINS).to(torch.long), max=CALIBRATION_BINS - 1)
-        calibration_error = torch.zeros((), dtype=torch.float64)
-        for index in range(CALIBRATION_BINS):
-            members = bins == index
-            weight = data.weight[members].sum()
-            if weight > 0:
-                gap = ((data.weight[members] * (chance[members] - data.value_target[members])).sum()
-                       / weight).abs()
-                calibration_error += weight / total * gap
-        return {
-            "positions": int(data.weight.numel()),
-            "weight": float(total),
-            "policy_cross_entropy": float(policy_loss),
-            "policy_target_entropy": float((data.weight * target_entropy).sum() / total),
-            "policy_uniform_cross_entropy": float(
-                (data.weight * torch.log(legal_count)).sum() / total),
-            "top_move_agreement": float(agreement),
-            "value_log_loss": float(value_loss),
-            "value_brier": float(brier),
-            "value_calibration_error": float(calibration_error),
-            "value_target_mean": float((data.weight * data.value_target).sum() / total),
-        }
+        for data in chunks:
+            policy, value = logits(torch, parameters, data)
+            policy_loss, value_loss = loss_sums(torch, policy, value, data)
+            target = policy_target(torch, data)
+            target_entropy = -(target * torch.log(
+                torch.where(target > 0, target, torch.ones_like(target)))).sum(dim=1)
+            legal_count = data.legal.sum(dim=1).to(float64)
+            # The engine breaks ties by the lower square, as argmax does.
+            chosen = policy.masked_fill(~data.legal, -math.inf).argmax(dim=1)
+            visited = target.argmax(dim=1)
+            chance = torch.sigmoid(value)
+            bins = torch.clamp((chance * CALIBRATION_BINS).to(torch.long), max=CALIBRATION_BINS - 1)
+            weight = data.weight
+            positions += int(weight.numel())
+            sums["weight"] += weight.sum()
+            sums["policy_cross_entropy"] += policy_loss
+            sums["policy_target_entropy"] += (weight * target_entropy).sum()
+            sums["policy_uniform_cross_entropy"] += (weight * torch.log(legal_count)).sum()
+            sums["top_move_agreement"] += (weight * (chosen == visited).to(float64)).sum()
+            sums["value_log_loss"] += value_loss
+            sums["value_brier"] += (weight * (chance - data.value_target) ** 2).sum()
+            sums["value_target_mean"] += (weight * data.value_target).sum()
+            bin_weight += torch.bincount(bins, weights=weight, minlength=CALIBRATION_BINS)
+            bin_gap += torch.bincount(bins, weights=weight * (chance - data.value_target),
+                                      minlength=CALIBRATION_BINS)
+    total = sums["weight"]
+    filled = bin_weight > 0
+    calibration_error = (bin_weight[filled] / total *
+                         (bin_gap[filled] / bin_weight[filled]).abs()).sum()
+    mean = {name: float(value / total) for name, value in sums.items()}
+    return {
+        "positions": positions,
+        "weight": float(total),
+        "policy_cross_entropy": mean["policy_cross_entropy"],
+        "policy_target_entropy": mean["policy_target_entropy"],
+        "policy_uniform_cross_entropy": mean["policy_uniform_cross_entropy"],
+        "top_move_agreement": mean["top_move_agreement"],
+        "value_log_loss": mean["value_log_loss"],
+        "value_brier": mean["value_brier"],
+        "value_calibration_error": float(calibration_error),
+        "value_target_mean": mean["value_target_mean"],
+    }
 
 
 def split_records(records: np.ndarray, split: str) -> np.ndarray:
@@ -500,24 +562,27 @@ def _position_keys(records: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(stones).view(np.dtype((np.void, 16))).ravel()
 
 
-def window_train_records(features: MctsFeatures, earlier: list[MctsFeatures]) -> np.ndarray:
-    """Return the train split of a corpus followed by those of earlier ones.
+def window_train_splits(features: MctsFeatures,
+                        earlier: Iterable[MctsFeatures]) -> Iterator[np.ndarray]:
+    """Yield the train split of a corpus, then those of earlier ones, one corpus at a time.
 
     The data tool splits positions by their stones alone, so no earlier train position is one the
     corpus holds out; a window that breaks that is refused rather than trimmed.
     """
-    train_records = split_records(features.records, "train")
-    if not earlier:
-        return train_records
+    yield split_records(features.records, "train")
     held_out = _position_keys(features.records[features.records["split"] != SPLITS.index("train")])
-    parts = [train_records]
     for item in earlier:
         records = split_records(item.records, "train")
         _require(not bool(np.any(np.isin(_position_keys(records), held_out))),
                  f"earlier features train on positions that {features.directory} holds out: "
                  f"{item.directory}")
-        parts.append(records)
-    return np.concatenate(parts)
+        yield records
+
+
+def _described(features: MctsFeatures) -> dict[str, Any]:
+    return {"directory": str(features.directory), "manifest_sha256": features.manifest_sha256,
+            "features_sha256": features.features_sha256, "corpus": features.manifest["corpus"],
+            "records": int(len(features.records))}
 
 
 def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[float, ...],
@@ -530,9 +595,20 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
     _require(design in MCTS_DESIGNS, f"unknown MCTS net design: {design}")
     torch.set_num_threads(threads)
     features = open_mcts_features(features_directory)
-    earlier = [open_mcts_features(path) for path in earlier_features]
-    train_data = tensors(torch, window_train_records(features, earlier), design)
-    validation_data = tensors(torch, split_records(features.records, "validation"), design)
+    earlier: list[dict[str, Any]] = []
+
+    # Earlier corpora are read one at a time, and no records are kept once they are tensors.
+    def opened_earlier() -> Iterator[MctsFeatures]:
+        for path in earlier_features:
+            item = open_mcts_features(path)
+            earlier.append({**_described(item), "train_records": int(
+                np.count_nonzero(item.records["split"] == SPLITS.index("train")))})
+            yield item
+
+    train_data = tensor_chunks(torch, window_train_splits(features, opened_earlier()), design)
+    validation_data = tensor_chunks(torch, [split_records(features.records, "validation")], design)
+    described = {**_described(features), "splits": features.manifest["splits"]}
+    del features
     scaling = (gain_scaling(torch, train_data) if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN)
                else None)
     root = reserve_report_directory(output_directory, TRAINING_SCHEMA)
@@ -563,17 +639,8 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
         "git": git_provenance(), "training_source_sha256": training_source_digest(),
         "runtime": {**runtime_provenance(torch, torch.device("cpu")), "threads": threads},
         "settings": settings,
-        "features": {
-            "directory": str(features.directory), "manifest_sha256": features.manifest_sha256,
-            "features_sha256": features.features_sha256, "corpus": features.manifest["corpus"],
-            "records": int(len(features.records)), "splits": features.manifest["splits"],
-        },
-        **({"earlier_features": [{
-            "directory": str(item.directory), "manifest_sha256": item.manifest_sha256,
-            "features_sha256": item.features_sha256, "corpus": item.manifest["corpus"],
-            "records": int(len(item.records)),
-            "train_records": int(np.count_nonzero(item.records["split"] == SPLITS.index("train"))),
-        } for item in earlier]} if earlier else {}),
+        "features": described,
+        **({"earlier_features": earlier} if earlier else {}),
         "fits": fits,
         "selected_l2": selected_l2,
         "float_parameters": {name: value.flatten().tolist() for name, value in selected.items()},

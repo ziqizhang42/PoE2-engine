@@ -4,12 +4,14 @@ import hashlib
 import json
 import unittest
 from dataclasses import replace
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from fixture import REPOSITORY, repository_temporary_directory
+from poe2_training import mcts_training
 from poe2_training.mcts_net import (
     CELL_COUNT,
     LOGIT_SCALE,
@@ -40,9 +42,12 @@ from poe2_training.mcts_training import (
     OCCUPIED_GAIN,
     MctsDataError,
     POLICY_LINE_PADDING,
+    fit,
+    gain_scaling,
     integer_parameters,
     line_orbit_ids,
     logits,
+    metrics,
     open_mcts_features,
     parameters_from_report,
     policy_line_ids,
@@ -50,9 +55,10 @@ from poe2_training.mcts_training import (
     record_gain_summaries,
     record_handicaps,
     record_inputs,
+    tensor_chunks,
     tensors,
     train,
-    window_train_records,
+    window_train_splits,
 )
 from poe2_training.patterns import REVERSAL_ORBITS
 from poe2_training.net_file import NetFileError, decode_net
@@ -300,15 +306,16 @@ class MctsTrainingTest(unittest.TestCase):
             features = open_mcts_features(root / "own")
             earlier_features = open_mcts_features(root / "earlier")
             expected = np.concatenate([own[own["split"] == 0], earlier[earlier["split"] == 0]])
-            self.assertEqual(window_train_records(features, [earlier_features]).tobytes(),
-                             expected.tobytes())
+            self.assertEqual(
+                np.concatenate(list(window_train_splits(features, [earlier_features]))).tobytes(),
+                expected.tobytes())
             report = train(root / "own", root / "training", l2_grid=(1e-6,), max_iterations=20,
                            threads=2, earlier_features=(root / "earlier",))
             held = own[own["split"] == 1][:1].copy()
             held["split"] = 0
             write_features(root / "leaky", np.concatenate([earlier, held]))
             with self.assertRaisesRegex(MctsDataError, "holds out"):
-                window_train_records(features, [open_mcts_features(root / "leaky")])
+                list(window_train_splits(features, [open_mcts_features(root / "leaky")]))
         self.assertEqual(report["features"]["features_sha256"], features.features_sha256)
         [recorded] = report["earlier_features"]
         self.assertEqual(recorded["features_sha256"], earlier_features.features_sha256)
@@ -317,6 +324,31 @@ class MctsTrainingTest(unittest.TestCase):
         self.assertEqual(report["quantized"]["train"]["positions"], len(expected))
         self.assertEqual(report["quantized"]["validation"]["positions"],
                          int(np.count_nonzero(own["split"] == 1)))
+
+    def test_chunks_fit_and_measure_as_one_batch_does(self) -> None:
+        net = read_mcts_net(MCTS_FIXTURES / MCTS_V2_DESIGN / "reference.poe2net").parameters
+        records = planted_records(net, 300, 13)
+        for design in MCTS_DESIGNS:
+            whole = tensor_chunks(torch, [records], design)
+            with mock.patch.object(mcts_training, "CHUNK_RECORDS", 64):
+                chunks = tensor_chunks(torch, [records[:100], records[100:]], design)
+            self.assertEqual([len(data.weight) for data in chunks], [64, 36, 64, 64, 64, 8])
+            scaling = None
+            if design != MCTS_V0_DESIGN:
+                scaling = gain_scaling(torch, whole)
+                chunked_scaling = gain_scaling(torch, chunks)
+                self.assertTrue(torch.equal(scaling.center, chunked_scaling.center))
+                self.assertTrue(torch.equal(scaling.scale, chunked_scaling.scale))
+            (expected, expected_iterations), (fitted, iterations) = (
+                fit(torch, data, 1e-4, 30, design, scaling) for data in (whole, chunks))
+            self.assertEqual(iterations, expected_iterations)
+            for name, value in expected.items():
+                torch.testing.assert_close(fitted[name], value, rtol=0.0, atol=1e-9)
+            expected_metrics, chunked_metrics = (metrics(torch, expected, data)
+                                                 for data in (whole, chunks))
+            self.assertEqual(chunked_metrics["positions"], len(records))
+            for name, value in expected_metrics.items():
+                self.assertAlmostEqual(chunked_metrics[name], value, places=12)
 
     def test_model_logits_are_the_engines_integers(self) -> None:
         net = read_mcts_net(REFERENCE_NET).parameters

@@ -30,7 +30,7 @@ from .mcts_training import (
     record_handicaps,
     record_inputs,
     split_records,
-    tensors,
+    tensor_chunks,
 )
 from .net_file import net_metadata
 from .shared import atomic_write_bytes, open_json_report
@@ -154,7 +154,7 @@ def check(features_directory: Path, net_path: Path, inference_binary: Path, *, s
     _infer(inference_binary, net_path, positions, benchmark_iterations)
     seconds = time.perf_counter() - started
     test_metrics = metrics(torch, integer_parameters(torch, net.parameters),
-                           tensors(torch, test, net.design))
+                           tensor_chunks(torch, [test], net.design))
     return {
         "net_sha256": net.sha256, "parity_positions": len(positions),
         "symmetry_positions": len(symmetry_positions) * SYMMETRY_COUNT,
