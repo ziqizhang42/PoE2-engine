@@ -179,7 +179,9 @@ template <typename Number>
 }  // namespace
 
 SearchOptions engine_defaults() {
-  return SearchOptions{.value = Value::kNet, .selection = Selection::kPuct};
+  return SearchOptions{.value = Value::kNet,
+                       .selection = Selection::kPuct,
+                       .first_play_reduction = kEngineFirstPlayReduction};
 }
 
 std::optional<SearchOptions> parse_search_options(std::span<const std::string_view> arguments,
@@ -283,6 +285,10 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
 
   if (options.value == Value::kNet && options.net == nullptr && options.mcts_net == nullptr) {
     options.mcts_net = built_in_net();
+  }
+  // A first-play reduction is PUCT's alone, so UCB1 does not keep one the defaults gave PUCT.
+  if (options.selection != Selection::kPuct) {
+    options.first_play_reduction = SearchOptions{}.first_play_reduction;
   }
   error = combination_error(options, given);
   if (!error.empty()) {

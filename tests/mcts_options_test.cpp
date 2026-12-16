@@ -97,7 +97,8 @@ TEST_CASE("the mcts engine searches with puct and its built-in net by default", 
   REQUIRE(options->mcts_net == poe2::mcts::built_in_net());
   REQUIRE(options->net == nullptr);
   REQUIRE(options->puct == 1.0);
-  REQUIRE(options->first_play_reduction == 0.0);
+  REQUIRE(options->first_play_reduction == poe2::mcts::kEngineFirstPlayReduction);
+  REQUIRE(poe2::mcts::kEngineFirstPlayReduction == 0.2);
   REQUIRE(options->threads == 1);
   REQUIRE(error.empty());
 }
@@ -128,6 +129,7 @@ TEST_CASE("the mcts engine searches with random playouts only when asked", "[mct
   REQUIRE(ucb1->selection == poe2::mcts::Selection::kUcb1);
   REQUIRE(ucb1->value == poe2::mcts::Value::kNet);
   REQUIRE(ucb1->mcts_net == poe2::mcts::built_in_net());
+  REQUIRE(ucb1->first_play_reduction == 0.0);
 
   const std::string minimax_net = reference_net(poe2::minimax::kPatternGainDesign);
   const std::optional<poe2::mcts::SearchOptions> minimax =

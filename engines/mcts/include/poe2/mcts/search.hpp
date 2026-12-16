@@ -25,6 +25,11 @@ namespace poe2::mcts {
 inline constexpr std::size_t kMebibyte = std::size_t{1} << 20U;
 inline constexpr std::size_t kDefaultTreeBytes = 256 * kMebibyte;
 inline constexpr int kMaximumThreads = 256;
+// poe2_mcts's first-play reduction, and the browser package's. With mcts4/g000 it beat 0 by 53.0%
+// at 100 ms a move, where 0.4 scored 54.0%, but a net with a weaker policy collapses onto its
+// first choices above it: mcts2/g000 scored 52.0% at 0.2, 37.2% at 0.3, and 25.5% at 0.4
+// (docs/research-log.md, 2026-12-16).
+inline constexpr double kEngineFirstPlayReduction = 0.2;
 
 enum class Objective : std::uint8_t {
   kWin,
@@ -80,10 +85,12 @@ struct SearchOptions {
   // 2026-12-09).
   double exploration = 0.5;
   // The constant c of PUCT, mean + c * prior * sqrt(parent visits) / (1 + visits) (Silver et al.,
-  // 2017, "Mastering the game of Go without human knowledge"). A starting value, to be tuned with
-  // the first trained nets.
+  // 2017, "Mastering the game of Go without human knowledge"). With mcts4/g000, 0.5 to 2 played
+  // alike and 1.25 tied 1 (docs/research-log.md, 2026-12-16).
   double puct = 1.0;
   // A child PUCT has not visited counts its parent's mean, for the player choosing, less this.
+  // Self-play keeps 0, which the MCTS recipes' commands rely on; poe2_mcts and the browser package
+  // search with kEngineFirstPlayReduction.
   double first_play_reduction = 0.0;
   // Each search draws from this seed and the position's hash, so a search of one position for the
   // same number of simulations, from a new tree or from the same reused one, gives the same result.

@@ -806,6 +806,7 @@ TEST_CASE("WASM adapter's MCTS searches by PUCT with the built-in MCTS net by de
         .value = poe2::mcts::Value::kNet,
         .selection = poe2::mcts::Selection::kPuct,
         .mcts_net = std::move(net),
+        .first_play_reduction = poe2::mcts::kEngineFirstPlayReduction,
         .tree_bytes = poe2::wasm::kDefaultHashBytes,
     }};
     return search.search(position, poe2::engine::EngineLimits{.nodes = 20000});

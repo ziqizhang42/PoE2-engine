@@ -4,6 +4,45 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-16: which PUCT constants should `poe2_mcts` search with?
+
+A first-play reduction of 0.2, with `c` kept at 1. Each setting played 0.21.0's defaults (`--puct 1
+--first-play-reduction 0`), both 0.21.0's `poe2_mcts` with `mcts4/g000` unless named, at 100 ms a
+move on shuffled `development-v3` at 7 points, one thread each and 6 workers. The screen played 400
+games a setting on the same openings (seed 20261216), the checks other openings (seed 20261217);
+nElo and the 95% confidence sequence are the runner's (`build/mcts-puct-screen/`, `summary.md`):
+
+- **`c` without a reduction:** 0.5 48.0%, 0.7 49.4%, 1.4 50.2%, and 2 48.8%; the defaults against
+  themselves 50.2%.
+- **The reduction at `c` 1:** 0.05 51.2%, 0.1 51.8% (+36 nElo), 0.2 53.0% (+56, 50.2% to 56.0%),
+  0.3 53.6% (+58), 0.4 54.0% (+62, 50.5% to 57.6%), 0.5 53.2%, 0.6 52.5%, 0.8 49.5%, and 1 45.8%;
+  fitted curves peak at 0.36 to 0.39.
+- **`c` at reduction 0.4:** 0.8 51.4%, 1.25 54.6% (+80), 1.5 53.2%, and 2 53.2%. Head to head (400
+  games), 1.25 against 1 scored 49.1% and reduction 0.4 against 0.3 50.5%, so `c` stays 1.
+- **With `mcts2/g000` on both sides** (200 games): reduction 0.1 53.0%, 0.2 52.0% (+31), 0.3 37.2%,
+  and 0.4 25.5% (34-132-34, −276 nElo). The reduction keeps a search on the moves the net prefers,
+  and `mcts2/g000`'s priors are worse (top-move agreement 0.23 on its test data, `mcts4/g000`'s 0.57
+  on its own): on the position of `wasm/tests/mcts_net_searches.txt`, 20,000 visits reach depth 18.6
+  at 0.4 where they reach 7.5 without it (19.3 and 14.5 with `mcts4/g000`), and Player 1's win rate
+  becomes 0.80 where it was 0.69.
+- **Reduction 0.4's other checks:** 52.6% on the other openings (400 games, +48), 52.5% on four
+  threads each (200 games, 2 workers), and 52.0% at 500 ms a move (200 games).
+- **Reduction 0.2's checks:** 52.6% on the other openings (400 games, +49, 49.8% to 55.7%), 51.2% on
+  four threads each, 50.5% at 500 ms a move (200 games each), and 52.0% with `mcts2/g000`.
+
+The bar, set before the checks: at least +40 nElo with the confidence sequence above 50% in the
+screen, and at least 49.5% on four threads and with `mcts2/g000` or at 500 ms. Reduction 0.4 met it
+but for `mcts2/g000`; 0.2 met all of it, keeps most of 0.4's gain with `mcts4/g000`, and stays below
+the collapse that begins near 0.3 with `mcts2/g000`. Self-play still searches with no reduction
+unless given one, so the MCTS recipes' commands mean what they meant.
+
+The reduction changes simulations a second only through the search's shape: one thread ran 0.554
+and 0.746 million after `d4 c3` and after 10 stones where it ran 0.590 and 0.730 without it (0.94
+and 1.02 times; four threads 0.98 and 1.00 times; medians of 7 alternating one-second searches of
+0.21.0's build). Its simulations go deeper (after `d4 c3`, 500,000 of them averaged 34 moves where
+they averaged 24), so each takes more selections, and more of them end on a position the graph
+already holds instead of asking the net.
+
 ## 2026-12-16: does 0.21.0 search as fast as 0.20.0?
 
 Minimax and random playouts, yes; PUCT runs on a transposition graph (above) and searches 0.67 to

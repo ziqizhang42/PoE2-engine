@@ -96,7 +96,7 @@ tables of the same names override them key by key:
 | | `handicap_min_half_points`, `handicap_max_half_points` | 11, 11 | the range each game's handicap is drawn from ([mcts-data.md](mcts-data.md#handicaps)) |
 | `search` | `selection` | `puct` | how a net searches, in self-play and in gates: `puct` with its priors and values, or `ucb1` with its values ([mcts.md](mcts.md#search)) |
 | | `puct` | 1.0 | PUCT's constant |
-| | `first_play_reduction` | 0 | PUCT's first-play reduction |
+| | `first_play_reduction` | 0 | PUCT's first-play reduction. 0 is not passed to the tools, so self-play (`poe2_mcts_data`) searches with none and a candidate's searches and its gate (`poe2_mcts`) with the engine's default, 0.2 after 0.21.0 ([mcts.md](mcts.md#puct)) |
 | | `exploration` | 0.5 | UCB1's constant |
 | `training` | `design` | `mcts-v0` | the net's design ([mcts.md](mcts.md#nets)) |
 | | `l2` | `[1e-6, 1e-4, 1e-2]` | L2 strengths tried; validation loss picks one |

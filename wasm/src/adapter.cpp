@@ -420,6 +420,7 @@ template <int N>
       .value = mcts::Value::kNet,
       .selection = mcts::Selection::kPuct,
       .mcts_net = std::move(net),
+      .first_play_reduction = mcts::kEngineFirstPlayReduction,
       .tree_bytes = tree_bytes,
       .threads = threads,
   };
