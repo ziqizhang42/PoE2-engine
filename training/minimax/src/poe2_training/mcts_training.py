@@ -495,15 +495,43 @@ def split_records(records: np.ndarray, split: str) -> np.ndarray:
     return records[records["split"] == SPLITS.index(split)]
 
 
+def _position_keys(records: np.ndarray) -> np.ndarray:
+    stones = np.column_stack([records["player_one"], records["player_two"]])
+    return np.ascontiguousarray(stones).view(np.dtype((np.void, 16))).ravel()
+
+
+def window_train_records(features: MctsFeatures, earlier: list[MctsFeatures]) -> np.ndarray:
+    """Return the train split of a corpus followed by those of earlier ones.
+
+    The data tool splits positions by their stones alone, so no earlier train position is one the
+    corpus holds out; a window that breaks that is refused rather than trimmed.
+    """
+    train_records = split_records(features.records, "train")
+    if not earlier:
+        return train_records
+    held_out = _position_keys(features.records[features.records["split"] != SPLITS.index("train")])
+    parts = [train_records]
+    for item in earlier:
+        records = split_records(item.records, "train")
+        _require(not bool(np.any(np.isin(_position_keys(records), held_out))),
+                 f"earlier features train on positions that {features.directory} holds out: "
+                 f"{item.directory}")
+        parts.append(records)
+    return np.concatenate(parts)
+
+
 def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[float, ...],
-          max_iterations: int, threads: int, design: str = MCTS_V0_DESIGN) -> dict[str, Any]:
-    """Train on the train split, pick L2 by validation loss, and write the training report."""
+          max_iterations: int, threads: int, design: str = MCTS_V0_DESIGN,
+          earlier_features: tuple[Path, ...] = ()) -> dict[str, Any]:
+    """Train on the train split, and those of earlier features if any, pick L2 by validation loss
+    on the features' own validation split, and write the training report."""
     import torch
 
     _require(design in MCTS_DESIGNS, f"unknown MCTS net design: {design}")
     torch.set_num_threads(threads)
     features = open_mcts_features(features_directory)
-    train_data = tensors(torch, split_records(features.records, "train"), design)
+    earlier = [open_mcts_features(path) for path in earlier_features]
+    train_data = tensors(torch, window_train_records(features, earlier), design)
     validation_data = tensors(torch, split_records(features.records, "validation"), design)
     scaling = (gain_scaling(torch, train_data) if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN)
                else None)
@@ -540,6 +568,12 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
             "features_sha256": features.features_sha256, "corpus": features.manifest["corpus"],
             "records": int(len(features.records)), "splits": features.manifest["splits"],
         },
+        **({"earlier_features": [{
+            "directory": str(item.directory), "manifest_sha256": item.manifest_sha256,
+            "features_sha256": item.features_sha256, "corpus": item.manifest["corpus"],
+            "records": int(len(item.records)),
+            "train_records": int(np.count_nonzero(item.records["split"] == SPLITS.index("train"))),
+        } for item in earlier]} if earlier else {}),
         "fits": fits,
         "selected_l2": selected_l2,
         "float_parameters": {name: value.flatten().tolist() for name, value in selected.items()},
@@ -582,10 +616,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-iterations", type=int, default=DEFAULT_MAX_ITERATIONS)
     parser.add_argument("--threads", type=int, default=DEFAULT_THREADS)
     parser.add_argument("--design", choices=MCTS_DESIGNS, default=MCTS_V0_DESIGN)
+    parser.add_argument("--earlier-features", type=Path, action="append", default=[],
+                        help="features of an earlier generation whose train split is added, "
+                             "newest first")
     arguments = parser.parse_args(argv)
     report = train(arguments.features, arguments.output_dir, l2_grid=arguments.l2,
                    max_iterations=arguments.max_iterations, threads=arguments.threads,
-                   design=arguments.design)
+                   design=arguments.design, earlier_features=tuple(arguments.earlier_features))
     selected = next(item for item in report["fits"] if item["l2"] == report["selected_l2"])
     validation = report["quantized"]["validation"]
     print(f"mcts_training l2={report['selected_l2']} iterations={selected['iterations']} "

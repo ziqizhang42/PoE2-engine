@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import shutil
 import textwrap
 import unittest
 from pathlib import Path
@@ -12,12 +14,16 @@ from poe2_training import mcts_workflow
 from poe2_training.mcts_workflow import (
     INDEX_HEADER,
     MctsWorkflowError,
+    authenticate_corpus,
+    authenticate_training,
     blocked_generations,
+    earlier_generations,
     engine_arguments,
     is_mcts_recipe,
     load_mcts_config,
     stage_fingerprints,
 )
+from poe2_training.shared import complete_json_report, reserve_report_directory
 from poe2_training.workflow_config import WorkflowConfigError
 
 RECIPES = REPOSITORY / "training/minimax/recipes"
@@ -63,6 +69,12 @@ class MctsRecipeFixture(unittest.TestCase):
 
     def chain(self, body: str = CHAIN):
         return load_mcts_config(self.recipe(body))
+
+    def plan(self, config) -> list[str]:
+        output = io.StringIO()
+        with mock.patch("sys.stdout", output):
+            mcts_workflow.print_plan(config)
+        return output.getvalue().splitlines()
 
 
 class MctsRecipeTest(MctsRecipeFixture):
@@ -144,7 +156,8 @@ class MctsRecipeTest(MctsRecipeFixture):
     def test_later_settings_at_their_defaults_keep_fingerprints(self) -> None:
         before = stage_fingerprints(self.chain())
         named = CHAIN.replace("puct = 1.5", 'puct = 1.5\nselection = "puct"\nexploration = 0.5')
-        named += '\n[defaults.training]\ndesign = "mcts-v0"\n'
+        named = named.replace("chunk_games = 20", "chunk_games = 20\nstart_plies = 0")
+        named += '\n[defaults.training]\ndesign = "mcts-v0"\nwindow = 1\n'
         self.assertEqual(stage_fingerprints(self.chain(named)), before)
 
     def test_a_gate_handicap_other_than_five_and_a_half_points_moves_only_the_gates(self) -> None:
@@ -202,6 +215,53 @@ class MctsRecipeTest(MctsRecipeFixture):
             with self.subTest(body=body), self.assertRaisesRegex(
                     MctsWorkflowError, "handicaps must be at most 100 half-points"):
                 self.chain(CHAIN.replace("chunk_games = 20", f"chunk_games = 20\n{body}"))
+
+    def test_start_plies_move_only_the_self_play_stages(self) -> None:
+        before = stage_fingerprints(self.chain())
+        config = self.chain(CHAIN.replace("chunk_games = 20", "chunk_games = 20\nstart_plies = 46"))
+        after = stage_fingerprints(config)
+        self.assertEqual({stage for stage in before if before[stage] != after[stage]},
+                         {stage for stage in before if stage.startswith("selfplay:") and
+                          not stage.endswith(":features")})
+        arguments = mcts_workflow.selfplay_arguments(config, config.generation("g001"))
+        self.assertEqual(arguments[-2:], ["--start-plies", "46"])
+        plain = self.chain()
+        self.assertNotIn("--start-plies",
+                         mcts_workflow.selfplay_arguments(plain, plain.generation("g001")))
+        starts = ("  self-play starts: 0 to 46 unrecorded plies, drawn for each game, by "
+                  "minimax's position-source mix")
+        self.assertEqual(self.plan(config).count(starts), 2)
+        self.assertFalse(any("starts" in line for line in self.plan(plain)))
+        with self.assertRaisesRegex(MctsWorkflowError, "start_plies must be 0 to 48"):
+            self.chain(CHAIN.replace("chunk_games = 20", "chunk_games = 20\nstart_plies = 49"))
+
+    def write_corpus(self, config, **settings: str) -> None:
+        directory = config.generation("g000").corpus_directory
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir(parents=True)
+        (directory / "records.bin").write_bytes(b"records")
+        manifest = json.dumps({
+            "corpus_id": "fixture-g000", "settings": {
+                "seed": "1", "games": "30", "simulations": "100", "temperature_plies": "12",
+                "tree_bytes": str(64 << 20), "selection": "ucb1", "value": "playout",
+                **settings},
+            "records": {"sha256": hashlib.sha256(b"records").hexdigest()}, "positions": 1,
+            "game_records": 49, "splits": {"train": 1}, "games_build": {}}).encode()
+        (directory / "manifest.json").write_bytes(manifest)
+        (directory / "COMPLETE").write_text(
+            f"poe2-mcts-selfplay\nmanifest_sha256={hashlib.sha256(manifest).hexdigest()}\n")
+
+    def test_a_corpus_must_have_the_recipes_start_plies(self) -> None:
+        plain = self.chain()
+        started = self.chain(CHAIN.replace("chunk_games = 20",
+                                           "chunk_games = 20\nstart_plies = 46"))
+        for corpus_settings, accepted, refused in (({}, plain, started),
+                                                   ({"start_plies": "46"}, started, plain)):
+            self.write_corpus(plain, **corpus_settings)
+            self.assertEqual(authenticate_corpus(accepted, accepted.generation("g000"),
+                                                 None)["positions"], 1)
+            with self.assertRaisesRegex(MctsWorkflowError, "settings differ from the recipe"):
+                authenticate_corpus(refused, refused.generation("g000"), None)
 
     def test_the_design_moves_only_the_training_stages(self) -> None:
         before = stage_fingerprints(self.chain())
@@ -301,6 +361,91 @@ class MctsArchivedParentTest(MctsRecipeFixture):
             mcts_workflow.parent_net(config, config.generation("g000"))
         with self.assertRaisesRegex(MctsWorkflowError, "does not match its model ID"):
             load_mcts_config(recipe)
+
+
+BRANCHES = CHAIN + """
+    [[generations]]
+    name = "g002"
+    parent = "g001"
+    seed = 3
+
+    [[generations]]
+    name = "g003"
+    parent = "g002"
+    seed = 4
+
+    [[generations]]
+    name = "g004"
+    parent = "g001"
+    seed = 5
+"""
+
+
+class MctsWindowTest(MctsRecipeFixture):
+    def earlier(self, config) -> dict[str, list[str]]:
+        return {generation.name: [item.name for item in earlier_generations(config, generation)]
+                for generation in config.generations}
+
+    def test_a_window_adds_ancestors_this_recipe_trained(self) -> None:
+        self.assertEqual(self.earlier(self.chain(BRANCHES)),
+                         {"g000": [], "g001": [], "g002": [], "g003": [], "g004": []})
+        windowed = self.chain(BRANCHES + "\n[defaults.training]\nwindow = 3\n")
+        self.assertEqual(self.earlier(windowed), {
+            "g000": [], "g001": ["g000"], "g002": ["g001", "g000"], "g003": ["g002", "g001"],
+            "g004": ["g001", "g000"]})
+        archived = self.chain(ARCHIVED_CHAIN + "\n[defaults.training]\nwindow = 5\n")
+        self.assertEqual(self.earlier(archived), {"g000": [], "g001": ["g000"]})
+        lines = self.plan(windowed)
+        self.assertIn("  training: mcts-v0, l2 1e-06, 0.0001, 0.01, with the train splits of "
+                      "g002, g001", lines)
+        self.assertIn("  training: mcts-v0, l2 1e-06, 0.0001, 0.01", lines)
+        with self.assertRaisesRegex(MctsWorkflowError, "training is out of range"):
+            self.chain(CHAIN + "\n[defaults.training]\nwindow = 0\n")
+
+    def test_a_window_moves_only_the_training_stages_whose_data_it_changes(self) -> None:
+        before = stage_fingerprints(self.chain(BRANCHES))
+        after = stage_fingerprints(self.chain(BRANCHES + "\n[defaults.training]\nwindow = 3\n"))
+        self.assertEqual({stage for stage in before if before[stage] != after[stage]}, {
+            f"iteration:{name}:training" for name in ("g001", "g002", "g003", "g004")})
+        own = BRANCHES.replace("seed = 4\n",
+                               "seed = 4\n    [generations.training]\n    window = 2\n")
+        after = stage_fingerprints(self.chain(own))
+        self.assertEqual({stage for stage in before if before[stage] != after[stage]},
+                         {"iteration:g003:training"})
+        wider = stage_fingerprints(self.chain(own.replace("window = 2", "window = 3")))
+        self.assertNotEqual(wider["iteration:g003:training"], after["iteration:g003:training"])
+        self.assertEqual(stage_fingerprints(self.chain(own.replace("window = 2", "window = 1"))),
+                         before)
+
+    def write_training(self, generation, earlier: list[dict[str, str]]) -> None:
+        root = reserve_report_directory(generation.training_directory,
+                                        mcts_workflow.TRAINING_SCHEMA)
+        report = {"schema": mcts_workflow.TRAINING_SCHEMA, "schema_version": 1,
+                  "design": "mcts-v0", "features": FEATURES,
+                  "settings": {"l2_grid": [1e-6, 1e-4, 1e-2], "max_iterations": 500},
+                  "selected_l2": 1e-6, "quantized": {"validation": {}}}
+        if earlier:
+            report["earlier_features"] = earlier
+        complete_json_report(root, mcts_workflow.TRAINING_SCHEMA, report)
+
+    def test_a_training_must_have_read_its_windows_features(self) -> None:
+        generation = self.chain().generation("g001")
+        earlier = [{"generation": "g000", "manifest_sha256": "c" * 64,
+                    "features_sha256": "d" * 64}]
+        self.write_training(generation, [])
+        authenticate_training(generation, FEATURES, [])
+        with self.assertRaisesRegex(MctsWorkflowError, "other earlier generations' features"):
+            authenticate_training(generation, FEATURES, earlier)
+        shutil.rmtree(generation.training_directory)
+        self.write_training(generation, earlier)
+        authenticate_training(generation, FEATURES, earlier)
+        for other in ([], [{**earlier[0], "features_sha256": "e" * 64}]):
+            with self.subTest(other=other), self.assertRaisesRegex(
+                    MctsWorkflowError, "other earlier generations' features"):
+                authenticate_training(generation, FEATURES, other)
+
+
+FEATURES = {"manifest_sha256": "a" * 64, "features_sha256": "b" * 64}
 
 
 class MctsChainTest(MctsRecipeFixture):

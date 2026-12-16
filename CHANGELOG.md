@@ -18,6 +18,18 @@ PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "p
   passed to the tools, so a generation's candidate searches and gate after 0.21.0 search with 0.2
   while its self-play searches with none ([docs/mcts-training.md](docs/mcts-training.md)).
 
+### Training
+
+- An MCTS recipe can play self-play games from mixed starts: `[selfplay] start_plies = n` passes
+  `poe2_mcts_data --start-plies n`, so each game first plays 0 to n unrecorded moves by minimax's
+  position-source mix ([docs/mcts-data.md](docs/mcts-data.md#games)).
+- An MCTS generation can train on its ancestors' games too: `[training] window = n` adds the train
+  splits of up to n - 1 ancestors along its parent chain that the recipe trained, as minimax's
+  `window` does. Its validation, candidate checks, and metrics stay on its own games
+  ([docs/mcts-training.md](docs/mcts-training.md#window)).
+- Both are 0 and 1 by default and enter fingerprints only when they change what a stage does, so
+  `mcts1` to `mcts4` keep their fingerprints, commands, and records.
+
 ### Browser package
 
 - An MCTS engine with a net searches with the same reduction and returns what the native engine

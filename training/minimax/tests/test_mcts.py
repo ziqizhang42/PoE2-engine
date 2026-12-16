@@ -52,6 +52,7 @@ from poe2_training.mcts_training import (
     record_inputs,
     tensors,
     train,
+    window_train_records,
 )
 from poe2_training.patterns import REVERSAL_ORBITS
 from poe2_training.net_file import NetFileError, decode_net
@@ -253,12 +254,21 @@ class MctsNetTest(unittest.TestCase):
                             sorted(line_orbits(inputs.opponent_stones, inputs.own_stones)))
 
 
+def stone_splits(records: np.ndarray) -> np.ndarray:
+    """Split positions by their stones alone, as poe2_mcts_data does, so corpora agree on each."""
+    key = (records["player_one"] ^ records["player_two"] * np.uint64(0x9E3779B97F4A7C15)) % 5
+    return np.where(key < 3, key, 0).astype(np.uint8)
+
+
+PLANTED = MctsNetParameters(
+    square_class=tuple((index % 10) * 150 - 600 for index in range(70)),
+    own_gain=(900,) * 7, opponent_gain=(500,) * 7,
+    value_intercept=(-300,) * CELL_COUNT, value_slope=(80,) * CELL_COUNT)
+
+
 class MctsTrainingTest(unittest.TestCase):
     def test_training_recovers_a_planted_net_and_writes_its_report(self) -> None:
-        planted = MctsNetParameters(
-            square_class=tuple((index % 10) * 150 - 600 for index in range(70)),
-            own_gain=(900,) * 7, opponent_gain=(500,) * 7,
-            value_intercept=(-300,) * CELL_COUNT, value_slope=(80,) * CELL_COUNT)
+        planted = PLANTED
         records = planted_records(planted, 1500, 7)
         with repository_temporary_directory() as temporary:
             root = Path(temporary)
@@ -267,6 +277,7 @@ class MctsTrainingTest(unittest.TestCase):
                            max_iterations=300, threads=2)
             self.assertTrue((root / "training" / "COMPLETE").is_file())
             learned = parameters_from_report(report)
+        self.assertNotIn("earlier_features", report)
         self.assertEqual(report["selected_l2"], 1e-6)
         self.assertEqual(report["clipped_parameters"], 0)
         self.assertLess(abs(learned.own_gain[3] - 900), 200)
@@ -277,6 +288,35 @@ class MctsTrainingTest(unittest.TestCase):
         self.assertLess(validation["policy_cross_entropy"],
                         validation["policy_uniform_cross_entropy"])
         self.assertLess(validation["value_log_loss"], 0.6)
+
+    def test_a_window_trains_on_earlier_train_splits_and_validates_on_its_own(self) -> None:
+        own, earlier = planted_records(PLANTED, 600, 8), planted_records(PLANTED, 900, 9)
+        for records in (own, earlier):
+            records["split"] = stone_splits(records)
+        with repository_temporary_directory() as temporary:
+            root = Path(temporary)
+            write_features(root / "own", own)
+            write_features(root / "earlier", earlier)
+            features = open_mcts_features(root / "own")
+            earlier_features = open_mcts_features(root / "earlier")
+            expected = np.concatenate([own[own["split"] == 0], earlier[earlier["split"] == 0]])
+            self.assertEqual(window_train_records(features, [earlier_features]).tobytes(),
+                             expected.tobytes())
+            report = train(root / "own", root / "training", l2_grid=(1e-6,), max_iterations=20,
+                           threads=2, earlier_features=(root / "earlier",))
+            held = own[own["split"] == 1][:1].copy()
+            held["split"] = 0
+            write_features(root / "leaky", np.concatenate([earlier, held]))
+            with self.assertRaisesRegex(MctsDataError, "holds out"):
+                window_train_records(features, [open_mcts_features(root / "leaky")])
+        self.assertEqual(report["features"]["features_sha256"], features.features_sha256)
+        [recorded] = report["earlier_features"]
+        self.assertEqual(recorded["features_sha256"], earlier_features.features_sha256)
+        self.assertEqual(recorded["manifest_sha256"], earlier_features.manifest_sha256)
+        self.assertEqual(recorded["train_records"], int(np.count_nonzero(earlier["split"] == 0)))
+        self.assertEqual(report["quantized"]["train"]["positions"], len(expected))
+        self.assertEqual(report["quantized"]["validation"]["positions"],
+                         int(np.count_nonzero(own["split"] == 1)))
 
     def test_model_logits_are_the_engines_integers(self) -> None:
         net = read_mcts_net(REFERENCE_NET).parameters

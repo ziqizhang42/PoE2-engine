@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .mcts_net import (
+    CELL_COUNT,
     LARGEST_SELFPLAY_HANDICAP_HALF_POINTS,
     MCTS_DESIGNS,
     MCTS_V0_DESIGN,
@@ -144,6 +145,9 @@ class SelfplaySettings:
     # Each game's handicap, drawn uniformly from this range of half-points for the game.
     handicap_min_half_points: int = PLAYER_TWO_HANDICAP_HALF_POINTS
     handicap_max_half_points: int = PLAYER_TWO_HANDICAP_HALF_POINTS
+    # Each game first plays unrecorded moves, as many as a draw from 0 through this gives, by a
+    # player of minimax's position-source mix (docs/mcts-data.md, Games).
+    start_plies: int = 0
 
     @property
     def draws_handicaps(self) -> bool:
@@ -170,6 +174,8 @@ class TrainingSettings:
     max_iterations: int = 500
     threads: int = 8
     design: str = MCTS_V0_DESIGN
+    # The generation's own games and those of up to window - 1 ancestors this recipe trained.
+    window: int = 1
 
 
 # Settings added after the first run. Records and fingerprints hold one only when it differs from
@@ -186,10 +192,13 @@ def _recorded(settings: Any, later: tuple[str, ...]) -> dict[str, Any]:
 
 def selfplay_record(selfplay: SelfplaySettings) -> dict[str, Any]:
     """Return self-play's settings as fingerprints and records hold them; the handicap range only
-    when it is not 5.5 points, so that a recipe that names none keeps its fingerprints."""
+    when it is not 5.5 points and start plies only when there are some, so that a recipe that
+    names neither keeps its fingerprints."""
     record = asdict(selfplay)
     if not selfplay.draws_handicaps:
         del record["handicap_min_half_points"], record["handicap_max_half_points"]
+    if not selfplay.start_plies:
+        del record["start_plies"]
     return record
 
 
@@ -199,8 +208,12 @@ def search_record(search: SearchSettings) -> dict[str, Any]:
 
 
 def training_record(training: TrainingSettings) -> dict[str, Any]:
-    """Return a training's settings as fingerprints and records hold them."""
-    return _recorded(training, _LATER_TRAINING_SETTINGS)
+    """Return a training's settings as fingerprints and records hold them, without the window:
+    the training stage names the generations it adds instead, so a window that adds none, as for
+    a generation taught by playouts or an archived net, keeps its fingerprint."""
+    record = _recorded(training, _LATER_TRAINING_SETTINGS)
+    del record["window"]
+    return record
 
 
 @dataclass(frozen=True)
@@ -500,6 +513,8 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  f"{label}.selfplay handicaps must be at most "
                  f"{LARGEST_SELFPLAY_HANDICAP_HALF_POINTS} half-points, the smallest no larger "
                  "than the largest")
+        _require(selfplay.start_plies < CELL_COUNT,
+                 f"{label}.selfplay.start_plies must be 0 to {CELL_COUNT - 1}")
         search = _settings(SearchSettings, _merged(defaults, table, "search"), f"{label}.search")
         _require(search.puct > 0.0 and search.first_play_reduction <= 1.0 and
                  search.exploration >= 0.0, f"{label}.search is out of range")
@@ -512,7 +527,7 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  f"{search.selection} does not use")
         training = _settings(TrainingSettings, _merged(defaults, table, "training"),
                              f"{label}.training")
-        _require(training.max_iterations > 0 and training.threads > 0,
+        _require(training.max_iterations > 0 and training.threads > 0 and training.window > 0,
                  f"{label}.training is out of range")
         _require(training.design in MCTS_DESIGNS,
                  f"{label}.training.design must be one of {', '.join(MCTS_DESIGNS)}")
@@ -592,6 +607,19 @@ def _parent_identity(generation: Generation) -> str:
     return generation.parent if archived is None else archived.model_id
 
 
+def earlier_generations(config: MctsConfig, generation: Generation) -> list[Generation]:
+    """Return the generations whose games a generation's training adds to its own, newest first:
+    up to window - 1 ancestors along its parent chain, which ends at playouts or an archived net,
+    since only the recipe's own generations have games here."""
+    result: list[Generation] = []
+    ancestor = generation
+    while (len(result) < generation.training.window - 1 and not ancestor.taught_by_playouts and
+           ancestor.archived_parent is None):
+        ancestor = config.generation(ancestor.parent)
+        result.append(ancestor)
+    return result
+
+
 def corpus_id(config: MctsConfig, generation: Generation) -> str:
     return f"{config.name}-{generation.name}"
 
@@ -624,8 +652,10 @@ def stage_definitions(config: MctsConfig) -> dict[str, Any]:
                                                             "games": [begin, end]}
         result[f"selfplay:{generation.name}:corpus"] = {"selfplay": selfplay}
         result[f"selfplay:{generation.name}:features"] = {"corpus": generation.name}
+        earlier = [item.name for item in earlier_generations(config, generation)]
         result[f"iteration:{generation.name}:training"] = {
-            "dataset": generation.name, **training_record(generation.training)}
+            "dataset": generation.name, **training_record(generation.training),
+            **({"earlier_datasets": earlier} if earlier else {})}
         result[f"iteration:{generation.name}:candidate"] = {
             **asdict(generation.candidate), "net_name": net_name(config, generation),
             "teacher": _teacher_name(config, generation),
@@ -672,6 +702,8 @@ def selfplay_arguments(config: MctsConfig, generation: Generation) -> list[str]:
     arguments = ["--corpus-id", corpus_id(config, generation), "--seed", str(generation.seed),
                  "--games", str(settings.games), "--simulations", str(settings.simulations),
                  "--temperature-plies", str(settings.temperature_plies)]
+    if settings.start_plies:
+        arguments += ["--start-plies", str(settings.start_plies)]
     if settings.draws_handicaps:
         arguments += ["--handicap-min-half-points", str(settings.handicap_min_half_points),
                       "--handicap-max-half-points", str(settings.handicap_max_half_points)]
@@ -727,6 +759,7 @@ def authenticate_corpus(config: MctsConfig, generation: Generation,
              settings.get("games") == str(generation.selfplay.games) and
              settings.get("simulations") == str(generation.selfplay.simulations) and
              settings.get("temperature_plies") == str(generation.selfplay.temperature_plies) and
+             settings.get("start_plies", "0") == str(generation.selfplay.start_plies) and
              settings.get("handicap_min_half_points", str(PLAYER_TWO_HANDICAP_HALF_POINTS)) ==
              str(generation.selfplay.handicap_min_half_points) and
              settings.get("handicap_max_half_points", str(PLAYER_TWO_HANDICAP_HALF_POINTS)) ==
@@ -764,12 +797,32 @@ def authenticate_features(generation: Generation, corpus_manifest_sha256: str) -
             "records": manifest["records"], "splits": manifest["splits"]}
 
 
-def authenticate_training(generation: Generation, features: dict[str, Any]) -> dict[str, Any]:
+def earlier_features(config: MctsConfig, generation: Generation) -> list[dict[str, Any]]:
+    """Authenticate the features of the generations whose games a generation's training adds,
+    newest first."""
+    result = []
+    for ancestor in earlier_generations(config, generation):
+        teacher = parent_net(config, ancestor)
+        corpus = authenticate_corpus(config, ancestor,
+                                     None if teacher is None else sha256_file(teacher))
+        result.append({"generation": ancestor.name,
+                       **authenticate_features(ancestor, corpus["manifest_sha256"])})
+    return result
+
+
+def _feature_digests(items: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    return [(item["manifest_sha256"], item["features_sha256"]) for item in items]
+
+
+def authenticate_training(generation: Generation, features: dict[str, Any],
+                          earlier: list[dict[str, Any]]) -> dict[str, Any]:
     report, digest = open_json_report(generation.training_directory, schema=TRAINING_SCHEMA,
                                       error_type=MctsWorkflowError)
     _require(report["features"]["manifest_sha256"] == features["manifest_sha256"] and
              report["features"]["features_sha256"] == features["features_sha256"],
              "MCTS training read other features")
+    _require(_feature_digests(report.get("earlier_features", [])) == _feature_digests(earlier),
+             "MCTS training read other earlier generations' features than its window's")
     settings = report["settings"]
     _require(settings["l2_grid"] == list(generation.training.l2) and
              settings["max_iterations"] == generation.training.max_iterations and
@@ -985,20 +1038,27 @@ class MctsRunner(WorkflowRunner):
     def _training(self, generation: Generation, features: dict[str, Any]) -> dict[str, Any]:
         stage = f"iteration:{generation.name}:training"
         settings = generation.training
+        earlier = earlier_features(self.config, generation)
 
         def create(attempt: int) -> None:
             design = ([] if settings.design == MCTS_V0_DESIGN else
                       ["--design", settings.design])
+            window = [argument for item in earlier for argument in (
+                "--earlier-features",
+                str(self.config.generation(item["generation"]).features_directory))]
             self._command(stage, "train", [
                 self._python(), "-m", "poe2_training.mcts_training", "--features",
                 str(generation.features_directory), "--output-dir",
                 str(generation.training_directory), "--l2",
                 ",".join(repr(value) for value in settings.l2), "--max-iterations",
-                str(settings.max_iterations), "--threads", str(settings.threads), *design],
-                attempt=attempt)
+                str(settings.max_iterations), "--threads", str(settings.threads), *design,
+                *window], attempt=attempt)
 
-        return self._run_simple(stage, generation.training_directory, "MCTS training", features,
-                                create, lambda _attempt: authenticate_training(generation, features))
+        input_value = features if not earlier else {"features": features, "earlier": earlier}
+        return self._run_simple(stage, generation.training_directory, "MCTS training",
+                                input_value, create,
+                                lambda _attempt: authenticate_training(generation, features,
+                                                                       earlier))
 
     def _candidate(self, generation: Generation, features: dict[str, Any],
                    training: dict[str, Any]) -> dict[str, Any]:
@@ -1194,8 +1254,14 @@ def print_plan(config: MctsConfig) -> None:
         if settings.draws_handicaps:
             print(f"  self-play handicaps: {settings.handicap_min_half_points} to "
                   f"{settings.handicap_max_half_points} half-points, drawn for each game")
+        if settings.start_plies:
+            print(f"  self-play starts: 0 to {settings.start_plies} unrecorded plies, drawn for "
+                  "each game, by minimax's position-source mix")
+        earlier = earlier_generations(config, generation)
+        window = (f", with the train splits of {', '.join(item.name for item in earlier)}"
+                  if earlier else "")
         print(f"  training: {generation.training.design}, "
-              f"l2 {', '.join(repr(value) for value in generation.training.l2)}")
+              f"l2 {', '.join(repr(value) for value in generation.training.l2)}{window}")
         print(f"  candidate: {config.recorded_path(generation.net_path)} named "
               f"{net_name(config, generation)}")
         gate = generation.gate
@@ -1223,7 +1289,8 @@ def validate_existing(config: MctsConfig) -> list[str]:
         authenticated.append(f"selfplay:{generation.name}:features")
         if _path_state(generation.training_directory) != "complete":
             continue
-        training = authenticate_training(generation, features)
+        training = authenticate_training(generation, features,
+                                         earlier_features(config, generation))
         authenticated.append(f"iteration:{generation.name}:training")
         if _path_state(generation.candidate_directory) != "complete":
             continue
@@ -1277,6 +1344,10 @@ def _archive_record(config: MctsConfig, generation: Generation, candidate: dict[
             for item in training["fits"]]},
         "metrics": {"validation": training["quantized"]["validation"],
                     "test": report["check"]["test"]},
+        **({"earlier_features": [
+            {key: item[key] for key in ("corpus", "manifest_sha256", "features_sha256",
+                                        "train_records")}
+            for item in training["earlier_features"]]} if "earlier_features" in training else {}),
         "provenance": {"training_report_sha256": report["training_report_sha256"],
                        "candidate_report_sha256": candidate["report_sha256"],
                        "features_manifest_sha256": report["features"]["manifest_sha256"]},
@@ -1293,7 +1364,7 @@ def _authenticated_gate(config: MctsConfig, generation: Generation,
     corpus = authenticate_corpus(config, generation,
                                  None if teacher is None else sha256_file(teacher))
     features = authenticate_features(generation, corpus["manifest_sha256"])
-    training = authenticate_training(generation, features)
+    training = authenticate_training(generation, features, earlier_features(config, generation))
     candidate = authenticate_candidate(config, generation, training)
     return candidate, authenticate_gate(config, generation, candidate, teacher)
 

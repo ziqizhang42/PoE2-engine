@@ -94,6 +94,7 @@ tables of the same names override them key by key:
 | | `chunk_games` | 1000 | games of one chunk, the unit a stopped run resumes from |
 | | `tree_mb` | 64 | the search's tree memory |
 | | `handicap_min_half_points`, `handicap_max_half_points` | 11, 11 | the range each game's handicap is drawn from ([mcts-data.md](mcts-data.md#handicaps)) |
+| | `start_plies` | 0 | each game first plays unrecorded moves, as many as a draw from 0 through this gives, by minimax's position-source mix ([mcts-data.md](mcts-data.md#games)) |
 | `search` | `selection` | `puct` | how a net searches, in self-play and in gates: `puct` with its priors and values, or `ucb1` with its values ([mcts.md](mcts.md#search)) |
 | | `puct` | 1.0 | PUCT's constant |
 | | `first_play_reduction` | 0 | PUCT's first-play reduction. 0 is not passed to the tools, so self-play (`poe2_mcts_data`) searches with none and a candidate's searches and its gate (`poe2_mcts`) with the engine's default, 0.2 after 0.21.0 ([mcts.md](mcts.md#puct)) |
@@ -102,6 +103,7 @@ tables of the same names override them key by key:
 | | `l2` | `[1e-6, 1e-4, 1e-2]` | L2 strengths tried; validation loss picks one |
 | | `max_iterations` | 500 | L-BFGS iterations of each fit |
 | | `threads` | 8 | PyTorch threads |
+| | `window` | 1 | the generation's own games and those of up to `window` - 1 ancestors ([Window](#window)) |
 | `candidate_validation` | `samples` | 2048 | test positions compared with the engine |
 | | `benchmark_iterations` | 100 | passes of the inference benchmark |
 | | `search_positions` | 16 | openings searched twice with the net |
@@ -115,13 +117,46 @@ Self-play by `playouts` uses no search table, so a change to `[defaults.search]`
 the stages where a net searches: every candidate and gate, and the self-play of generations
 taught by a net. A recipe may not set the constants of the selection it does not use. The
 settings added after `mcts1` (`selection`, `exploration`, `design`, the gate's
-`handicap_half_points`, and self-play's handicap range, which enters both as a pair) enter
-fingerprints and records only when they differ from their defaults, so `mcts1` keeps its own.
+`handicap_half_points`, self-play's handicap range, which enters both as a pair, and
+`start_plies`) enter fingerprints and records only when they differ from their defaults, so
+`mcts1` keeps its own; `window` enters as the generations it adds ([Window](#window)).
 
 For `mcts-v1` and `mcts-v2`, training standardizes the 19 gain summaries by their count-weighted mean and
 spread over the train split, so that one L2 strength suits summaries of every range, and turns
 the fitted weights back into weights on the summaries themselves, moving the means into the
 intercepts; the report records the standardization.
+
+## Window
+
+`window = n` trains a generation on its own corpus and those of up to n - 1 ancestors along its
+parent chain that the recipe trained, newest first, as minimax's `window` does
+([training-workflow.md](training-workflow.md)). A corpus holds the games of its generation's
+parent, so with `window = 3` `g002` adds the corpora of `g001` and `g000`, the games of `g000` and
+of `playouts`, to its own, `g001`'s. The chain ends at `playouts` and at an archived net, which
+have no corpus in the run folder, and it follows parents only, so a sibling that lost its gate is
+never in it.
+
+The trainer adds each earlier corpus's train split to the generation's own: every record counts
+as often as its games reached it, so a position in several corpora counts once in each, with
+each one's visits and results, much as if the window's games were one corpus. Net A of the
+[research log](research-log.md)'s 2026-12-11 entry was trained so by hand. Validation, which picks the L2
+strength, the candidate's checks, and every reported metric use the generation's own corpus
+alone. The data tool splits positions by their stones alone ([mcts-data.md](mcts-data.md#merging-and-splits)),
+so no earlier train position is one the generation holds out, and the trainer refuses a window
+in which one is. For `mcts-v1` and `mcts-v2`, the standardization of the gain summaries is over
+the whole window's train records.
+
+The trainer holds every record of the window in memory and estimates nothing first: a fit of
+`mcts-v2` peaked at 5.3 GiB on the train split of one 10,000-game corpus (`mcts4/g000`'s, 341,625
+records) and at 13.6 GiB on three copies of it, and took 3 times as long a step (2026-12-16).
+The workflow's memory limit, the machine's memory less 4 GiB, stops a window that does not fit.
+
+The training stage's fingerprint names the generations the window adds and not `window` itself,
+so a window that adds none, as for a generation taught by `playouts` or an archived net, keeps
+its fingerprint, and `window` can go in `[defaults.training]` of a run whose first generation has
+started. The training report and the archived net's record list the earlier corpora under
+`earlier_features`: each one's corpus ID and manifest digests, and the train records it added.
+`mcts_training` takes them as `--earlier-features <directory>`, once each.
 
 ## Stages
 
@@ -132,7 +167,7 @@ Each generation runs six stages, each a create-only artifact under the run folde
 | `selfplay:<g>:chunk:<begin>-<end>` | `datasets/<g>/chunks/chunk-…` | plays games [begin, end) ([mcts-data.md](mcts-data.md)) |
 | `selfplay:<g>:corpus` | `datasets/<g>/corpus` | merges the chunks by position and splits them |
 | `selfplay:<g>:features` | `datasets/<g>/features` | each position's stones, gains, margin, visits, and results ([mcts-data.md](mcts-data.md)) |
-| `iteration:<g>:training` | `iterations/<g>/training` | fits the net on the train split (`poe2_training.mcts_training`) |
+| `iteration:<g>:training` | `iterations/<g>/training` | fits the net on the train split, and its window's (`poe2_training.mcts_training`) |
 | `iteration:<g>:candidate` | `iterations/<g>/candidate` | exports and checks the net |
 | `iteration:<g>:engine-gate` | `iterations/<g>/engine-gate` | plays the net against its parent's |
 
@@ -168,7 +203,8 @@ whatever it decided. It authenticates every artifact of the generation again, th
   minimax's champion or the current MCTS (the newest accepted `mcts-gate` row);
 - the net as `models/candidate-sha256-<digest>.poe2net`, beside minimax's, and a record of it
   (`.json`, schema `poe2-archived-mcts-model`): its lineage, its self-play and search settings,
-  its training, its validation and test metrics, and its benchmarks;
+  its training, the earlier corpora its window added, its validation and test metrics, and its
+  benchmarks;
 - one row in `models/mcts-index.csv`, MCTS's counterpart of `models/index.csv`. Its `puct`
   column is empty for a run that searches by UCB1, whose constant is in the model's record, and
   its last, `handicap_half_points`, names the handicap the gate was played to (11 in the rows
