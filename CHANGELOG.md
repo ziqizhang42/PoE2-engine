@@ -1,20 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.21.0 - 2026-12-16 · net run2/g000 · mcts net mcts4/g000
+
+PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`) now searches a graph of exact positions rather than a tree, merging transpositions so evaluations and visits found on one move order count on every other line to the same position. In its `mcts-gate` against 0.20.0 on shuffled `holdout-v3` at 7 points and 100 ms a move, it scored 58.2% (88-56-50, 194 games, 95% interval 53.6% to 63.9%, normalized Elo +127, `accept_alt`), and 57.5% on four threads each on `development-v3` (200 games, 53.1% to 62.5%). That gate is this release's one gated change, so it was compared with 0.20.0 by that gate alone. Minimax and MCTS with random playouts are unchanged and return 0.20.0's results.
 
 ### MCTS engine
 
-- PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`)
-  now searches a graph of exact positions rather than a tree, merging transpositions so evaluations
-  and visits found on one move order count on every other line to the same position. In its
-  `mcts-gate` against 0.20.0 on shuffled `holdout-v3` at 7 points and 100 ms a move, it scored
-  58.2% (88-56-50, 194 games, 95% interval 53.6% to 63.9%, normalized Elo +127, `accept_alt`), and
-  57.5% on four threads each on `development-v3` (200 games, 53.1% to 62.5%). It runs 0.67 to 0.74
-  of 0.20.0's simulations a second on one thread natively (0.69 to 0.71 in Node 24) and matches
-  0.20.0's thread scaling through eight threads (0.58 to 0.68 of 0.20.0 natively, 0.61 on four
-  threads in Node 24). Because a continued analysis keeps visits gathered through other lines to
-  its positions, it no longer matches a fresh search at the same `maxNodes`. UCB1 with random
-  playouts and minimax are unchanged.
+- PUCT keeps one node for each position reached from the root, however many orders of moves reach
+  it, with synced edge shares and fixed-point integer win sums ([docs/mcts.md](docs/mcts.md#puct)).
+  It runs 0.67 to 0.74 of 0.20.0's simulations a second on one thread natively and matches 0.20.0's
+  thread scaling through eight threads (0.58 to 0.68 of 0.20.0 natively) ([research
+  log](docs/research-log.md), 2026-12-16). Because a continued analysis keeps visits gathered
+  through other lines to its positions, it no longer matches a fresh search at the same `maxNodes`
+  or `go nodes`. Turned and mirrored positions are not merged, and UCB1 with random playouts and
+  minimax are unchanged.
 
 ## 0.20.0 - 2026-12-15 · net run2/g000 · mcts net mcts4/g000
 
