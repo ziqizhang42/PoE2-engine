@@ -12,6 +12,16 @@ move on shuffled `development-v3` at 7 points, one thread each and 6 workers. Th
 games a setting on the same openings (seed 20261216), the checks other openings (seed 20261217);
 nElo and the 95% confidence sequence are the runner's (`build/mcts-puct-screen/`, `summary.md`):
 
+- **Official `mcts-gate` (one thread, shuffled `holdout-v3`, 7 points):** `000386-94dd6ac7ceb7`
+  (reduction 0.2) vs `000385-d0789f1e4f1c` (0.21.0): 168-141-123, 53.1% (95% confidence sequence
+  50.2% to 56.2%, nElo +55, LLR 3.000, `accept_alt`), 432 games (216 pairs: 2-11-166-32-5).
+- **Against minimax** (`poe2_minimax` of the same build, its built-in `run2/g000`, one thread each,
+  `development-v3` seed 1, 200 games): 109-55-36, 63.5% (55.9% to 70.7%, nElo +142); 0.21.0's MCTS
+  scored 62.0% on the same openings (108-60-32), as it did against the minimax of its own work tree
+  (62.5%). For interest, the new default also scored 65.8% against minimax with `run1/g002`, 89.8%
+  against minimax with `run1/g000`, 58.0% against 0.20.0's MCTS (a tree), 60.0% against 0.18.0's
+  (a tree with `mcts2/g000`), and 76.0% against UCB1 with random playouts (200 games each, the same
+  openings).
 - **`c` without a reduction:** 0.5 48.0%, 0.7 49.4%, 1.4 50.2%, and 2 48.8%; the defaults against
   themselves 50.2%.
 - **The reduction at `c` 1:** 0.05 51.2%, 0.1 51.8% (+36 nElo), 0.2 53.0% (+56, 50.2% to 56.0%),

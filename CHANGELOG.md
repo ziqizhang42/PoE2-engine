@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`) now searches with a first-play reduction of 0.2 by default, where 0.21.0 had none: a move not yet visited counts its position's mean less 0.2. In its `mcts-gate` against 0.21.0 on shuffled `holdout-v3` at 7 points and 100 ms a move, it scored 53.1% (168-141-123, 432 games, 95% interval 50.2% to 56.2%, normalized Elo +55, `accept_alt`), and 63.5% against minimax with its built-in net on `development-v3` (200 games), where 0.21.0's scored 62.0% on the same openings. Minimax and MCTS with random playouts are unchanged ([research log](docs/research-log.md), 2026-12-16).
+
+### MCTS engine
+
+- `--first-play-reduction` is 0.2 by default (0 through 0.21.0), and `--puct` stays 1, which a
+  screen of both constants against 0.21.0's settings found best ([docs/mcts.md](docs/mcts.md#puct)).
+  A larger reduction did as well with `mcts4/g000` but collapsed the search with `mcts2/g000`, whose
+  priors are worse (0.4 scored 25.5% with it), so 0.2 is the largest that held up with both nets the
+  package ships. With the reduction the root's win rate follows its best line more closely: after
+  `d4 c3`, 20,000 simulations give Player 1 0.765 against 7 points, where 0.21.0 gave 0.674.
+  Simulations a second change only with the search's shape, 0.94 to 1.02 times 0.21.0's.
+- Self-play (`poe2_mcts_data`) still searches with no reduction unless given one, so the MCTS
+  recipes' commands and fingerprints are unchanged. A recipe's `first_play_reduction` of 0 is not
+  passed to the tools, so a generation's candidate searches and gate after 0.21.0 search with 0.2
+  while its self-play searches with none ([docs/mcts-training.md](docs/mcts-training.md)).
+
+### Browser package
+
+- An MCTS engine with a net searches with the same reduction and returns what the native engine
+  returns (the same best move, principal variation, and win rate for 203 `holdout-v3` positions at
+  20,000 visits); `wasm/tests/mcts_net_searches.txt` holds the new searches of both MCTS nets.
+
 ## 0.21.0 - 2026-12-16 · net run2/g000 · mcts net mcts4/g000
 
 PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`) now searches a graph of exact positions rather than a tree, merging transpositions so evaluations and visits found on one move order count on every other line to the same position. In its `mcts-gate` against 0.20.0 on shuffled `holdout-v3` at 7 points and 100 ms a move, it scored 58.2% (88-56-50, 194 games, 95% interval 53.6% to 63.9%, normalized Elo +127, `accept_alt`), and 57.5% on four threads each on `development-v3` (200 games, 53.1% to 62.5%). That gate is this release's one gated change, so it was compared with 0.20.0 by that gate alone. Minimax and MCTS with random playouts are unchanged, return 0.20.0's results, and search as fast in Chromium 151, Firefox 153, and WebKit 26.5 (minimax 0.991 to 1.010, random playouts 1.000 to 1.003); PUCT with `mcts4/g000` runs 0.67 to 0.72 of 0.20.0's speed on one thread in Chromium and Firefox (0.52 in WebKit) and 0.56 to 0.63 on four threads across all three browsers ([research log](docs/research-log.md), 2026-12-16).

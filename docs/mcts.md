@@ -142,7 +142,9 @@ log](research-log.md), 2026-12-16). `c` from 0.5 to 2 played alike (48.0% to 50.
 0.8 49.5%, and 1 45.8%), but it keeps a search on the moves the net prefers, and with a net whose
 priors are worse the search collapses onto them: with `mcts2/g000` on both sides 0.1 scored 53.0%,
 0.2 52.0%, 0.3 37.2%, and 0.4 25.5%. So the default is 0.2, which also scored 52.6% on other
-openings, 51.2% on four threads each, and 50.5% at 500 ms a move. Its simulations go deeper (after
+openings, 51.2% on four threads each, and 50.5% at 500 ms a move, and won its `mcts-gate` against
+0.21.0 on shuffled `holdout-v3` at 7 points with 53.1% (168-141-123, 432 games, 95% confidence
+sequence 50.2% to 56.2%, nElo +55, `accept_alt`). Its simulations go deeper (after
 `d4 c3`, 500,000 of them average 34 moves where they averaged 24), and the root's mean follows its
 best line more closely: after `d4 c3`, 20,000 simulations give Player 1 0.765 against 7 points,
 where 0.21.0 gave 0.674. Self-play searches with no reduction unless it is given one.
