@@ -1,0 +1,59 @@
+schema_version = 1
+
+# MCTS's fifth run: design mcts-v3 (16-dim line-embedding NNUE value head, 64x32 SCReLU +
+# monotonic margin skip, with mcts-v2's line-pattern policy). Starts from mcts4/g000 with
+# 20,000 games of 4,000 simulations, mixed starts (start_plies = 16), and no self-play FPU
+# reduction so self-play keeps broad exploration while gates use poe2_mcts's default 0.2.
+[run]
+engine = "mcts"
+name = "mcts5"
+output_dir = "build/training-runs/mcts5"
+build_preset = "release"
+
+[models]
+mcts4-g000 = "candidate-sha256-245f1b2e942182ec3e649330864d3f1636230fa7e8b2fe5a4f2ac9eb382e79d8"
+
+[defaults.selfplay]
+games = 20000
+simulations = 4000
+temperature_plies = 12
+start_plies = 16
+workers = 6
+chunk_games = 2000
+tree_mb = 64
+handicap_min_half_points = 8
+handicap_max_half_points = 20
+
+# PUCT with constant 1.0; first_play_reduction omitted (0 in self-play for broader exploration,
+# engine default 0.2 in candidate checks and gates).
+[defaults.search]
+selection = "puct"
+puct = 1.0
+
+[defaults.training]
+design = "mcts-v3"
+l2 = [1e-6, 1e-5, 1e-4]
+max_iterations = 500
+threads = 8
+window = 3
+value_epochs = 40
+value_batch_size = 4096
+value_lr = 3e-3
+value_weight_decay = [1e-4, 1e-3, 1e-2]
+
+[defaults.candidate_validation]
+opening_book = "eval/openings/development-v3.txt"
+
+[defaults.engine_gate]
+opening_book = "eval/openings/holdout-v3.txt"
+handicap_half_points = 14
+games = 2000
+workers = 6
+timeout_ms = 1000
+go_movetime_ms = 100
+sequential_alt = 20.0
+
+[[generations]]
+name = "g000"
+parent = "mcts4-g000"
+seed = 1
