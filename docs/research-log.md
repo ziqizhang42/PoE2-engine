@@ -4,6 +4,42 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-16: does 0.21.0 search as fast as 0.20.0?
+
+Minimax and random playouts, yes; PUCT runs on a transposition graph (above) and searches 0.67 to
+0.72 of 0.20.0's simulations a second on one thread in Chromium and Firefox (0.52 in WebKit) and
+0.56 to 0.63 on four threads across all three browsers. Because PUCT's shared-table thread
+operations changed, 0.21.0 was timed in Chromium 151, Firefox 153 (Mozilla build), and WebKit 26.5
+(`docs/releasing.md`, Speed), in 1 s searches on new engines after `d4 c3` and after 10 stones
+(`a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`), from the released 0.20.0 package and 0.21.0's built at 9902724
+(11 rounds each with 0.20.0 timed first and then second in Chromium and WebKit; alternating 9-round
+sessions in Firefox 153, four for minimax and two each for MCTS):
+
+- **Minimax, one thread:** Chromium 1.000 and 1.003, then 0.996 and 0.996 (`5.04M`–`5.06M`);
+  WebKit 0.994 and 0.991, then 0.997 and 1.002 (`5.06M`–`5.12M`); Firefox 153 1.010 and 1.002
+  (`5.08M` and `5.06M`).
+- **Random playouts, one thread:** Chromium 1.001 and 1.000, then 1.002 and 1.000 (`1.33M` and
+  `1.40M`); WebKit 1.003 and 1.000, then 1.002 and 1.000 (`1.34M` and `1.40M`); Firefox 153 1.001
+  and 1.000 (`1.32M` and `1.40M`).
+- **PUCT with the built-in `mcts4/g000`, one thread:** Chromium 0.717 and 0.690, then 0.708 and
+  0.685 (`0.41M` and `0.49M`); Firefox 153 0.695 and 0.665 (`0.41M` and `0.49M`); WebKit 0.518 and
+  0.518, then 0.517 and 0.522 (`0.30M` and `0.37M`).
+- **PUCT with the built-in `mcts4/g000`, four threads:** Chromium 0.627 and 0.609, then 0.629 and
+  0.623 (`0.87M` and `1.02M`–`1.04M`, 2.1x one thread); WebKit 0.600 and 0.580, then 0.596 and 0.585
+  (`0.77M` and `0.90M`, 2.5x one thread); Firefox 153 0.585 and 0.561 (`0.80M` and `0.93M`, 1.9x one
+  thread).
+- **PUCT with `mcts2/g000` given as `net`, one thread:** Chromium 0.686 and 0.696, then 0.685 and
+  0.691 (`0.50M` and `0.51M`–`0.52M`); Firefox 153 0.678 and 0.673 (`0.51M` and `0.51M`); WebKit
+  0.536 and 0.528, then 0.534 and 0.528 (`0.39M` and `0.38M`).
+
+In the package minimax returns what 0.20.0 returns (all four option sets of
+`build/release-0.21.0/same.mjs` agreed), random playouts return what 0.20.0 returns, and the
+browser checks (`check`, `mcts`, and `stop`, plain and isolated) passed in Chromium 151, Firefox,
+and WebKit 26.5 (18 of 18). Native `make full-check` (417 debug and 417 release tests, format-check,
+82 clang-tidy files), `make exact-stress` (1,500 games each on 1 and 4 threads, 0 failures),
+`make training-test` (253 OK, 1 skipped), and `make release-package` (`wasm_smoke` and
+`wasm_engine_instructions`) all passed. Scripts and logs are in `build/release-0.21.0/`.
+
 ## 2026-12-16: does PUCT play better on a graph of positions?
 
 Yes, by about as much on four threads as on one, and after optimizing selection, backup, and
