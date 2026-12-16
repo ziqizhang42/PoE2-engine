@@ -13,11 +13,14 @@ reach it, against 0.20.0's tree, both with the built-in `mcts4/g000`, at 100 ms 
 `development-v3` openings at 7 points (the working tree of 2026-12-16 on 2d99ce3,
 `build/mcts-dag-step3/` and `build/mcts-opt/`):
 
-- **One thread:** 175-107-118, 58.5% (95% confidence sequence 55.0% to 62.4%, nElo +124, the GSPRT
-  accepting the alternative), 400 games, seed 2; after the speed pass, 86-55-59, 57.8% (53.0% to
-  63.0%, nElo +118), 200 games, seed 2. The prototype of the same design (`build/mcts-dag-proto/`)
-  scored 58.6% on the same openings; proving finished positions on top of it added nothing (50.1%
-  against it in 400 games, `build/mcts-dag-step2/`).
+- **Official `mcts-gate` (one thread, shuffled `holdout-v3`, 7 points):** `000382-f180a1ee5577`
+  vs `000380-c35077de9898` (0.20.0): 88-56-50, 58.2% (95% confidence sequence 53.6% to 63.9%, nElo
+  +127, LLR 2.946, `accept_alt`), 194 games (97 pairs: 0-2-68-20-7).
+- **One thread (`development-v3`):** 175-107-118, 58.5% (95% confidence sequence 55.0% to 62.4%,
+  nElo +124, the GSPRT accepting the alternative), 400 games, seed 2; after the speed pass,
+  86-55-59, 57.8% (53.0% to 63.0%, nElo +118), 200 games, seed 2. The prototype of the same design
+  (`build/mcts-dag-proto/`) scored 58.6% on the same openings; proving finished positions on top of
+  it added nothing (50.1% against it in 400 games, `build/mcts-dag-step2/`).
 - **Four threads each:** 89-59-52, 57.5% (53.1% to 62.5%, nElo +125), 200 games, seed 1 (before the
   speed pass: 91-64-45, 56.8%, nElo +118).
 - **Four threads against one, both on the graph:** 77-70-53, 51.7% (47.9% to 56.5%, nElo +33),

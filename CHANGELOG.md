@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### MCTS engine
+
+- PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`)
+  now searches a graph of exact positions rather than a tree, merging transpositions so evaluations
+  and visits found on one move order count on every other line to the same position. In its
+  `mcts-gate` against 0.20.0 on shuffled `holdout-v3` at 7 points and 100 ms a move, it scored
+  58.2% (88-56-50, 194 games, 95% interval 53.6% to 63.9%, normalized Elo +127, `accept_alt`), and
+  57.5% on four threads each on `development-v3` (200 games, 53.1% to 62.5%). It runs 0.67 to 0.74
+  of 0.20.0's simulations a second on one thread natively (0.69 to 0.71 in Node 24) and matches
+  0.20.0's thread scaling through eight threads (0.58 to 0.68 of 0.20.0 natively, 0.61 on four
+  threads in Node 24). Because a continued analysis keeps visits gathered through other lines to
+  its positions, it no longer matches a fresh search at the same `maxNodes`. UCB1 with random
+  playouts and minimax are unchanged.
+
 ## 0.20.0 - 2026-12-15 · net run2/g000 · mcts net mcts4/g000
 
 An engine created with `search: "mcts"` may report a line for every move it visited, `multiPv` up to 49 on the 7x7 board, so a site can choose which to show. No search changed: minimax and MCTS return 0.19.0's results with the same nets. The runner no longer dies when an engine it asks who it is exits quickly, and the checks take a fraction of their time: `make check` about a minute where it took about 6.5, and a clang-tidy warning now fails it. There is no gated change, so the release was compared with 0.19.0 by the same results alone. In Chromium, the one browser timed for this release, the package searches as fast as 0.19.0's: minimax 0.992 to 1.006 and MCTS 0.998 to 1.004 of its speed ([research log](docs/research-log.md), 2026-12-15).

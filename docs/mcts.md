@@ -127,11 +127,12 @@ visit less what the share gained. A child that other positions lead to can chang
 selection that reads its edge reads the child too and brings the edge and the parent's sum up to
 date first, so that no parent keeps a value its child no longer has. An edge whose child has one
 parent agrees with it without that read, since only the edge's simulations change the child.
-Through 0.20.0 PUCT searched a tree, as UCB1 does. At 100 ms a move the graph scored 58.5% against
-0.20.0's tree on one thread (400 games on the shuffled `development-v3` book at 7 points, 55.0% to
-62.4%; 57.8% in 200 games after the speed optimizations below) and 57.5% on four threads each (200
-games, 53.1% to 62.5%), running 0.67 to 0.69 of the tree's simulations a second on one thread and
-0.66 on four ([Speed](#speed); [research log](research-log.md), 2026-12-16).
+Through 0.20.0 PUCT searched a tree, as UCB1 does. At 100 ms a move against 0.20.0's tree, the
+graph won its `mcts-gate` on shuffled `holdout-v3` at 7 points with 58.2% (88-56-50, 194 games,
+95% interval 53.6% to 63.9%, normalized Elo +127, `accept_alt`) and scored 57.5% on four threads
+each on `development-v3` (200 games, 53.1% to 62.5%), running 0.67 to 0.69 of the tree's
+simulations a second on one thread and 0.66 on four ([Speed](#speed); [research
+log](research-log.md), 2026-12-16).
 
 With a net the search draws no random numbers, so a search with a simulation limit gives the same
 result for a position whatever the seed. It keeps no margins: the root moves' mean margins and the
