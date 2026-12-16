@@ -4,6 +4,27 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-16: can `mcts4` (`mcts-v2`) climb to `g001` with `window = 3`?
+
+Just barely, below the +20 nElo gate bar. Adding `window = 3` to `mcts4.toml` (training on
+`g000 + g001`, 515,450 train records; `start_plies = 0`, 10,000 games of `mcts4/g000` at 2,000
+simulations and 4–10 pt handicaps) prevented the collapse that sank `mcts2/g001` (43.2%), but
+`mcts4/g001` (`97060a938a1b`) finished at **51.1%** (`731–687–582`, 2,000 games on `holdout-v3` at
+7 points and 100 ms/move; 1,000 pairs: `13–93–752–121–21`, `568` W–L + `184` D–D, `142` won pairs
+vs `106` lost, `+18.3 nElo`, LLR `+2.756` vs `+2.944`, decision **`continue`**; `g002` and `g003`
+not started).
+
+Cross-corpus evaluation explains why the gain was modest: `mcts4/g000`'s sharp policy narrowed its
+10,000 empty-board games to only **217,528** distinct positions (vs 360,439 in `mcts2/g001` and
+454,494 in `mcts2/g000`). On `g001/test` (`mcts4/g000`'s games), `g001` strongly improved over
+`g000` (policy CE `1.8038 → 1.6945`, top-1 `60.3% → 64.2%`, value LL `0.2952 → 0.2667`), while
+regressing slightly off-distribution on `g000/test` (value LL `0.2039 → 0.2102`, policy CE
+`2.1870 → 2.2470`) and `mixed/test` (`start_plies = 46`, value LL `0.2283 → 0.2501`).
+
+Conclusion: `window = 3` removes `mcts2/g001`'s collapse, but `mcts-v2`'s linear value head and
+`start_plies = 0` self-play narrowing cap single-generation gains near ~`+18 nElo`. The next run
+moves to `mcts-v3` (NNUE value head) with mixed starts (`start_plies > 0`).
+
 ## 2026-12-16: what value head should `mcts-v3` use?
 
 An exact-integer SIMD NNUE (`16`-dim line embeddings summed over the 36 scoring lines + 19 gain

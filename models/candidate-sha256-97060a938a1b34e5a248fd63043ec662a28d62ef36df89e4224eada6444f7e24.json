@@ -1,0 +1,153 @@
+{
+  "benchmarks": {
+    "inference": {
+      "iterations": 100,
+      "positions": 2048,
+      "positions_per_second": 4767078.745288553,
+      "seconds": 0.042961320956237614
+    },
+    "search": {
+      "positions": 16,
+      "simulations": 2000,
+      "simulations_per_second": 642819.7034784923
+    }
+  },
+  "earlier_features": [
+    {
+      "corpus": {
+        "corpus_id": "mcts4-g000",
+        "manifest_sha256": "6e6ea1af1b2ecbb880e7934f1384d5a69067eeb02d75da2c12bb01d0dca08150"
+      },
+      "features_sha256": "a9bdba4fe9cbf474e9690f0f809849b7822efc420c75bd0c4964421c88fb37c1",
+      "manifest_sha256": "20ec6d50a2a75f65d9e66e9f9b1d5835156e2ea4dfa322aaa9906c10646b960b",
+      "train_records": 341625
+    }
+  ],
+  "git_commit": "18c26a1ed3f2ac359301c438c7ee5fba04ada4e0",
+  "lineage": {
+    "parent": "mcts4/g000",
+    "teacher": "mcts4/g000"
+  },
+  "metrics": {
+    "test": {
+      "policy_cross_entropy": 1.6945165848103054,
+      "policy_target_entropy": 1.3332890817935266,
+      "policy_uniform_cross_entropy": 3.0213494606704145,
+      "positions": 21892,
+      "top_move_agreement": 0.642132720440699,
+      "value_brier": 0.03730181478852631,
+      "value_calibration_error": 0.029393361352497007,
+      "value_log_loss": 0.266678834910629,
+      "value_target_mean": 0.5021889022655138,
+      "weight": 54822.0
+    },
+    "validation": {
+      "policy_cross_entropy": 1.4584725972170884,
+      "policy_target_entropy": 1.132230450804758,
+      "policy_uniform_cross_entropy": 2.880512401148756,
+      "positions": 21811,
+      "top_move_agreement": 0.7587901055239885,
+      "value_brier": 0.048641679020332736,
+      "value_calibration_error": 0.019000513820838096,
+      "value_log_loss": 0.23888042224913056,
+      "value_target_mean": 0.49373050796770196,
+      "weight": 46814.0
+    }
+  },
+  "model_id": "candidate-sha256-97060a938a1b34e5a248fd63043ec662a28d62ef36df89e4224eada6444f7e24",
+  "net": {
+    "design": "mcts-v2",
+    "file": "candidate-sha256-97060a938a1b34e5a248fd63043ec662a28d62ef36df89e4224eada6444f7e24.poe2net",
+    "id": "97060a938a1b",
+    "name": "mcts4/g001",
+    "parameters": 30436,
+    "sha256": "97060a938a1b34e5a248fd63043ec662a28d62ef36df89e4224eada6444f7e24"
+  },
+  "provenance": {
+    "candidate_report_sha256": "21d78c35949772eb548662899915c4c41d52b77cb8c02bd676219bf925d8ed8b",
+    "features_manifest_sha256": "64decfb3728c83cef4a8c20fedf3da249432a3d6af18cfd0e7c1d5a2f0e48638",
+    "training_report_sha256": "cd22f1aef4e88d1d9ed4dcd12fdf454f4ac7606b80af9b0488a15e24b01e57c5"
+  },
+  "recipe": {
+    "iteration": "g001",
+    "path": "training/minimax/recipes/mcts4.toml",
+    "run": "mcts4"
+  },
+  "schema": "poe2-archived-mcts-model",
+  "schema_version": 1,
+  "search": {
+    "first_play_reduction": 0.0,
+    "puct": 1.0
+  },
+  "selfplay": {
+    "chunk_games": 1000,
+    "corpus_id": "mcts4-g001",
+    "games": 10000,
+    "handicap_max_half_points": 20,
+    "handicap_min_half_points": 8,
+    "positions": 217528,
+    "search": {
+      "first_play_reduction": 0.0,
+      "puct": 1.0
+    },
+    "seed": 2,
+    "simulations": 2000,
+    "temperature_plies": 12,
+    "tree_mb": 64,
+    "workers": 6
+  },
+  "training": {
+    "fits": [
+      {
+        "iterations": 500,
+        "l2": 1e-06,
+        "validation": {
+          "policy_cross_entropy": 1.4584942306778856,
+          "policy_target_entropy": 1.132230450804758,
+          "policy_uniform_cross_entropy": 2.880512401148756,
+          "positions": 21811,
+          "top_move_agreement": 0.7589182723117016,
+          "value_brier": 0.04862253378843296,
+          "value_calibration_error": 0.019063743133659564,
+          "value_log_loss": 0.2388417234118521,
+          "value_target_mean": 0.49373050796770196,
+          "weight": 46814.0
+        }
+      },
+      {
+        "iterations": 500,
+        "l2": 1e-05,
+        "validation": {
+          "policy_cross_entropy": 1.4724345281918847,
+          "policy_target_entropy": 1.132230450804758,
+          "policy_uniform_cross_entropy": 2.880512401148756,
+          "positions": 21811,
+          "top_move_agreement": 0.7482804289315163,
+          "value_brier": 0.053722855380243066,
+          "value_calibration_error": 0.023607341473117743,
+          "value_log_loss": 0.25760553587512197,
+          "value_target_mean": 0.49373050796770196,
+          "weight": 46814.0
+        }
+      },
+      {
+        "iterations": 500,
+        "l2": 0.0001,
+        "validation": {
+          "policy_cross_entropy": 1.529698510123017,
+          "policy_target_entropy": 1.132230450804758,
+          "policy_uniform_cross_entropy": 2.880512401148756,
+          "positions": 21811,
+          "top_move_agreement": 0.7236296834280344,
+          "value_brier": 0.06956946023179096,
+          "value_calibration_error": 0.03951884191065106,
+          "value_log_loss": 0.306588305010319,
+          "value_target_mean": 0.49373050796770196,
+          "weight": 46814.0
+        }
+      }
+    ],
+    "selected_l2": 1e-06
+  },
+  "validated_at_utc": "2026-12-16T21:53:31.246Z"
+}
