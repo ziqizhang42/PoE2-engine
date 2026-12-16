@@ -17,6 +17,13 @@ PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "p
   recipes' commands and fingerprints are unchanged. A recipe's `first_play_reduction` of 0 is not
   passed to the tools, so a generation's candidate searches and gate after 0.21.0 search with 0.2
   while its self-play searches with none ([docs/mcts-training.md](docs/mcts-training.md)).
+- A new MCTS net design, `mcts-v3`: `mcts-v2`'s policy with an exact-integer NNUE value head
+  (16-dim line-pattern embeddings summed over the 36 scoring lines, 19 gain summaries, 12 ranking
+  features, 3 clamped margin bands, a `50 → 64 → 32 → 1` SCReLU MLP with per-ply first-layer bias,
+  and a non-negative linear margin skip; 61,001 weights, ~128 KB). AVX2, SSE4.1, WebAssembly
+  `simd128`, portable C++, and Python give bit-for-bit identical integers; native inference takes
+  309 ns a position against 204 ns for `mcts-v2` ([docs/mcts.md](docs/mcts.md#mcts-v3)). Earlier
+  MCTS designs and minimax are unchanged.
 
 ### Training
 
@@ -39,12 +46,19 @@ PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "p
   55 to 66% of their integers, where the old trainer's own `mcts4/g000` net differs in 47% when it
   reads the same records in reverse order. Recipes keep their fingerprints and records
   ([docs/mcts-training.md](docs/mcts-training.md#memory)).
+- `mcts_training` and `mcts_workflow` support `design = "mcts-v3"`: chunked L-BFGS for the policy
+  head and GPU/CPU mini-batch AdamW (`--value-epochs`, `--value-batch-size`, `--value-lr`,
+  `--value-weight-decay`, `--value-seed`, `--device`) with exact fixed-point folding and
+  quantization for the NNUE value head ([docs/mcts-training.md](docs/mcts-training.md)). Existing
+  recipes keep their fingerprints and records.
 
 ### Browser package
 
 - An MCTS engine with a net searches with the same reduction and returns what the native engine
   returns (the same best move, principal variation, and win rate for 203 `holdout-v3` positions at
   20,000 visits); `wasm/tests/mcts_net_searches.txt` holds the new searches of both MCTS nets.
+- `engine.info.designs` for `search: "mcts"` now includes `mcts-v3`, compiled with WebAssembly
+  `simd128` and verified against native `poe2_mcts` on the `mcts-v3` reference net.
 
 ## 0.21.0 - 2026-12-16 · net run2/g000 · mcts net mcts4/g000
 

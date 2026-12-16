@@ -19,9 +19,13 @@ from poe2_training.mcts_net import (
     MCTS_V0_DESIGN,
     MCTS_V1_DESIGN,
     MCTS_V2_DESIGN,
+    MCTS_V3_DESIGN,
     LINE_ORBIT_COUNT,
     PHASE_COUNT,
     POLICY_LINE_CLASS_COUNT,
+    V3_MAX_HIDDEN_BIAS,
+    V3_MAX_LINE_EMBEDDING,
+    V3_MAX_W1_LINE,
     MctsNetParameters,
     decode_mcts_net,
     encode_mcts_net,
@@ -43,6 +47,7 @@ from poe2_training.mcts_training import (
     MctsDataError,
     POLICY_LINE_PADDING,
     fit,
+    fit_policy_v3,
     gain_scaling,
     integer_parameters,
     line_orbit_ids,
@@ -202,6 +207,34 @@ class MctsNetTest(unittest.TestCase):
         with self.assertRaisesRegex(NetFileError, "mcts-v1's line and gain"):
             encode_mcts_net(replace(net.parameters, line=None, gain=None), net.metadata)
 
+    def test_v3_reference_net_round_trips_and_validates(self) -> None:
+        path = MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net"
+        net = read_mcts_net(path)
+        self.assertEqual(net.design, MCTS_V3_DESIGN)
+        self.assertEqual(net.parameters.design, MCTS_V3_DESIGN)
+        self.assertEqual(net.parameters.parameter_count, 61001)
+        self.assertEqual(encode_mcts_net(net.parameters, net.metadata), path.read_bytes())
+        self.assertTrue(is_mcts_net(path))
+        with self.assertRaisesRegex(NetFileError, "policy line weights"):
+            encode_mcts_net(replace(net.parameters, policy_line=None), net.metadata)
+        with self.assertRaisesRegex(NetFileError, "all nine NNUE"):
+            encode_mcts_net(replace(net.parameters, b3=None), net.metadata)
+        with self.assertRaisesRegex(NetFileError, "line embeddings"):
+            encode_mcts_net(
+                replace(net.parameters,
+                        line_emb=(V3_MAX_LINE_EMBEDDING + 1, *net.parameters.line_emb[1:])),
+                net.metadata)
+        with self.assertRaisesRegex(NetFileError, "w1_line"):
+            encode_mcts_net(
+                replace(net.parameters,
+                        w1_line=(-(V3_MAX_W1_LINE + 1), *net.parameters.w1_line[1:])),
+                net.metadata)
+        with self.assertRaisesRegex(NetFileError, "hidden biases"):
+            encode_mcts_net(
+                replace(net.parameters, b3=(V3_MAX_HIDDEN_BIAS + 1,)), net.metadata)
+        with self.assertRaisesRegex(NetFileError, "non-negative"):
+            encode_mcts_net(replace(net.parameters, margin_slope=(-1,)), net.metadata)
+
     def test_v2_numbers_each_marked_line_pattern_with_its_reverse(self) -> None:
         tables = policy_line_classes()
         seen = np.zeros(POLICY_LINE_CLASS_COUNT, dtype=np.int64)
@@ -328,7 +361,7 @@ class MctsTrainingTest(unittest.TestCase):
     def test_chunks_fit_and_measure_as_one_batch_does(self) -> None:
         net = read_mcts_net(MCTS_FIXTURES / MCTS_V2_DESIGN / "reference.poe2net").parameters
         records = planted_records(net, 300, 13)
-        for design in MCTS_DESIGNS:
+        for design in (MCTS_V0_DESIGN, MCTS_V1_DESIGN, MCTS_V2_DESIGN):
             whole = tensor_chunks(torch, [records], design)
             with mock.patch.object(mcts_training, "CHUNK_RECORDS", 64):
                 chunks = tensor_chunks(torch, [records[:100], records[100:]], design)
@@ -349,6 +382,22 @@ class MctsTrainingTest(unittest.TestCase):
             self.assertEqual(chunked_metrics["positions"], len(records))
             for name, value in expected_metrics.items():
                 self.assertAlmostEqual(chunked_metrics[name], value, places=12)
+
+        # Also check mcts-v3 chunked policy fit and exact integer metrics.
+        v3_net = read_mcts_net(MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net").parameters
+        whole_v3 = tensor_chunks(torch, [records], MCTS_V3_DESIGN)
+        with mock.patch.object(mcts_training, "CHUNK_RECORDS", 64):
+            chunks_v3 = tensor_chunks(torch, [records[:100], records[100:]], MCTS_V3_DESIGN)
+        (exp_p, exp_it), (fit_p, got_it) = (
+            fit_policy_v3(torch, data, 1e-4, 30) for data in (whole_v3, chunks_v3))
+        self.assertEqual(got_it, exp_it)
+        for name, value in exp_p.items():
+            torch.testing.assert_close(fit_p[name], value, rtol=0.0, atol=1e-9)
+        v3_params = integer_parameters(torch, v3_net)
+        m_whole = metrics(torch, v3_params, whole_v3)
+        m_chunks = metrics(torch, v3_params, chunks_v3)
+        for name, value in m_whole.items():
+            self.assertAlmostEqual(m_chunks[name], value, places=12)
 
     def test_model_logits_are_the_engines_integers(self) -> None:
         net = read_mcts_net(REFERENCE_NET).parameters
@@ -402,6 +451,42 @@ class MctsTrainingTest(unittest.TestCase):
             self.assertLessEqual(abs(float(value[index]) * LOGIT_SCALE - expected_value), 1.0)
             for square, logit in expected_policy.items():
                 self.assertEqual(round(float(policy[index, square]) * LOGIT_SCALE), logit)
+
+    def test_v3_model_logits_match_engines_integers_exactly(self) -> None:
+        net = read_mcts_net(MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net").parameters
+        records = planted_records(net, 60, 14)
+        data = tensors(torch, records, MCTS_V3_DESIGN)
+        policy, value = logits(torch, integer_parameters(torch, net), data)
+        for index, record in enumerate(records):
+            expected_value, expected_policy = integer_outputs(net, record_inputs(record))
+            self.assertEqual(round(float(value[index]) * LOGIT_SCALE), expected_value)
+            for square, logit in expected_policy.items():
+                self.assertEqual(round(float(policy[index, square]) * LOGIT_SCALE), logit)
+
+    def test_v3_training_fits_and_exports_valid_net(self) -> None:
+        planted = read_mcts_net(MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net").parameters
+        records = planted_records(planted, 1200, 15)
+        with repository_temporary_directory() as temporary:
+            root = Path(temporary)
+            write_features(root / "features", records)
+            report = train(
+                root / "features", root / "training", l2_grid=(1e-4,), max_iterations=40,
+                threads=2, design=MCTS_V3_DESIGN, value_epochs=8, value_batch_size=256,
+                value_lr=5e-3, value_weight_decay=(3e-4,), value_seed=1, device="cpu",
+            )
+            self.assertTrue((root / "training" / "COMPLETE").is_file())
+            learned = parameters_from_report(report)
+        self.assertEqual(report["design"], MCTS_V3_DESIGN)
+        self.assertEqual(learned.design, MCTS_V3_DESIGN)
+        self.assertEqual(report["clipped_parameters"], 0)
+        self.assertIn("ranking_standardization", report["settings"])
+        self.assertEqual(len(report["value_fits"]), 1)
+        val = report["quantized"]["validation"]
+        self.assertLess(val["policy_cross_entropy"], val["policy_uniform_cross_entropy"])
+        self.assertLess(val["value_log_loss"], 0.65)
+        # Encoded net round-trips cleanly.
+        encoded = encode_mcts_net(learned, {"name": "test/v3"})
+        self.assertEqual(decode_mcts_net(encoded).parameters, learned)
 
     def test_v2_fits_policy_line_patterns_that_v1_cannot(self) -> None:
         # Each class's weight is 600 times the side to move's stones two places from its mark less

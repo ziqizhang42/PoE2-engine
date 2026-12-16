@@ -116,15 +116,26 @@ tables of the same names override them key by key:
 Self-play by `playouts` uses no search table, so a change to `[defaults.search]` changes only
 the stages where a net searches: every candidate and gate, and the self-play of generations
 taught by a net. A recipe may not set the constants of the selection it does not use. The
-settings added after `mcts1` (`selection`, `exploration`, `design`, the gate's
-`handicap_half_points`, self-play's handicap range, which enters both as a pair, and
-`start_plies`) enter fingerprints and records only when they differ from their defaults, so
-`mcts1` keeps its own; `window` enters as the generations it adds ([Window](#window)).
+settings added after `mcts1` (`selection`, `exploration`, `design`, the `mcts-v3` value training
+settings `value_epochs`, `value_batch_size`, `value_lr`, `value_weight_decay`, `value_seed`, and
+`device`, the gate's `handicap_half_points`, self-play's handicap range, which enters both as a
+pair, and `start_plies`) enter fingerprints and records only when they differ from their defaults,
+so `mcts1` through `mcts4` keep their own; `window` enters as the generations it adds
+([Window](#window)).
 
 For `mcts-v1` and `mcts-v2`, training standardizes the 19 gain summaries by their count-weighted mean and
 spread over the train split, so that one L2 strength suits summaries of every range, and turns
 the fitted weights back into weights on the summaries themselves, moving the means into the
 intercepts; the report records the standardization.
+
+For `mcts-v3`, the policy head (`square_class`, `own_gain`, `opponent_gain`, `policy_line`) is fit
+by the same chunked L-BFGS over `l2`, selecting `l2` by validation policy cross-entropy, while the
+NNUE value head is trained with mini-batch AdamW and cosine annealing (on the GPU when available,
+or CPU via `--device cpu`), standardizing both the 19 gain summaries and 12 ranking features over
+the training window, selecting `value_weight_decay` and the best epoch by validation value log
+loss, and folding both standardizations and the low-rank ply embedding (`49 × 8 → 64`) into the
+raw-integer `w1_board` and `b1_ply` tables before quantizing. Sealed evaluation (`mcts_candidate`)
+and reported quantized metrics evaluate the exact integer `mcts-v3` tables.
 
 ## Window
 

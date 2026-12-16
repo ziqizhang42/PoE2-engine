@@ -15,6 +15,7 @@ const [
   tablePath,
   netSearchesPath,
   mctsNetSearchesPath,
+  mctsV3NetPath,
 ] = process.argv.slice(2);
 assert(loaderPath, "loader path is required");
 assert(packagePath, "package path is required");
@@ -25,6 +26,7 @@ assert(layerNetPath, "path of a net with a layer is required");
 assert(tablePath, "5x5 table path is required");
 assert(netSearchesPath, "path of the packaged nets' searches is required");
 assert(mctsNetSearchesPath, "path of the packaged MCTS nets' searches is required");
+assert(mctsV3NetPath, "path of the mcts-v3 reference net is required");
 
 const packageMetadata = JSON.parse(await readFile(packagePath, "utf8"));
 assert.equal(packageMetadata.name, "@poe2/engine-wasm");
@@ -211,7 +213,7 @@ assert.deepEqual(
   [policyValue.info.search, policyValue.info.evaluator, policyValue.info.threads, policyValue.info.hashMb],
   ["mcts", "policy-value", 1, 64],
 );
-assert.deepEqual(policyValue.info.designs, ["mcts-v0", "mcts-v1", "mcts-v2"]);
+assert.deepEqual(policyValue.info.designs, ["mcts-v0", "mcts-v1", "mcts-v2", "mcts-v3"]);
 const builtInMctsNetInfo = {
   name: builtInMctsNet.name,
   id: builtInMctsNet.id,
@@ -642,11 +644,38 @@ for (const net of mctsNets) {
   assert(Math.abs(result.lines[0].winRate - Number(winRate)) <= 0.5e-4);
   netEngine.dispose();
 }
+// An mcts-v3 NNUE net searches here via WASM simd128 identically to native `poe2_mcts --net`
+// (position startpos handicap 14 moves d4 a1 c4, go nodes 2000).
+const mctsV3Engine = await createEngine({
+  wasmUrl: wasmPath,
+  search: "mcts",
+  net: new Uint8Array(await readFile(mctsV3NetPath)),
+});
+assert.equal(mctsV3Engine.info.net.design, "mcts-v3");
+assert.equal(mctsV3Engine.info.net.name, "reference/mcts-v3");
+const mctsV3Result = mctsV3Engine.analyze({
+  moves: ["d4", "a1", "c4"],
+  searchTimeMs: 600000,
+  maxNodes: 2000,
+  handicapHalfPoints: 14,
+});
+assert.deepEqual(
+  [mctsV3Result.ok, mctsV3Result.bestMove, mctsV3Result.nodes, ...mctsV3Result.principalVariation],
+  [
+    true,
+    "e5",
+    2000,
+    "e5", "b2", "f6", "e3", "a6", "e4", "f1", "f3", "g6", "g1", "b1", "b4", "a3", "f7", "b3", "e6",
+  ],
+);
+assert(Math.abs(mctsV3Result.lines[0].winRate - (1 - 0.5379)) <= 0.5e-4);
+mctsV3Engine.dispose();
+
 // A net is read by its own engine's search only.
 for (const [options, reason] of [
   [
     { search: "mcts", net: defaultNet },
-    `net design "${engine.info.net.design}" is not supported by this engine (supported: mcts-v0, mcts-v1, mcts-v2)`,
+    `net design "${engine.info.net.design}" is not supported by this engine (supported: mcts-v0, mcts-v1, mcts-v2, mcts-v3)`,
   ],
   [
     { net: builtInMctsNetBytes },

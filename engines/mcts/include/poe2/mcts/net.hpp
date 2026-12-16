@@ -31,6 +31,11 @@ inline constexpr std::string_view kMctsV1Design = "mcts-v1";
 // mcts-v1 plus a policy that reads, for each empty square, the pattern of stones on each scoring
 // line through it and the square's place on that line.
 inline constexpr std::string_view kMctsV2Design = "mcts-v2";
+// mcts-v2's policy plus an exact-integer NNUE value head (16-dim line-pattern embeddings summed
+// over the 36 scoring lines, 19 gain summaries, 12 ranking features, 3 clamped margin bands, a
+// 50 -> 64 -> 32 -> 1 SCReLU MLP with per-ply first-layer bias, and a non-negative linear margin
+// skip).
+inline constexpr std::string_view kMctsV3Design = "mcts-v3";
 
 // The squares of the board fall into 10 classes under its turns and mirrors.
 inline constexpr std::size_t kSquareClassCount = 10;
@@ -59,6 +64,24 @@ inline constexpr std::array<std::uint8_t, 5> kGainKnots{{0, 12, 24, 36, 49}};
 inline constexpr std::size_t kPolicyLineClassCount = 3573;
 inline constexpr std::size_t kPolicyLineWeightCount = kPhaseCount * kPolicyLineClassCount;
 
+// mcts-v3's NNUE value head dimensions and validation bounds (exact int16/int32 arithmetic with
+// guaranteed overflow safety across all legal boards and handicaps).
+inline constexpr std::size_t kV3EmbeddingDim = 16;
+inline constexpr std::size_t kV3RankingFeatureCount = 12;
+inline constexpr std::size_t kV3MarginBandCount = 3;
+inline constexpr std::size_t kV3BoardFeatureCount =
+    kGainSummaryCount + kV3RankingFeatureCount + kV3MarginBandCount;
+inline constexpr std::size_t kV3Hidden1 = 64;
+inline constexpr std::size_t kV3Hidden2 = 32;
+inline constexpr std::size_t kV3LineEmbeddingWeightCount = kLinePatternOrbitCount * kV3EmbeddingDim;
+inline constexpr std::size_t kV3W1LineWeightCount = kV3Hidden1 * kV3EmbeddingDim;
+inline constexpr std::size_t kV3W1BoardWeightCount = kV3Hidden1 * kV3BoardFeatureCount;
+inline constexpr std::size_t kV3B1PlyWeightCount = kValuePlyCount * kV3Hidden1;
+inline constexpr std::size_t kV3W2WeightCount = kV3Hidden2 * kV3Hidden1;
+inline constexpr std::int16_t kV3MaxLineEmbedding = 900;
+inline constexpr std::int16_t kV3MaxW1Line = 4096;
+inline constexpr std::int32_t kV3MaxHiddenBias = std::int32_t{1} << 26;
+
 // The class of each square, numbered in the order the classes first appear by square index: a1
 // is class 0, b1 class 1, and so on.
 [[nodiscard]] const std::array<std::uint8_t, kCellCount>& square_classes() noexcept;
@@ -77,12 +100,36 @@ struct ValuePatternParameters {
   friend bool operator==(const ValuePatternParameters&, const ValuePatternParameters&) = default;
 };
 
-// The weights mcts-v2 adds to mcts-v1's policy, in file order.
+// The weights mcts-v2 and mcts-v3 add to mcts-v1's policy, in file order.
 struct PolicyPatternParameters {
   // Phase-major: [phase * kPolicyLineClassCount + class].
   std::vector<std::int16_t> line = std::vector<std::int16_t>(kPolicyLineWeightCount);
 
   friend bool operator==(const PolicyPatternParameters&, const PolicyPatternParameters&) = default;
+};
+
+// The NNUE value weights of design mcts-v3, in file order.
+struct ValueNnueParameters {
+  // [orbit * kV3EmbeddingDim + dim], scale 2^10, within +/-kV3MaxLineEmbedding.
+  std::vector<std::int16_t> line_emb = std::vector<std::int16_t>(kV3LineEmbeddingWeightCount);
+  // [unit * kV3EmbeddingDim + dim], scale 2^9, within +/-kV3MaxW1Line.
+  std::vector<std::int16_t> w1_line = std::vector<std::int16_t>(kV3W1LineWeightCount);
+  // [unit * kV3BoardFeatureCount + feature], scale 2^12.
+  std::vector<std::int16_t> w1_board = std::vector<std::int16_t>(kV3W1BoardWeightCount);
+  // [ply * kV3Hidden1 + unit], scale 2^12, within +/-kMaximumValueIntercept.
+  std::vector<std::int32_t> b1_ply = std::vector<std::int32_t>(kV3B1PlyWeightCount);
+  // [unit * kV3Hidden1 + input], scale 2^10.
+  std::vector<std::int16_t> w2 = std::vector<std::int16_t>(kV3W2WeightCount);
+  // [unit], scale 2^18, within +/-kV3MaxHiddenBias.
+  std::array<std::int32_t, kV3Hidden2> b2{};
+  // [input], scale 2^10.
+  std::array<std::int16_t, kV3Hidden2> w3{};
+  // Scale 2^18, within +/-kV3MaxHiddenBias.
+  std::int32_t b3 = 0;
+  // Non-negative, scale 2^10 per 32 half-points of margin.
+  std::int16_t margin_slope = 0;
+
+  friend bool operator==(const ValueNnueParameters&, const ValueNnueParameters&) = default;
 };
 
 // Every learned value of a net, in file order.
@@ -93,14 +140,16 @@ struct MctsNetParameters {
   std::array<std::int16_t, kPhaseCount> own_gain{};
   // Per phase, times the points the opponent would gain on the square.
   std::array<std::int16_t, kPhaseCount> opponent_gain{};
-  // Per ply.
+  // Per ply (designs mcts-v0, mcts-v1, mcts-v2; zero in mcts-v3).
   std::array<std::int32_t, kValuePlyCount> value_intercept{};
-  // Per ply, times the side to move's margin in half-points after the handicap.
+  // Per ply, times the side to move's margin in half-points after the handicap (mcts-v0..v2).
   std::array<std::int16_t, kValuePlyCount> value_slope{};
   // Present in designs mcts-v1 and mcts-v2.
   std::optional<ValuePatternParameters> value_patterns;
-  // Present in design mcts-v2 only.
+  // Present in designs mcts-v2 and mcts-v3.
   std::optional<PolicyPatternParameters> policy_patterns;
+  // Present in design mcts-v3 only.
+  std::optional<ValueNnueParameters> value_nnue;
 
   friend bool operator==(const MctsNetParameters&, const MctsNetParameters&) = default;
 };
@@ -130,6 +179,9 @@ class MctsNet final {
   MctsNet(std::string sha256, minimax::NetMetadata metadata, const MctsNetParameters& parameters);
 
   [[nodiscard]] std::string_view design() const noexcept {
+    if (parameters_.value_nnue.has_value()) {
+      return kMctsV3Design;
+    }
     if (parameters_.policy_patterns.has_value()) {
       return kMctsV2Design;
     }
@@ -166,13 +218,29 @@ class MctsNet final {
     std::int16_t upper = 0;
   };
 
+  struct V3Tables {
+    static constexpr std::size_t kBoardPadded = 48;
+    alignas(32) std::array<std::array<std::int16_t, kV3EmbeddingDim>,
+                           kLinePatternCount> line_emb_by_pattern{};
+    alignas(32) std::array<std::array<std::int16_t, kV3EmbeddingDim>, kV3Hidden1> w1_line{};
+    alignas(32) std::array<std::array<std::int16_t, kBoardPadded>, kV3Hidden1> w1_board{};
+    alignas(32) std::array<std::array<std::int32_t, kV3Hidden1>, kValuePlyCount> b1_ply{};
+    alignas(32) std::array<std::array<std::int16_t, kV3Hidden1>, kV3Hidden2> w2{};
+    alignas(32) std::array<std::int32_t, kV3Hidden2> b2{};
+    alignas(32) std::array<std::int16_t, kV3Hidden2> w3{};
+    std::int32_t b3 = 0;
+    std::int16_t margin_slope = 0;
+  };
+
   struct PrecomputedTables {
     std::array<std::array<std::int16_t, kCellCount>, kPhaseCount> square_class{};
     std::array<std::array<LineWeightPair, kLinePatternCount>, kLineKnots.size() - 1> line{};
     std::array<std::array<std::int32_t, kGainSummaryCount>, kValuePlyCount> gain{};
-    // mcts-v2's policy weights by phase, then [pattern * kBoardSize + place], with the pattern
-    // numbered as for the value; empty for other designs, whose nets keep their size.
+    // mcts-v2 and mcts-v3 policy weights by phase, then [pattern * kBoardSize + place], with the
+    // pattern numbered as for the value; empty for other designs, whose nets keep their size.
     std::vector<std::int16_t> policy_line;
+    // mcts-v3 NNUE value tables; null for other designs.
+    std::unique_ptr<V3Tables> v3;
   };
 
   std::string sha256_;
@@ -180,6 +248,12 @@ class MctsNet final {
   MctsNetParameters parameters_;
   PrecomputedTables tables_;
 };
+
+// Portable scalar evaluation of an mcts-v3 net's value logit, for tests comparing against the
+// SIMD path.
+[[nodiscard]] std::int32_t evaluate_v3_value_portable(
+    const MctsNet& net, const Position& position,
+    int handicap_half_points = kStandardHandicapHalfPoints) noexcept;
 
 // The orbit of each pattern a scoring line can hold, numbered as minimax's pattern-gain numbers
 // them (docs/nets.md): a line's pattern counts the side to move's stones as 1 and the

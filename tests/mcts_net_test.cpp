@@ -285,6 +285,110 @@ TEST_CASE("an mcts-v2 net carries its policy line weights and has one encoding",
   require_rejected(resealed(sizes), "net table sizes do not match design mcts-v2");
 }
 
+TEST_CASE("an mcts-v3 net carries its NNUE value weights and has one encoding", "[mcts][net]") {
+  const std::vector<std::uint8_t> bytes = read_bytes(reference_net_path(poe2::mcts::kMctsV3Design));
+  const std::shared_ptr<const MctsNet> net = poe2::mcts::parse_mcts_net(bytes);
+  REQUIRE(net->design() == poe2::mcts::kMctsV3Design);
+  REQUIRE(net->name() == "reference/mcts-v3");
+  REQUIRE_FALSE(net->parameters().value_patterns.has_value());
+  REQUIRE(net->parameters().policy_patterns.has_value());
+  REQUIRE(net->parameters().value_nnue.has_value());
+  REQUIRE(poe2::mcts::serialize_mcts_net(net->metadata(), net->parameters()) == bytes);
+
+  poe2::mcts::MctsNetParameters changed = net->parameters();
+  if (changed.value_nnue.has_value()) {
+    changed.value_nnue->b3 += 1;
+    changed.value_nnue->margin_slope =
+        static_cast<std::int16_t>(changed.value_nnue->margin_slope + 1);
+  }
+  const std::shared_ptr<const MctsNet> other =
+      poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "test/v3"}}, changed));
+  REQUIRE(other->parameters() == changed);
+
+  // Reject malformed combinations and out-of-range NNUE bounds.
+  poe2::mcts::MctsNetParameters bad = net->parameters();
+  bad.policy_patterns.reset();
+  REQUIRE_THROWS_WITH((MctsNet{"0", {{"name", "x"}}, bad}),
+                      "an mcts-v3 net needs mcts-v2's policy line weights");
+
+  bad = net->parameters();
+  bad.value_patterns.emplace();
+  REQUIRE_THROWS_WITH((MctsNet{"0", {{"name", "x"}}, bad}),
+                      "an mcts-v3 net cannot also carry mcts-v1's line and gain weights");
+
+  bad = net->parameters();
+  bad.value_intercept.front() = 1;
+  REQUIRE_THROWS_WITH((MctsNet{"0", {{"name", "x"}}, bad}),
+                      "an mcts-v3 net must leave value_intercept and value_slope at zero");
+
+  const auto require_bad_nnue = [&](auto mutate, std::string_view reason) {
+    poe2::mcts::MctsNetParameters mutated = net->parameters();
+    REQUIRE(mutated.value_nnue.has_value());
+    if (mutated.value_nnue.has_value()) {
+      mutate(*mutated.value_nnue);
+    }
+    require_rejected(poe2::mcts::serialize_mcts_net({{"name", "x"}}, mutated), reason);
+  };
+  require_bad_nnue([](auto& nnue) { nnue.line_emb.front() = poe2::mcts::kV3MaxLineEmbedding + 1; },
+                   "mcts-v3 line embeddings must lie within +/-900");
+  require_bad_nnue([](auto& nnue) { nnue.w1_line.front() = -(poe2::mcts::kV3MaxW1Line + 1); },
+                   "mcts-v3 w1_line weights must lie within +/-4096");
+  require_bad_nnue([](auto& nnue) { nnue.b1_ply.front() = poe2::mcts::kMaximumValueIntercept + 1; },
+                   "mcts-v3 b1_ply biases must lie within +/-2^24");
+  require_bad_nnue([](auto& nnue) { nnue.b2.front() = poe2::mcts::kV3MaxHiddenBias + 1; },
+                   "mcts-v3 hidden biases must lie within +/-2^26");
+  require_bad_nnue([](auto& nnue) { nnue.b3 = -(poe2::mcts::kV3MaxHiddenBias + 1); },
+                   "mcts-v3 hidden biases must lie within +/-2^26");
+  require_bad_nnue([](auto& nnue) { nnue.margin_slope = -1; },
+                   "mcts-v3 margin_slope must be non-negative");
+
+  constexpr std::size_t kFirstTableSizeOffset = 56;
+  constexpr std::size_t kV3EmbTableSizeOffset =
+      kFirstTableSizeOffset + (std::size_t{4} * sizeof(std::uint32_t));
+  std::vector<std::uint8_t> sizes = bytes;
+  ++sizes[kV3EmbTableSizeOffset];
+  require_rejected(resealed(sizes), "net table sizes do not match design mcts-v3");
+}
+
+TEST_CASE("mcts-v3 SIMD value evaluation matches the portable reference", "[mcts][net]") {
+  const std::shared_ptr<const MctsNet> net = reference_net(poe2::mcts::kMctsV3Design);
+  for (const Position& position : random_positions(31, 300)) {
+    for (const int handicap :
+         {0, poe2::kReferenceHandicapHalfPoints, poe2::kStandardHandicapHalfPoints,
+          poe2::mcts::kLargestNetHandicapHalfPoints, -poe2::mcts::kLargestNetHandicapHalfPoints}) {
+      const NetOutput output = evaluate(*net, position, handicap);
+      REQUIRE(output.value_logit ==
+              poe2::mcts::evaluate_v3_value_portable(*net, position, handicap));
+    }
+  }
+
+  // Adversarial boundary weights at the exact maximum allowed magnitudes stay overflow-free and
+  // match between SIMD and portable paths.
+  poe2::mcts::MctsNetParameters extreme = net->parameters();
+  REQUIRE(extreme.value_nnue.has_value());
+  if (extreme.value_nnue.has_value()) {
+    poe2::mcts::ValueNnueParameters& nnue = *extreme.value_nnue;
+    std::ranges::fill(nnue.line_emb, poe2::mcts::kV3MaxLineEmbedding);
+    std::ranges::fill(nnue.w1_line, poe2::mcts::kV3MaxW1Line);
+    std::ranges::fill(nnue.w1_board, std::int16_t{32767});
+    std::ranges::fill(nnue.b1_ply, poe2::mcts::kMaximumValueIntercept);
+    std::ranges::fill(nnue.w2, std::int16_t{32767});
+    std::ranges::fill(nnue.b2, poe2::mcts::kV3MaxHiddenBias);
+    std::ranges::fill(nnue.w3, std::int16_t{32767});
+    nnue.b3 = poe2::mcts::kV3MaxHiddenBias;
+    nnue.margin_slope = std::int16_t{32767};
+  }
+  const std::shared_ptr<const MctsNet> extreme_net =
+      poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "extreme"}}, extreme));
+  for (const Position& position : random_positions(32, 20)) {
+    for (const int handicap :
+         {poe2::mcts::kLargestNetHandicapHalfPoints, -poe2::mcts::kLargestNetHandicapHalfPoints}) {
+      REQUIRE(evaluate(*extreme_net, position, handicap).value_logit ==
+              poe2::mcts::evaluate_v3_value_portable(*extreme_net, position, handicap));
+    }
+  }
+}
+
 TEST_CASE("mcts-v2 numbers each line pattern's empty places, a pattern and its reverse as one",
           "[mcts][net]") {
   const std::vector<std::uint16_t> classes = poe2::mcts::policy_line_classes();
@@ -405,7 +509,7 @@ TEST_CASE("mcts nets the engine cannot run are refused", "[mcts][net]") {
                                std::string{poe2::minimax::kPatternGainDesign} / "reference.poe2net";
   require_rejected(read_bytes(minimax_net),
                    "net design \"pattern-gain-v1\" is not supported by this engine (supported: "
-                   "mcts-v0, mcts-v1, mcts-v2)");
+                   "mcts-v0, mcts-v1, mcts-v2, mcts-v3)");
   const auto refused = poe2::minimax::try_parse_net(valid);
   REQUIRE_FALSE(refused.has_value());
   REQUIRE(refused.error() ==
@@ -441,7 +545,7 @@ TEST_CASE("mcts loads a net of either engine's designs and names every design it
     REQUIRE(std::string{error.what()} ==
             "net file " + path.string() +
                 ": net design \"ncts-v0\" is not supported by this engine (supported: "
-                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1, mcts-v2)");
+                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1, mcts-v2, mcts-v3)");
   }
   fs::remove(path);
 
@@ -536,6 +640,30 @@ TEST_CASE("an mcts net reads another handicap only in the value's margin", "[mct
       net->evaluate(std::span{&position, 1}, std::span{&same, 1},
                     poe2::kStandardHandicapHalfPoints);
       REQUIRE(same == standard);
+
+      if (design == poe2::mcts::kMctsV3Design) {
+        const auto& nnue = net->parameters().value_nnue;
+        REQUIRE(nnue.has_value());
+        const int slope = nnue.has_value() ? nnue->margin_slope : 0;
+        for (const int handicap : {0, 12, kLargest, -kLargest}) {
+          NetOutput shifted;
+          net->evaluate(std::span{&position, 1}, std::span{&shifted, 1}, handicap);
+          REQUIRE(shifted.policy_logits == standard.policy_logits);
+        }
+        // Beyond +/-128 half-points all three clamped margin bands saturate, so only the
+        // non-negative linear skip moves the value logit.
+        const NetOutput high_h = evaluate(*net, position, kLargest);
+        const NetOutput low_h = evaluate(*net, position, -kLargest);
+        const NetOutput near_high = evaluate(*net, position, kLargest - 32);
+        const int toward_mover = position.side_to_move() == poe2::Player::kOne ? -1 : 1;
+        REQUIRE(high_h.value_logit - near_high.value_logit == toward_mover * slope);
+        if (toward_mover > 0) {
+          REQUIRE(high_h.value_logit > low_h.value_logit);
+        } else {
+          REQUIRE(low_h.value_logit > high_h.value_logit);
+        }
+        continue;
+      }
 
       // Player 2's handicap is Player 1's loss: the value moves by the ply's slope for each
       // half-point of the side to move's margin, and the policy stays.

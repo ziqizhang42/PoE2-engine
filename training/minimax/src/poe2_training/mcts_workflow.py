@@ -25,6 +25,7 @@ from .mcts_net import (
     LARGEST_SELFPLAY_HANDICAP_HALF_POINTS,
     MCTS_DESIGNS,
     MCTS_V0_DESIGN,
+    MCTS_V3_DESIGN,
     PLAYER_TWO_HANDICAP_HALF_POINTS,
     MctsNetFile,
     decode_mcts_net,
@@ -176,12 +177,21 @@ class TrainingSettings:
     design: str = MCTS_V0_DESIGN
     # The generation's own games and those of up to window - 1 ancestors this recipe trained.
     window: int = 1
+    # NNUE value training settings (design mcts-v3 only).
+    value_epochs: int = 25
+    value_batch_size: int = 4096
+    value_lr: float = 3e-3
+    value_weight_decay: tuple[float, ...] = (3e-4,)
+    value_seed: int = 0
+    device: str = "auto"
 
 
 # Settings added after the first run. Records and fingerprints hold one only when it differs from
 # its default, so that a recipe that names none keeps its fingerprints and commands.
 _LATER_SEARCH_SETTINGS = ("selection", "exploration")
-_LATER_TRAINING_SETTINGS = ("design",)
+_V3_TRAINING_SETTINGS = ("value_epochs", "value_batch_size", "value_lr", "value_weight_decay",
+                         "value_seed", "device")
+_LATER_TRAINING_SETTINGS = ("design", *_V3_TRAINING_SETTINGS)
 
 
 def _recorded(settings: Any, later: tuple[str, ...]) -> dict[str, Any]:
@@ -531,6 +541,17 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  f"{label}.training is out of range")
         _require(training.design in MCTS_DESIGNS,
                  f"{label}.training.design must be one of {', '.join(MCTS_DESIGNS)}")
+        _require(training.value_epochs > 0 and training.value_batch_size > 0 and
+                 training.value_lr > 0.0, f"{label}.training value settings are out of range")
+        _require(training.device in ("auto", "cpu", "cuda"),
+                 f"{label}.training.device must be auto, cpu, or cuda")
+        if training.design != MCTS_V3_DESIGN:
+            default_training = TrainingSettings()
+            set_v3 = [key for key in _V3_TRAINING_SETTINGS
+                      if getattr(training, key) != getattr(default_training, key)]
+            _require(not set_v3,
+                     f"{label}.training sets {', '.join(set_v3)}, which design {training.design} "
+                     "does not use")
         candidate = _settings(CandidateSettings, _merged(defaults, table, "candidate_validation"),
                               f"{label}.candidate_validation")
         candidate = replace(candidate, opening_book=_repository_path(
@@ -828,6 +849,13 @@ def authenticate_training(generation: Generation, features: dict[str, Any],
              settings["max_iterations"] == generation.training.max_iterations and
              report["design"] == generation.training.design,
              "MCTS training settings differ from the recipe")
+    if generation.training.design == MCTS_V3_DESIGN:
+        _require(settings.get("value_epochs") == generation.training.value_epochs and
+                 settings.get("value_batch_size") == generation.training.value_batch_size and
+                 settings.get("value_lr") == generation.training.value_lr and
+                 settings.get("value_weight_decay") == list(generation.training.value_weight_decay) and
+                 settings.get("value_seed") == generation.training.value_seed,
+                 "MCTS v3 training settings differ from the recipe")
     return {"report_sha256": digest, "selected_l2": report["selected_l2"],
             "validation": report["quantized"]["validation"]}
 
@@ -1043,6 +1071,22 @@ class MctsRunner(WorkflowRunner):
         def create(attempt: int) -> None:
             design = ([] if settings.design == MCTS_V0_DESIGN else
                       ["--design", settings.design])
+            v3_args: list[str] = []
+            if settings.design == MCTS_V3_DESIGN:
+                defaults = TrainingSettings()
+                if settings.value_epochs != defaults.value_epochs:
+                    v3_args += ["--value-epochs", str(settings.value_epochs)]
+                if settings.value_batch_size != defaults.value_batch_size:
+                    v3_args += ["--value-batch-size", str(settings.value_batch_size)]
+                if settings.value_lr != defaults.value_lr:
+                    v3_args += ["--value-lr", repr(settings.value_lr)]
+                if settings.value_weight_decay != defaults.value_weight_decay:
+                    v3_args += ["--value-weight-decay",
+                                ",".join(repr(v) for v in settings.value_weight_decay)]
+                if settings.value_seed != defaults.value_seed:
+                    v3_args += ["--value-seed", str(settings.value_seed)]
+                if settings.device != defaults.device:
+                    v3_args += ["--device", settings.device]
             window = [argument for item in earlier for argument in (
                 "--earlier-features",
                 str(self.config.generation(item["generation"]).features_directory))]
@@ -1052,7 +1096,7 @@ class MctsRunner(WorkflowRunner):
                 str(generation.training_directory), "--l2",
                 ",".join(repr(value) for value in settings.l2), "--max-iterations",
                 str(settings.max_iterations), "--threads", str(settings.threads), *design,
-                *window], attempt=attempt)
+                *v3_args, *window], attempt=attempt)
 
         input_value = features if not earlier else {"features": features, "earlier": earlier}
         return self._run_simple(stage, generation.training_directory, "MCTS training",

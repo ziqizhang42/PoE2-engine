@@ -489,6 +489,45 @@ file has `mcts-v1`'s seven tables and one more, with fractional bits 10: policy 
 1.3 times as long as one of `mcts-v1`: 199 ns a position against 152 on the reference nets' 1,000
 positions (release build, 2026-12-15).
 
+### `mcts-v3`
+
+`mcts-v2`'s policy, and a nonlinear exact-integer NNUE value head that replaces the linear value of
+`mcts-v0` through `mcts-v2`. An offline study of `mcts3` and mixed-start corpora found the linear
+value head far behind a 461k-parameter CNN on both in-distribution and mixed-start positions, and
+this 35.9k-weight integer NNUE beat that CNN on both while reading in ~309 ns
+([research log](research-log.md), 2026-12-16).
+
+- **Policy:** identical to `mcts-v2`'s four tables (`square_class`, `own_gain`, `opponent_gain`,
+  `policy_line`; 25,095 weights).
+- **Value inputs (50 integers, zero runtime floating point or division):**
+  - **Line-pattern accumulator (16 × i16):** each of the 36 scoring lines looks up a 16-element
+    embedding by its reversal-symmetric pattern orbit (`1716 × 16`, scale 2^10, each entry within
+    `+/-900`) and sums them across all 36 lines into `acc[0..15]`.
+  - **Board features (34 × i16):** the 19 integer gain summaries (`poe2_training.summaries`), the 12
+    integer ranking features of `pattern-gain-v2` (`poe2::minimax::ranking_features`), and three
+    clamped margin bands in half-points after the handicap: `clamp(m, -16, 16)`,
+    `clamp(m, -48, 48)`, and `clamp(m, -128, 128)`.
+- **Value network (`50 → 64 → 32 → 1` SCReLU + linear margin skip, exact `int16`/`int32`):**
+  - Layer 1: `h1_pre[u] = ((acc · w1_line[u] + 64) >> 7) + (board · w1_board[u]) + b1_ply[ply][u]`
+    (at scale 2^12; `w1_line` at 2^9 within `+/-4096`, `w1_board` at 2^12, `b1_ply` at 2^12 within
+    `+/-2^24`), `c1 = clamp((h1_pre + 8) >> 4, 0, 256)`, `a1 = (c1 * c1 + 128) >> 8`.
+  - Layer 2: `h2_pre[u] = (a1 · w2[u]) + b2[u]` (at scale 2^18; `w2` at 2^10, `b2` within
+    `+/-2^26`), `c2 = clamp((h2_pre + 512) >> 10, 0, 256)`, `a2 = (c2 * c2 + 128) >> 8`.
+  - Output: `logit_mlp = ((a2 · w3) + b3 + 128) >> 8` (at 2^-10; `w3` at 2^10, `b3` within
+    `+/-2^26`), plus a non-negative linear margin skip
+    `skip = (margin * margin_slope + 16) >> 5` (`margin_slope >= 0`, scale 2^10 per 32 half-points)
+    so extreme handicaps beyond `+/-128` half-points remain strictly monotonic.
+- Every intermediate sum is proven at compile time to stay within signed 32 bits for any legal
+  board, any handicap up to `+/-1000` half-points, and any net accepted by `try_parse_mcts_net`.
+  AVX2, SSE4.1, WebAssembly `simd128`, portable C++, and Python compute bit-for-bit identical
+  integers.
+
+The file holds 13 tables with fractional bits 10 — the four policy tables followed by `line_emb`
+(27,456 × i16), `w1_line` (1,024 × i16), `w1_board` (2,176 × i16), `b1_ply` (3,136 × i32), `w2`
+(2,048 × i16), `b2` (32 × i32), `w3` (32 × i16), `b3` (1 × i32), and `margin_slope` (1 × i16) —
+61,001 weights in all (~128 KB). On the reference nets' 1,000 positions (release build, 2026-12-16),
+an `mcts-v3` net evaluates a position in 309 ns against 204 ns for `mcts-v2` (1.51×).
+
 ### Self-play data
 
 `poe2_mcts_data` plays the games MCTS's nets learn from and turns them into training records:

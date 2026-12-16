@@ -26,6 +26,7 @@
 #endif
 
 #include "poe2/mcts/built_in_net_bytes.hpp"
+#include "poe2/minimax/gain_layer.hpp"
 #include "poe2/minimax/net_container.hpp"
 #include "poe2/symmetry.hpp"
 
@@ -37,8 +38,8 @@ using Failure = std::unexpected<std::string>;
 using minimax::net_container::Reader;
 using minimax::net_container::Writer;
 
-constexpr std::array<std::string_view, 3> kSupportedDesigns{
-    {kMctsV0Design, kMctsV1Design, kMctsV2Design}};
+constexpr std::array<std::string_view, 4> kSupportedDesigns{
+    {kMctsV0Design, kMctsV1Design, kMctsV2Design, kMctsV3Design}};
 
 // mcts-v0's tables in file order: square-class weights (i16, phase-major), own-gain weights
 // (i16), opponent-gain weights (i16), value intercepts (i32), value slopes (i16).
@@ -70,6 +71,22 @@ constexpr std::array<std::uint32_t, 8> kV2TableSizes{{
     kGainKnots.size() * kGainSummaryCount,
     kPolicyLineWeightCount,
 }};
+// mcts-v3's tables in file order: mcts-v2's 4 policy tables, then the 9 NNUE value tables.
+constexpr std::array<std::uint32_t, 13> kV3TableSizes{{
+    kPhaseCount * kSquareClassCount,
+    kPhaseCount,
+    kPhaseCount,
+    kPolicyLineWeightCount,
+    kV3LineEmbeddingWeightCount,
+    kV3W1LineWeightCount,
+    kV3W1BoardWeightCount,
+    kV3B1PlyWeightCount,
+    kV3W2WeightCount,
+    kV3Hidden2,
+    kV3Hidden2,
+    1,
+    1,
+}};
 
 // The bounds that keep every logit inside 32 bits whatever the 16-bit weights are. A player's
 // score is at most 1,325 points: the lines of one direction score at most what full lines would,
@@ -94,6 +111,31 @@ constexpr std::int64_t kMostLinesThroughASquare = 4;
 static_assert(kWeightMagnitude * (1 + (2 * kMaximumGain) + kMostLinesThroughASquare) <=
               std::numeric_limits<std::int32_t>::max());
 
+// Compile-time overflow proof for mcts-v3's int16/int32 NNUE value head across all legal boards,
+// handicaps up to +/-kLargestNetHandicapHalfPoints, and any weights passing contents_error().
+constexpr std::int64_t kV3MaxAcc =
+    std::int64_t{kScoringLineCount} * std::int64_t{kV3MaxLineEmbedding};
+static_assert(kV3MaxAcc <= std::numeric_limits<std::int16_t>::max());
+constexpr std::int64_t kV3MaxH1LineRaw =
+    std::int64_t{kV3EmbeddingDim} * kV3MaxAcc * std::int64_t{kV3MaxW1Line};
+static_assert(kV3MaxH1LineRaw + 64 <= std::numeric_limits<std::int32_t>::max());
+// Board features L1 bound: 19 gain summaries (kMaximumSummaryTotal) + 6 swings (<= 510 each) +
+// 3 alternating gain sums (<= 4 * 255 each) + 3 alternating swing sums (<= 510 each) +
+// 3 clamped margin bands (16 + 48 + 128).
+constexpr std::int64_t kV3MaxBoardL1 = kMaximumSummaryTotal + (12 * kMaximumGain) +
+                                       (12 * kMaximumGain) + (6 * kMaximumGain) + 16 + 48 + 128;
+constexpr std::int64_t kV3MaxH1Pre =
+    ((kV3MaxH1LineRaw + 64) >> 7) + (kV3MaxBoardL1 * kWeightMagnitude) + kMaximumValueIntercept;
+static_assert(kV3MaxH1Pre + 8 <= std::numeric_limits<std::int32_t>::max());
+constexpr std::int64_t kV3MaxH2Pre =
+    (std::int64_t{kV3Hidden1} * 256 * kWeightMagnitude) + kV3MaxHiddenBias;
+static_assert(kV3MaxH2Pre + 512 <= std::numeric_limits<std::int32_t>::max());
+constexpr std::int64_t kV3MaxOutPre =
+    (std::int64_t{kV3Hidden2} * 256 * kWeightMagnitude) + kV3MaxHiddenBias;
+static_assert(kV3MaxOutPre + 128 <= std::numeric_limits<std::int32_t>::max());
+static_assert((kMaximumMarginHalfPoints * kWeightMagnitude) + 16 <=
+              std::numeric_limits<std::int32_t>::max());
+
 constexpr std::array<std::uint8_t, kCellCount> kSquareClasses = [] {
   std::array<std::uint8_t, kCellCount> classes{};
   std::array<int, kCellCount> class_of_first_square{};
@@ -115,7 +157,7 @@ constexpr std::array<std::uint8_t, kCellCount> kSquareClasses = [] {
 static_assert(std::ranges::max(kSquareClasses) + 1 == kSquareClassCount);
 
 [[nodiscard]] MctsNetParameters read_parameters(Reader& reader, bool value_patterns,
-                                                bool policy_patterns) noexcept {
+                                                bool policy_patterns, bool value_nnue) noexcept {
   MctsNetParameters parameters;
   for (std::int16_t& value : parameters.square_class) {
     value = reader.i16();
@@ -125,6 +167,36 @@ static_assert(std::ranges::max(kSquareClasses) + 1 == kSquareClassCount);
   }
   for (std::int16_t& value : parameters.opponent_gain) {
     value = reader.i16();
+  }
+  if (value_nnue) {
+    for (std::int16_t& value : parameters.policy_patterns.emplace().line) {
+      value = reader.i16();
+    }
+    ValueNnueParameters& nnue = parameters.value_nnue.emplace();
+    for (std::int16_t& value : nnue.line_emb) {
+      value = reader.i16();
+    }
+    for (std::int16_t& value : nnue.w1_line) {
+      value = reader.i16();
+    }
+    for (std::int16_t& value : nnue.w1_board) {
+      value = reader.i16();
+    }
+    for (std::int32_t& value : nnue.b1_ply) {
+      value = reader.i32();
+    }
+    for (std::int16_t& value : nnue.w2) {
+      value = reader.i16();
+    }
+    for (std::int32_t& value : nnue.b2) {
+      value = reader.i32();
+    }
+    for (std::int16_t& value : nnue.w3) {
+      value = reader.i16();
+    }
+    nnue.b3 = reader.i32();
+    nnue.margin_slope = reader.i16();
+    return parameters;
   }
   for (std::int32_t& value : parameters.value_intercept) {
     value = reader.i32();
@@ -151,6 +223,55 @@ static_assert(std::ranges::max(kSquareClasses) + 1 == kSquareClassCount);
 
 // Returns why these parameters cannot make a net, or an empty string.
 [[nodiscard]] std::string contents_error(const MctsNetParameters& parameters) {
+  if (parameters.value_nnue.has_value()) {
+    if (parameters.value_patterns.has_value()) {
+      return "an mcts-v3 net cannot also carry mcts-v1's line and gain weights";
+    }
+    if (!parameters.policy_patterns.has_value()) {
+      return "an mcts-v3 net needs mcts-v2's policy line weights";
+    }
+    if (parameters.policy_patterns->line.size() != kPolicyLineWeightCount) {
+      return "an mcts-v3 net needs " + std::to_string(kPolicyLineWeightCount) +
+             " policy line weights";
+    }
+    if (std::ranges::any_of(parameters.value_intercept, [](std::int32_t v) { return v != 0; }) ||
+        std::ranges::any_of(parameters.value_slope, [](std::int16_t v) { return v != 0; })) {
+      return "an mcts-v3 net must leave value_intercept and value_slope at zero";
+    }
+    const ValueNnueParameters& nnue = *parameters.value_nnue;
+    if (nnue.line_emb.size() != kV3LineEmbeddingWeightCount ||
+        nnue.w1_line.size() != kV3W1LineWeightCount ||
+        nnue.w1_board.size() != kV3W1BoardWeightCount ||
+        nnue.b1_ply.size() != kV3B1PlyWeightCount || nnue.w2.size() != kV3W2WeightCount) {
+      return "mcts-v3 NNUE parameter sizes do not match design mcts-v3";
+    }
+    if (std::ranges::any_of(nnue.line_emb, [](std::int16_t value) {
+          return value < -kV3MaxLineEmbedding || value > kV3MaxLineEmbedding;
+        })) {
+      return "mcts-v3 line embeddings must lie within +/-900";
+    }
+    if (std::ranges::any_of(nnue.w1_line, [](std::int16_t value) {
+          return value < -kV3MaxW1Line || value > kV3MaxW1Line;
+        })) {
+      return "mcts-v3 w1_line weights must lie within +/-4096";
+    }
+    if (std::ranges::any_of(nnue.b1_ply, [](std::int32_t value) {
+          return value < -kMaximumValueIntercept || value > kMaximumValueIntercept;
+        })) {
+      return "mcts-v3 b1_ply biases must lie within +/-2^24";
+    }
+    if (std::ranges::any_of(nnue.b2,
+                            [](std::int32_t value) {
+                              return value < -kV3MaxHiddenBias || value > kV3MaxHiddenBias;
+                            }) ||
+        nnue.b3 < -kV3MaxHiddenBias || nnue.b3 > kV3MaxHiddenBias) {
+      return "mcts-v3 hidden biases must lie within +/-2^26";
+    }
+    if (nnue.margin_slope < 0) {
+      return "mcts-v3 margin_slope must be non-negative";
+    }
+    return {};
+  }
   if (parameters.policy_patterns.has_value() && !parameters.value_patterns.has_value()) {
     return "an mcts-v2 net needs mcts-v1's line and gain weights";
   }
@@ -755,43 +876,83 @@ using PolicyLineOffsets = std::array<std::uint16_t, kPolicyLineSlots>;
 }
 
 // With PolicyPatterns, also records each line's pattern in `policy_lines`, in the order of
-// make_scan_lines.
-template <bool ValuePatterns, bool NeedGains, bool PolicyPatterns = false, typename LineWeights>
+// make_scan_lines. With V3Embedding, sums each line's 16-dim int16 embedding into `*v3_acc`.
+template <bool ValuePatterns, bool NeedGains, bool PolicyPatterns = false, bool V3Embedding = false,
+          typename LineWeights, typename V3EmbTable = std::nullptr_t>
 [[nodiscard, gnu::always_inline]] inline LineSums scan_all_lines(
     Bitboard own, Bitboard opp, Bitboard own_singletons, Bitboard opp_singletons,
     const LineWeights* line_weights, std::array<std::uint8_t, 64>& own_gains,
-    std::array<std::uint8_t, 64>& opp_gains, PolicyLineOffsets* policy_lines = nullptr) noexcept {
+    std::array<std::uint8_t, 64>& opp_gains, PolicyLineOffsets* policy_lines = nullptr,
+    const V3EmbTable* v3_emb = nullptr,
+    std::array<std::int16_t, kV3EmbeddingDim>* v3_acc = nullptr) noexcept {
   LineSums sums;
   const Bitboard occupied = own | opp;
   [[maybe_unused]] std::size_t line_index = 0;
   if constexpr (PolicyPatterns) {
     (*policy_lines)[kPolicyLineSlots - 1] = kZeroPolicyLineOffset;
   }
+  // NOLINTBEGIN(portability-simd-intrinsics): scalar fallback covers other architectures.
+#if defined(__AVX2__)
+  [[maybe_unused]] __m256i acc_v = _mm256_setzero_si256();
+#elif defined(__wasm_simd128__)
+  [[maybe_unused]] v128_t acc_lo = wasm_i16x8_splat(0);
+  [[maybe_unused]] v128_t acc_hi = wasm_i16x8_splat(0);
+#elif defined(__SSE2__)
+  [[maybe_unused]] __m128i acc_lo = _mm_setzero_si128();
+  [[maybe_unused]] __m128i acc_hi = _mm_setzero_si128();
+#else
+  [[maybe_unused]] std::array<std::int16_t, kV3EmbeddingDim> acc_scalar{};
+#endif
+  const auto add_v3_emb = [&](std::size_t pattern) noexcept {
+    if constexpr (V3Embedding) {
+      const std::int16_t* row = (*v3_emb)[pattern].data();
+#if defined(__AVX2__)
+      acc_v = _mm256_add_epi16(acc_v, _mm256_load_si256(reinterpret_cast<const __m256i*>(row)));
+#elif defined(__wasm_simd128__)
+      acc_lo = wasm_i16x8_add(acc_lo, wasm_v128_load(row));
+      acc_hi = wasm_i16x8_add(acc_hi, wasm_v128_load(row + 8));
+#elif defined(__SSE2__)
+      acc_lo = _mm_add_epi16(acc_lo, _mm_load_si128(reinterpret_cast<const __m128i*>(row)));
+      acc_hi = _mm_add_epi16(acc_hi, _mm_load_si128(reinterpret_cast<const __m128i*>(row + 8)));
+#else
+      for (std::size_t d = 0; d < kV3EmbeddingDim; ++d) {
+        acc_scalar[d] = static_cast<std::int16_t>(acc_scalar[d] + row[d]);
+      }
+#endif
+    }
+  };
+  // NOLINTEND(portability-simd-intrinsics)
 
   const auto process = [&]<typename Extract>(int start, int stride, int length,
                                              Bitboard occ_line_nonzero,
                                              Extract&& extract) noexcept {
     if (occ_line_nonzero == 0) {
+      const std::size_t empty_pattern = kFirstPatterns[static_cast<std::size_t>(length)];
       if constexpr (ValuePatterns) {
-        const auto pair = (*line_weights)[kFirstPatterns[static_cast<std::size_t>(length)]];
+        const auto pair = (*line_weights)[empty_pattern];
         sums.lo += pair.lower;
         sums.hi += pair.upper;
       }
+      if constexpr (V3Embedding) {
+        add_v3_emb(empty_pattern);
+      }
       if constexpr (PolicyPatterns) {
-        (*policy_lines)[line_index++] = static_cast<std::uint16_t>(
-            kFirstPatterns[static_cast<std::size_t>(length)] * kBoardSize);
+        (*policy_lines)[line_index++] = static_cast<std::uint16_t>(empty_pattern * kBoardSize);
       }
       return;
     }
     const unsigned m_own = extract(own);
     const unsigned m_opp = extract(opp);
-    if constexpr (ValuePatterns || PolicyPatterns) {
+    if constexpr (ValuePatterns || PolicyPatterns || V3Embedding) {
       const std::size_t pattern = kFirstPatterns[static_cast<std::size_t>(length)] +
                                   kBitsToTernary[m_own] + (2U * kBitsToTernary[m_opp]);
       if constexpr (ValuePatterns) {
         const auto pair = (*line_weights)[pattern];
         sums.lo += pair.lower;
         sums.hi += pair.upper;
+      }
+      if constexpr (V3Embedding) {
+        add_v3_emb(pattern);
       }
       if constexpr (PolicyPatterns) {
         (*policy_lines)[line_index++] = static_cast<std::uint16_t>(pattern * kBoardSize);
@@ -852,6 +1013,21 @@ template <bool ValuePatterns, bool NeedGains, bool PolicyPatterns = false, typen
     const Bitboard occ = (occupied >> cell) & kAntiDiagMasks[static_cast<std::size_t>(length)];
     process(cell, kBoardSize - 1, length, occ,
             [cell, length](Bitboard b) noexcept { return extract_anti_diag6(b, cell, length); });
+  }
+  if constexpr (V3Embedding) {
+    // NOLINTBEGIN(portability-simd-intrinsics)
+#if defined(__AVX2__)
+    _mm256_store_si256(reinterpret_cast<__m256i*>(v3_acc->data()), acc_v);
+#elif defined(__wasm_simd128__)
+    wasm_v128_store(v3_acc->data(), acc_lo);
+    wasm_v128_store(v3_acc->data() + 8, acc_hi);
+#elif defined(__SSE2__)
+    _mm_store_si128(reinterpret_cast<__m128i*>(v3_acc->data()), acc_lo);
+    _mm_store_si128(reinterpret_cast<__m128i*>(v3_acc->data() + 8), acc_hi);
+#else
+    *v3_acc = acc_scalar;
+#endif
+    // NOLINTEND(portability-simd-intrinsics)
   }
   return sums;
 }
@@ -922,6 +1098,416 @@ inline void normalize_priors(const std::array<double, kCellCount>& weights, std:
     priors[i] = static_cast<float>(weights[i] / total);
   }
 }
+
+using V3BoardVector = std::array<std::int16_t, 48>;
+
+inline void fill_v3_board_features(const RankedGains& own_ranked,
+                                   const RankedGains& opponent_ranked, Bitboard legal_moves,
+                                   Score own_at_best, const minimax::RankingFeatures& ranking,
+                                   Score margin, V3BoardVector& bx) noexcept {
+  for (std::size_t i = 0; i < 4; ++i) {
+    bx[i] = static_cast<std::int16_t>(own_ranked.top[i]);
+    bx[4 + i] = static_cast<std::int16_t>(opponent_ranked.top[i]);
+    bx[8 + i] = static_cast<std::int16_t>(own_ranked.reaching[i]);
+    bx[12 + i] = static_cast<std::int16_t>(opponent_ranked.reaching[i]);
+  }
+  bx[16] = (own_ranked.best_moves & opponent_ranked.best_moves) != 0 ? 1 : 0;
+  bx[17] = std::has_single_bit(opponent_ranked.best_moves) ? 1 : 0;
+  bx[18] = static_cast<std::int16_t>(
+      denied_reply(own_ranked, opponent_ranked, legal_moves, own_at_best));
+  for (std::size_t i = 0; i < kV3RankingFeatureCount; ++i) {
+    bx[19 + i] = ranking[i];
+  }
+  bx[31] = static_cast<std::int16_t>(std::clamp<std::int32_t>(margin, -16, 16));
+  bx[32] = static_cast<std::int16_t>(std::clamp<std::int32_t>(margin, -48, 48));
+  bx[33] = static_cast<std::int16_t>(std::clamp<std::int32_t>(margin, -128, 128));
+  for (std::size_t i = kV3BoardFeatureCount; i < bx.size(); ++i) {
+    bx[i] = 0;
+  }
+}
+
+template <typename V3TablesType>
+[[nodiscard]] inline std::int32_t v3_mlp_forward_portable(
+    const V3TablesType& v3, const std::array<std::int16_t, kV3EmbeddingDim>& acc,
+    const V3BoardVector& bx, int ply, Score margin) noexcept {
+  alignas(32) std::array<std::int16_t, kV3Hidden1> a1{};
+  const auto& b1 = v3.b1_ply[static_cast<std::size_t>(ply)];
+  for (std::size_t u = 0; u < kV3Hidden1; ++u) {
+    std::int32_t hl = 0;
+    for (std::size_t d = 0; d < kV3EmbeddingDim; ++d) {
+      hl += std::int32_t{acc[d]} * std::int32_t{v3.w1_line[u][d]};
+    }
+    std::int32_t hb = 0;
+    for (std::size_t f = 0; f < kV3BoardFeatureCount; ++f) {
+      hb += std::int32_t{bx[f]} * std::int32_t{v3.w1_board[u][f]};
+    }
+    const std::int32_t pre = ((hl + 64) >> 7) + hb + b1[u];
+    const std::int32_t c = std::clamp((pre + 8) >> 4, 0, 256);
+    a1[u] = static_cast<std::int16_t>(((c * c) + 128) >> 8);
+  }
+  alignas(32) std::array<std::int16_t, kV3Hidden2> a2{};
+  for (std::size_t u = 0; u < kV3Hidden2; ++u) {
+    std::int32_t pre = v3.b2[u];
+    for (std::size_t k = 0; k < kV3Hidden1; ++k) {
+      pre += std::int32_t{a1[k]} * std::int32_t{v3.w2[u][k]};
+    }
+    const std::int32_t c = std::clamp((pre + 512) >> 10, 0, 256);
+    a2[u] = static_cast<std::int16_t>(((c * c) + 128) >> 8);
+  }
+  std::int32_t out = v3.b3;
+  for (std::size_t k = 0; k < kV3Hidden2; ++k) {
+    out += std::int32_t{a2[k]} * std::int32_t{v3.w3[k]};
+  }
+  const std::int32_t logit_mlp = (out + 128) >> 8;
+  const std::int32_t skip = ((std::int32_t{margin} * std::int32_t{v3.margin_slope}) + 16) >> 5;
+  return logit_mlp + skip;
+}
+
+// NOLINTBEGIN(portability-simd-intrinsics): v3_mlp_forward_portable is the scalar twin.
+#if defined(__AVX2__)
+[[nodiscard]] inline __m128i hsum4_epi32(__m256i r0, __m256i r1, __m256i r2, __m256i r3) noexcept {
+  const __m256i s01 = _mm256_hadd_epi32(r0, r1);
+  const __m256i s23 = _mm256_hadd_epi32(r2, r3);
+  const __m256i s0123 = _mm256_hadd_epi32(s01, s23);
+  return _mm_add_epi32(_mm256_castsi256_si128(s0123), _mm256_extracti128_si256(s0123, 1));
+}
+
+template <int ShiftBits, int RoundConst>
+[[nodiscard]] inline __m128i screlu4_epi32(__m128i pre) noexcept {
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i max_act = _mm_set1_epi32(256);
+  const __m128i shifted = _mm_srai_epi32(_mm_add_epi32(pre, _mm_set1_epi32(RoundConst)), ShiftBits);
+  const __m128i clamped = _mm_min_epi32(_mm_max_epi32(shifted, zero), max_act);
+  return _mm_srai_epi32(_mm_add_epi32(_mm_mullo_epi32(clamped, clamped), _mm_set1_epi32(128)), 8);
+}
+
+template <typename V3TablesType>
+[[nodiscard]] inline std::int32_t v3_mlp_forward_simd(
+    const V3TablesType& v3, const std::array<std::int16_t, kV3EmbeddingDim>& acc,
+    const V3BoardVector& bx, int ply, Score margin) noexcept {
+  const __m256i acc_v = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc.data()));
+  const __m256i bx0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(bx.data()));
+  const __m256i bx1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(bx.data() + 16));
+  const __m256i bx2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(bx.data() + 32));
+  const auto& b1 = v3.b1_ply[static_cast<std::size_t>(ply)];
+  const __m128i c64 = _mm_set1_epi32(64);
+
+  const auto layer1_four = [&](std::size_t base) noexcept -> __m128i {
+    const __m256i l0 = _mm256_madd_epi16(
+        acc_v, _mm256_load_si256(reinterpret_cast<const __m256i*>(v3.w1_line[base].data())));
+    const __m256i l1 = _mm256_madd_epi16(
+        acc_v, _mm256_load_si256(reinterpret_cast<const __m256i*>(v3.w1_line[base + 1].data())));
+    const __m256i l2 = _mm256_madd_epi16(
+        acc_v, _mm256_load_si256(reinterpret_cast<const __m256i*>(v3.w1_line[base + 2].data())));
+    const __m256i l3 = _mm256_madd_epi16(
+        acc_v, _mm256_load_si256(reinterpret_cast<const __m256i*>(v3.w1_line[base + 3].data())));
+    const __m128i hl = _mm_srai_epi32(_mm_add_epi32(hsum4_epi32(l0, l1, l2, l3), c64), 7);
+
+    const auto dot_board = [&](std::size_t u) noexcept -> __m256i {
+      const std::int16_t* row = v3.w1_board[u].data();
+      const __m256i p0 =
+          _mm256_madd_epi16(bx0, _mm256_load_si256(reinterpret_cast<const __m256i*>(row)));
+      const __m256i p1 =
+          _mm256_madd_epi16(bx1, _mm256_load_si256(reinterpret_cast<const __m256i*>(row + 16)));
+      const __m256i p2 =
+          _mm256_madd_epi16(bx2, _mm256_load_si256(reinterpret_cast<const __m256i*>(row + 32)));
+      return _mm256_add_epi32(_mm256_add_epi32(p0, p1), p2);
+    };
+    const __m128i hb =
+        hsum4_epi32(dot_board(base), dot_board(base + 1), dot_board(base + 2), dot_board(base + 3));
+    const __m128i bias = _mm_load_si128(reinterpret_cast<const __m128i*>(b1.data() + base));
+    return screlu4_epi32<4, 8>(_mm_add_epi32(_mm_add_epi32(hl, hb), bias));
+  };
+
+  alignas(32) std::array<std::int16_t, kV3Hidden1> a1{};
+  for (std::size_t u = 0; u < kV3Hidden1; u += 8) {
+    const __m128i lo = layer1_four(u);
+    const __m128i hi = layer1_four(u + 4);
+    _mm_store_si128(reinterpret_cast<__m128i*>(a1.data() + u), _mm_packs_epi32(lo, hi));
+  }
+
+  const __m256i a1_0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(a1.data()));
+  const __m256i a1_1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(a1.data() + 16));
+  const __m256i a1_2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(a1.data() + 32));
+  const __m256i a1_3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(a1.data() + 48));
+
+  const auto layer2_four = [&](std::size_t base) noexcept -> __m128i {
+    const auto dot_h1 = [&](std::size_t u) noexcept -> __m256i {
+      const std::int16_t* row = v3.w2[u].data();
+      const __m256i p0 =
+          _mm256_madd_epi16(a1_0, _mm256_load_si256(reinterpret_cast<const __m256i*>(row)));
+      const __m256i p1 =
+          _mm256_madd_epi16(a1_1, _mm256_load_si256(reinterpret_cast<const __m256i*>(row + 16)));
+      const __m256i p2 =
+          _mm256_madd_epi16(a1_2, _mm256_load_si256(reinterpret_cast<const __m256i*>(row + 32)));
+      const __m256i p3 =
+          _mm256_madd_epi16(a1_3, _mm256_load_si256(reinterpret_cast<const __m256i*>(row + 48)));
+      return _mm256_add_epi32(_mm256_add_epi32(p0, p1), _mm256_add_epi32(p2, p3));
+    };
+    const __m128i sum =
+        hsum4_epi32(dot_h1(base), dot_h1(base + 1), dot_h1(base + 2), dot_h1(base + 3));
+    const __m128i bias = _mm_load_si128(reinterpret_cast<const __m128i*>(v3.b2.data() + base));
+    return screlu4_epi32<10, 512>(_mm_add_epi32(sum, bias));
+  };
+
+  alignas(32) std::array<std::int16_t, kV3Hidden2> a2{};
+  for (std::size_t u = 0; u < kV3Hidden2; u += 8) {
+    const __m128i lo = layer2_four(u);
+    const __m128i hi = layer2_four(u + 4);
+    _mm_store_si128(reinterpret_cast<__m128i*>(a2.data() + u), _mm_packs_epi32(lo, hi));
+  }
+
+  const __m256i o0 =
+      _mm256_madd_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(a2.data())),
+                        _mm256_load_si256(reinterpret_cast<const __m256i*>(v3.w3.data())));
+  const __m256i o1 =
+      _mm256_madd_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(a2.data() + 16)),
+                        _mm256_load_si256(reinterpret_cast<const __m256i*>(v3.w3.data() + 16)));
+  const __m256i os = _mm256_add_epi32(o0, o1);
+  __m128i o128 = _mm_add_epi32(_mm256_castsi256_si128(os), _mm256_extracti128_si256(os, 1));
+  o128 = _mm_hadd_epi32(o128, o128);
+  o128 = _mm_hadd_epi32(o128, o128);
+  const std::int32_t out = v3.b3 + _mm_cvtsi128_si32(o128);
+  const std::int32_t logit_mlp = (out + 128) >> 8;
+  const std::int32_t skip = ((std::int32_t{margin} * std::int32_t{v3.margin_slope}) + 16) >> 5;
+  return logit_mlp + skip;
+}
+#elif defined(__wasm_simd128__)
+[[nodiscard]] inline v128_t hsum4_i32x4(v128_t r0, v128_t r1, v128_t r2, v128_t r3) noexcept {
+  const v128_t s01 = wasm_i32x4_add(wasm_i32x4_shuffle(r0, r1, 0, 1, 4, 5),
+                                    wasm_i32x4_shuffle(r0, r1, 2, 3, 6, 7));
+  const v128_t s23 = wasm_i32x4_add(wasm_i32x4_shuffle(r2, r3, 0, 1, 4, 5),
+                                    wasm_i32x4_shuffle(r2, r3, 2, 3, 6, 7));
+  return wasm_i32x4_add(wasm_i32x4_shuffle(s01, s23, 0, 2, 4, 6),
+                        wasm_i32x4_shuffle(s01, s23, 1, 3, 5, 7));
+}
+
+template <int ShiftBits, int RoundConst>
+[[nodiscard]] inline v128_t screlu4_i32x4(v128_t pre) noexcept {
+  const v128_t zero = wasm_i32x4_splat(0);
+  const v128_t max_act = wasm_i32x4_splat(256);
+  const v128_t shifted =
+      wasm_i32x4_shr(wasm_i32x4_add(pre, wasm_i32x4_splat(RoundConst)), ShiftBits);
+  const v128_t clamped = wasm_i32x4_min(wasm_i32x4_max(shifted, zero), max_act);
+  return wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_mul(clamped, clamped), wasm_i32x4_splat(128)), 8);
+}
+
+template <typename V3TablesType>
+[[nodiscard]] inline std::int32_t v3_mlp_forward_simd(
+    const V3TablesType& v3, const std::array<std::int16_t, kV3EmbeddingDim>& acc,
+    const V3BoardVector& bx, int ply, Score margin) noexcept {
+  const v128_t acc0 = wasm_v128_load(acc.data());
+  const v128_t acc1 = wasm_v128_load(acc.data() + 8);
+  const v128_t bx0 = wasm_v128_load(bx.data());
+  const v128_t bx1 = wasm_v128_load(bx.data() + 8);
+  const v128_t bx2 = wasm_v128_load(bx.data() + 16);
+  const v128_t bx3 = wasm_v128_load(bx.data() + 24);
+  const v128_t bx4 = wasm_v128_load(bx.data() + 32);
+  const auto& b1 = v3.b1_ply[static_cast<std::size_t>(ply)];
+  const v128_t c64 = wasm_i32x4_splat(64);
+
+  const auto layer1_four = [&](std::size_t base) noexcept -> v128_t {
+    const auto dot_line = [&](std::size_t u) noexcept -> v128_t {
+      const std::int16_t* row = v3.w1_line[u].data();
+      return wasm_i32x4_add(wasm_i32x4_dot_i16x8(acc0, wasm_v128_load(row)),
+                            wasm_i32x4_dot_i16x8(acc1, wasm_v128_load(row + 8)));
+    };
+    const v128_t hl = wasm_i32x4_shr(
+        wasm_i32x4_add(
+            hsum4_i32x4(dot_line(base), dot_line(base + 1), dot_line(base + 2), dot_line(base + 3)),
+            c64),
+        7);
+
+    const auto dot_board = [&](std::size_t u) noexcept -> v128_t {
+      const std::int16_t* row = v3.w1_board[u].data();
+      v128_t s = wasm_i32x4_add(wasm_i32x4_dot_i16x8(bx0, wasm_v128_load(row)),
+                                wasm_i32x4_dot_i16x8(bx1, wasm_v128_load(row + 8)));
+      s = wasm_i32x4_add(s, wasm_i32x4_add(wasm_i32x4_dot_i16x8(bx2, wasm_v128_load(row + 16)),
+                                           wasm_i32x4_dot_i16x8(bx3, wasm_v128_load(row + 24))));
+      return wasm_i32x4_add(s, wasm_i32x4_dot_i16x8(bx4, wasm_v128_load(row + 32)));
+    };
+    const v128_t hb =
+        hsum4_i32x4(dot_board(base), dot_board(base + 1), dot_board(base + 2), dot_board(base + 3));
+    const v128_t bias = wasm_v128_load(b1.data() + base);
+    return screlu4_i32x4<4, 8>(wasm_i32x4_add(wasm_i32x4_add(hl, hb), bias));
+  };
+
+  alignas(32) std::array<std::int16_t, kV3Hidden1> a1{};
+  for (std::size_t u = 0; u < kV3Hidden1; u += 8) {
+    wasm_v128_store(a1.data() + u, wasm_i16x8_narrow_i32x4(layer1_four(u), layer1_four(u + 4)));
+  }
+
+  std::array<v128_t, 8> a1v{};
+  for (std::size_t i = 0; i < 8; ++i) {
+    a1v[i] = wasm_v128_load(a1.data() + (8 * i));
+  }
+
+  const auto layer2_four = [&](std::size_t base) noexcept -> v128_t {
+    const auto dot_h1 = [&](std::size_t u) noexcept -> v128_t {
+      const std::int16_t* row = v3.w2[u].data();
+      v128_t s0 = wasm_i32x4_add(wasm_i32x4_dot_i16x8(a1v[0], wasm_v128_load(row)),
+                                 wasm_i32x4_dot_i16x8(a1v[1], wasm_v128_load(row + 8)));
+      v128_t s1 = wasm_i32x4_add(wasm_i32x4_dot_i16x8(a1v[2], wasm_v128_load(row + 16)),
+                                 wasm_i32x4_dot_i16x8(a1v[3], wasm_v128_load(row + 24)));
+      v128_t s2 = wasm_i32x4_add(wasm_i32x4_dot_i16x8(a1v[4], wasm_v128_load(row + 32)),
+                                 wasm_i32x4_dot_i16x8(a1v[5], wasm_v128_load(row + 40)));
+      v128_t s3 = wasm_i32x4_add(wasm_i32x4_dot_i16x8(a1v[6], wasm_v128_load(row + 48)),
+                                 wasm_i32x4_dot_i16x8(a1v[7], wasm_v128_load(row + 56)));
+      return wasm_i32x4_add(wasm_i32x4_add(s0, s1), wasm_i32x4_add(s2, s3));
+    };
+    const v128_t sum =
+        hsum4_i32x4(dot_h1(base), dot_h1(base + 1), dot_h1(base + 2), dot_h1(base + 3));
+    const v128_t bias = wasm_v128_load(v3.b2.data() + base);
+    return screlu4_i32x4<10, 512>(wasm_i32x4_add(sum, bias));
+  };
+
+  alignas(32) std::array<std::int16_t, kV3Hidden2> a2{};
+  for (std::size_t u = 0; u < kV3Hidden2; u += 8) {
+    wasm_v128_store(a2.data() + u, wasm_i16x8_narrow_i32x4(layer2_four(u), layer2_four(u + 4)));
+  }
+
+  v128_t os = wasm_i32x4_add(
+      wasm_i32x4_dot_i16x8(wasm_v128_load(a2.data()), wasm_v128_load(v3.w3.data())),
+      wasm_i32x4_dot_i16x8(wasm_v128_load(a2.data() + 8), wasm_v128_load(v3.w3.data() + 8)));
+  os = wasm_i32x4_add(
+      os,
+      wasm_i32x4_add(
+          wasm_i32x4_dot_i16x8(wasm_v128_load(a2.data() + 16), wasm_v128_load(v3.w3.data() + 16)),
+          wasm_i32x4_dot_i16x8(wasm_v128_load(a2.data() + 24), wasm_v128_load(v3.w3.data() + 24))));
+  const std::int32_t out = v3.b3 + wasm_i32x4_extract_lane(os, 0) + wasm_i32x4_extract_lane(os, 1) +
+                           wasm_i32x4_extract_lane(os, 2) + wasm_i32x4_extract_lane(os, 3);
+  const std::int32_t logit_mlp = (out + 128) >> 8;
+  const std::int32_t skip = ((std::int32_t{margin} * std::int32_t{v3.margin_slope}) + 16) >> 5;
+  return logit_mlp + skip;
+}
+#elif defined(__SSE4_1__)
+[[nodiscard]] inline __m128i hsum4_sse(__m128i r0, __m128i r1, __m128i r2, __m128i r3) noexcept {
+  const __m128i s01 = _mm_hadd_epi32(r0, r1);
+  const __m128i s23 = _mm_hadd_epi32(r2, r3);
+  return _mm_hadd_epi32(s01, s23);
+}
+
+template <int ShiftBits, int RoundConst>
+[[nodiscard]] inline __m128i screlu4_sse(__m128i pre) noexcept {
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i max_act = _mm_set1_epi32(256);
+  const __m128i shifted = _mm_srai_epi32(_mm_add_epi32(pre, _mm_set1_epi32(RoundConst)), ShiftBits);
+  const __m128i clamped = _mm_min_epi32(_mm_max_epi32(shifted, zero), max_act);
+  return _mm_srai_epi32(_mm_add_epi32(_mm_mullo_epi32(clamped, clamped), _mm_set1_epi32(128)), 8);
+}
+
+template <typename V3TablesType>
+[[nodiscard]] inline std::int32_t v3_mlp_forward_simd(
+    const V3TablesType& v3, const std::array<std::int16_t, kV3EmbeddingDim>& acc,
+    const V3BoardVector& bx, int ply, Score margin) noexcept {
+  const __m128i acc0 = _mm_load_si128(reinterpret_cast<const __m128i*>(acc.data()));
+  const __m128i acc1 = _mm_load_si128(reinterpret_cast<const __m128i*>(acc.data() + 8));
+  const __m128i bx0 = _mm_load_si128(reinterpret_cast<const __m128i*>(bx.data()));
+  const __m128i bx1 = _mm_load_si128(reinterpret_cast<const __m128i*>(bx.data() + 8));
+  const __m128i bx2 = _mm_load_si128(reinterpret_cast<const __m128i*>(bx.data() + 16));
+  const __m128i bx3 = _mm_load_si128(reinterpret_cast<const __m128i*>(bx.data() + 24));
+  const __m128i bx4 = _mm_load_si128(reinterpret_cast<const __m128i*>(bx.data() + 32));
+  const auto& b1 = v3.b1_ply[static_cast<std::size_t>(ply)];
+  const __m128i c64 = _mm_set1_epi32(64);
+
+  const auto layer1_four = [&](std::size_t base) noexcept -> __m128i {
+    const auto dot_line = [&](std::size_t u) noexcept -> __m128i {
+      const std::int16_t* row = v3.w1_line[u].data();
+      return _mm_add_epi32(
+          _mm_madd_epi16(acc0, _mm_load_si128(reinterpret_cast<const __m128i*>(row))),
+          _mm_madd_epi16(acc1, _mm_load_si128(reinterpret_cast<const __m128i*>(row + 8))));
+    };
+    const __m128i hl = _mm_srai_epi32(
+        _mm_add_epi32(
+            hsum4_sse(dot_line(base), dot_line(base + 1), dot_line(base + 2), dot_line(base + 3)),
+            c64),
+        7);
+
+    const auto dot_board = [&](std::size_t u) noexcept -> __m128i {
+      const std::int16_t* row = v3.w1_board[u].data();
+      __m128i s = _mm_add_epi32(
+          _mm_madd_epi16(bx0, _mm_load_si128(reinterpret_cast<const __m128i*>(row))),
+          _mm_madd_epi16(bx1, _mm_load_si128(reinterpret_cast<const __m128i*>(row + 8))));
+      s = _mm_add_epi32(
+          s, _mm_add_epi32(
+                 _mm_madd_epi16(bx2, _mm_load_si128(reinterpret_cast<const __m128i*>(row + 16))),
+                 _mm_madd_epi16(bx3, _mm_load_si128(reinterpret_cast<const __m128i*>(row + 24)))));
+      return _mm_add_epi32(
+          s, _mm_madd_epi16(bx4, _mm_load_si128(reinterpret_cast<const __m128i*>(row + 32))));
+    };
+    const __m128i hb =
+        hsum4_sse(dot_board(base), dot_board(base + 1), dot_board(base + 2), dot_board(base + 3));
+    const __m128i bias = _mm_load_si128(reinterpret_cast<const __m128i*>(b1.data() + base));
+    return screlu4_sse<4, 8>(_mm_add_epi32(_mm_add_epi32(hl, hb), bias));
+  };
+
+  alignas(32) std::array<std::int16_t, kV3Hidden1> a1{};
+  for (std::size_t u = 0; u < kV3Hidden1; u += 8) {
+    _mm_store_si128(reinterpret_cast<__m128i*>(a1.data() + u),
+                    _mm_packs_epi32(layer1_four(u), layer1_four(u + 4)));
+  }
+
+  std::array<__m128i, 8> a1v{};
+  for (std::size_t i = 0; i < 8; ++i) {
+    a1v[i] = _mm_load_si128(reinterpret_cast<const __m128i*>(a1.data() + (8 * i)));
+  }
+
+  const auto layer2_four = [&](std::size_t base) noexcept -> __m128i {
+    const auto dot_h1 = [&](std::size_t u) noexcept -> __m128i {
+      const std::int16_t* row = v3.w2[u].data();
+      __m128i s0 = _mm_add_epi32(
+          _mm_madd_epi16(a1v[0], _mm_load_si128(reinterpret_cast<const __m128i*>(row))),
+          _mm_madd_epi16(a1v[1], _mm_load_si128(reinterpret_cast<const __m128i*>(row + 8))));
+      __m128i s1 = _mm_add_epi32(
+          _mm_madd_epi16(a1v[2], _mm_load_si128(reinterpret_cast<const __m128i*>(row + 16))),
+          _mm_madd_epi16(a1v[3], _mm_load_si128(reinterpret_cast<const __m128i*>(row + 24))));
+      __m128i s2 = _mm_add_epi32(
+          _mm_madd_epi16(a1v[4], _mm_load_si128(reinterpret_cast<const __m128i*>(row + 32))),
+          _mm_madd_epi16(a1v[5], _mm_load_si128(reinterpret_cast<const __m128i*>(row + 40))));
+      __m128i s3 = _mm_add_epi32(
+          _mm_madd_epi16(a1v[6], _mm_load_si128(reinterpret_cast<const __m128i*>(row + 48))),
+          _mm_madd_epi16(a1v[7], _mm_load_si128(reinterpret_cast<const __m128i*>(row + 56))));
+      return _mm_add_epi32(_mm_add_epi32(s0, s1), _mm_add_epi32(s2, s3));
+    };
+    const __m128i sum =
+        hsum4_sse(dot_h1(base), dot_h1(base + 1), dot_h1(base + 2), dot_h1(base + 3));
+    const __m128i bias = _mm_load_si128(reinterpret_cast<const __m128i*>(v3.b2.data() + base));
+    return screlu4_sse<10, 512>(_mm_add_epi32(sum, bias));
+  };
+
+  alignas(32) std::array<std::int16_t, kV3Hidden2> a2{};
+  for (std::size_t u = 0; u < kV3Hidden2; u += 8) {
+    _mm_store_si128(reinterpret_cast<__m128i*>(a2.data() + u),
+                    _mm_packs_epi32(layer2_four(u), layer2_four(u + 4)));
+  }
+
+  __m128i os = _mm_add_epi32(
+      _mm_madd_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(a2.data())),
+                     _mm_load_si128(reinterpret_cast<const __m128i*>(v3.w3.data()))),
+      _mm_madd_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(a2.data() + 8)),
+                     _mm_load_si128(reinterpret_cast<const __m128i*>(v3.w3.data() + 8))));
+  os = _mm_add_epi32(
+      os, _mm_add_epi32(
+              _mm_madd_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(a2.data() + 16)),
+                             _mm_load_si128(reinterpret_cast<const __m128i*>(v3.w3.data() + 16))),
+              _mm_madd_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(a2.data() + 24)),
+                             _mm_load_si128(reinterpret_cast<const __m128i*>(v3.w3.data() + 24)))));
+  os = _mm_hadd_epi32(os, os);
+  os = _mm_hadd_epi32(os, os);
+  const std::int32_t out = v3.b3 + _mm_cvtsi128_si32(os);
+  const std::int32_t logit_mlp = (out + 128) >> 8;
+  const std::int32_t skip = ((std::int32_t{margin} * std::int32_t{v3.margin_slope}) + 16) >> 5;
+  return logit_mlp + skip;
+}
+#else
+template <typename V3TablesType>
+[[nodiscard]] inline std::int32_t v3_mlp_forward_simd(
+    const V3TablesType& v3, const std::array<std::int16_t, kV3EmbeddingDim>& acc,
+    const V3BoardVector& bx, int ply, Score margin) noexcept {
+  return v3_mlp_forward_portable(v3, acc, bx, ply, margin);
+}
+#endif
+// NOLINTEND(portability-simd-intrinsics)
 
 }  // namespace
 
@@ -1006,6 +1592,39 @@ MctsNet::MctsNet(std::string sha256, minimax::NetMetadata metadata,
       }
     }
   }
+  if (parameters_.value_nnue.has_value()) {
+    const ValueNnueParameters& nnue = *parameters_.value_nnue;
+    tables_.v3 = std::make_unique<V3Tables>();
+    V3Tables& v3 = *tables_.v3;
+    for (std::size_t pattern = 0; pattern < kLinePatternCount; ++pattern) {
+      const std::size_t orbit_base = std::size_t{kLinePatternOrbits[pattern]} * kV3EmbeddingDim;
+      for (std::size_t d = 0; d < kV3EmbeddingDim; ++d) {
+        v3.line_emb_by_pattern[pattern][d] = nnue.line_emb[orbit_base + d];
+      }
+    }
+    for (std::size_t u = 0; u < kV3Hidden1; ++u) {
+      for (std::size_t d = 0; d < kV3EmbeddingDim; ++d) {
+        v3.w1_line[u][d] = nnue.w1_line[(u * kV3EmbeddingDim) + d];
+      }
+      for (std::size_t f = 0; f < kV3BoardFeatureCount; ++f) {
+        v3.w1_board[u][f] = nnue.w1_board[(u * kV3BoardFeatureCount) + f];
+      }
+    }
+    for (std::size_t ply = 0; ply < kValuePlyCount; ++ply) {
+      for (std::size_t u = 0; u < kV3Hidden1; ++u) {
+        v3.b1_ply[ply][u] = nnue.b1_ply[(ply * kV3Hidden1) + u];
+      }
+    }
+    for (std::size_t u = 0; u < kV3Hidden2; ++u) {
+      for (std::size_t k = 0; k < kV3Hidden1; ++k) {
+        v3.w2[u][k] = nnue.w2[(u * kV3Hidden1) + k];
+      }
+    }
+    v3.b2 = nnue.b2;
+    v3.w3 = nnue.w3;
+    v3.b3 = nnue.b3;
+    v3.margin_slope = nnue.margin_slope;
+  }
 }
 
 std::string_view MctsNet::name() const noexcept { return metadata_value("name"); }
@@ -1020,6 +1639,7 @@ void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput>
                        int handicap_half_points) const {
   assert(positions.size() == outputs.size());
   assert(std::abs(handicap_half_points) <= kLargestNetHandicapHalfPoints);
+  const bool value_nnue = tables_.v3 != nullptr;
   const bool value_patterns = parameters_.value_patterns.has_value();
   const bool policy_patterns = parameters_.policy_patterns.has_value();
   for (std::size_t index = 0; index < positions.size(); ++index) {
@@ -1038,6 +1658,46 @@ void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput>
     const Score own_w = parameters_.own_gain[phase];
     const Score opp_w = parameters_.opponent_gain[phase];
     const bool is_p1 = stm == Player::kOne;
+    if (value_nnue) {
+      alignas(32) std::array<std::uint8_t, 64> own_gains{};
+      alignas(32) std::array<std::uint8_t, 64> opp_gains{};
+      minimax::SquareGains own_sq{};
+      minimax::SquareGains opp_sq{};
+      PolicyLineOffsets policy_lines;
+      alignas(32) std::array<std::int16_t, kV3EmbeddingDim> acc{};
+      static_cast<void>(scan_all_lines<false, false, true, true>(
+          own, opp, 0, 0, static_cast<const LineWeightPair*>(nullptr), own_gains, opp_gains,
+          &policy_lines, &tables_.v3->line_emb_by_pattern, &acc));
+      for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
+        const int square = std::countr_zero(squares);
+        const auto sq = static_cast<std::size_t>(square);
+        const ScoreByPlayer gains = position.score_gains_unchecked(square);
+        const Score own_g = is_p1 ? gains.player_one : gains.player_two;
+        const Score opp_g = is_p1 ? gains.player_two : gains.player_one;
+        const auto own_u8 = static_cast<std::uint8_t>(own_g);
+        const auto opp_u8 = static_cast<std::uint8_t>(opp_g);
+        own_gains[sq] = own_u8;
+        opp_gains[sq] = opp_u8;
+        own_sq[sq] = own_u8;
+        opp_sq[sq] = opp_u8;
+        output.policy_logits[sq] =
+            sq_class[sq] + (own_w * own_g) + (opp_w * opp_g) +
+            policy_line_sum(tables_.policy_line.data() + (phase * kPolicyLinePhaseSize),
+                            policy_lines, sq);
+      }
+      const int legal_count = kCellCount - ply;
+      const RankedGains own_ranked = rank_gains_simd(own_gains, legal_moves, legal_count);
+      const RankedGains opponent_ranked = rank_gains_simd(opp_gains, legal_moves, legal_count);
+      const auto opp_best_sq =
+          static_cast<std::size_t>(std::countr_zero(opponent_ranked.best_moves));
+      const minimax::RankingFeatures ranking = minimax::ranking_features(own_sq, opp_sq);
+      alignas(32) V3BoardVector bx{};
+      fill_v3_board_features(own_ranked, opponent_ranked, legal_moves, own_gains[opp_best_sq],
+                             ranking, margin, bx);
+      output.value_logit = v3_mlp_forward_simd(*tables_.v3, acc, bx, ply, margin);
+      outputs[index] = output;
+      continue;
+    }
     const auto with_value_patterns = [&]<bool PolicyPatterns>() {
       const Bracket lines = bracket(kLineKnots, ply);
       alignas(32) std::array<std::uint8_t, 64> own_gains{};
@@ -1187,11 +1847,101 @@ template <typename Tables>
                                        handicap_half_points, parameters, tables, out);
 }
 
+// mcts-v3's leaf, out of line, keeping mcts-v0/v1/v2's code generation unchanged.
+template <bool WithPolicy, typename Tables>
+[[gnu::noinline]] void evaluate_leaf_v3(Bitboard player_one, Bitboard player_two,
+                                        Player side_to_move, int ply, int handicap_half_points,
+                                        const MctsNetParameters& parameters, const Tables& tables,
+                                        LeafEvaluation& out) noexcept {
+  const Bitboard legal_moves = kBoardMask & ~(player_one | player_two);
+  assert(legal_moves != 0);
+  const bool is_p1 = side_to_move == Player::kOne;
+  const Bitboard own = is_p1 ? player_one : player_two;
+  const Bitboard opp = is_p1 ? player_two : player_one;
+  const PiecesScore own_s = score_and_singletons(own);
+  const PiecesScore opp_s = score_and_singletons(opp);
+  const Score margin =
+      (2 * (own_s.total - opp_s.total)) + (is_p1 ? -handicap_half_points : handicap_half_points);
+
+  alignas(32) std::array<std::uint8_t, 64> own_gains{};
+  alignas(32) std::array<std::uint8_t, 64> opp_gains{};
+  PolicyLineOffsets policy_lines;
+  alignas(32) std::array<std::int16_t, kV3EmbeddingDim> acc{};
+  static_cast<void>(scan_all_lines<false, true, WithPolicy, true>(
+      own, opp, own_s.singletons, opp_s.singletons, static_cast<const void*>(nullptr), own_gains,
+      opp_gains, WithPolicy ? &policy_lines : nullptr, &tables.v3->line_emb_by_pattern, &acc));
+
+  minimax::SquareGains own_sq{};
+  minimax::SquareGains opp_sq{};
+  std::size_t move_count = 0;
+  if constexpr (WithPolicy) {
+    const std::size_t phase = phase_of_ply(ply);
+    const auto& sq_class = tables.square_class[phase];
+    const Score own_w = parameters.own_gain[phase];
+    const Score opp_w = parameters.opponent_gain[phase];
+    const std::int16_t* policy_weights = tables.policy_line.data() + (phase * kPolicyLinePhaseSize);
+    std::array<std::int32_t, kCellCount> logits;
+    std::int32_t highest = std::numeric_limits<std::int32_t>::min();
+    for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
+      const int square = std::countr_zero(squares);
+      const auto sq = static_cast<std::size_t>(square);
+      const std::uint8_t own_u8 = own_gains[sq] == 0 ? 1 : own_gains[sq];
+      const std::uint8_t opp_u8 = opp_gains[sq] == 0 ? 1 : opp_gains[sq];
+      own_sq[sq] = own_u8;
+      opp_sq[sq] = opp_u8;
+      const Score own_g = own_u8;
+      const Score opp_g = opp_u8;
+      const std::int32_t logit = sq_class[sq] + (own_w * own_g) + (opp_w * opp_g) +
+                                 policy_line_sum(policy_weights, policy_lines, sq);
+      out.moves[move_count] = static_cast<std::uint8_t>(square);
+      logits[move_count] = logit;
+      highest = std::max(highest, logit);
+      ++move_count;
+    }
+    std::array<double, kCellCount> weights;
+    double total = 0.0;
+    for (std::size_t i = 0; i < move_count; ++i) {
+      const double w = exp_neg_logit(std::int64_t{highest} - std::int64_t{logits[i]});
+      weights[i] = w;
+      total += w;
+    }
+    normalize_priors(weights, move_count, total, out.priors);
+  } else {
+    for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
+      const auto sq = static_cast<std::size_t>(std::countr_zero(squares));
+      own_sq[sq] = own_gains[sq] == 0 ? 1 : own_gains[sq];
+      opp_sq[sq] = opp_gains[sq] == 0 ? 1 : opp_gains[sq];
+    }
+  }
+  out.move_count = move_count;
+
+  const int legal_count = kCellCount - ply;
+  const RankedGains own_ranked = rank_gains_simd(own_gains, legal_moves, legal_count);
+  const RankedGains opponent_ranked = rank_gains_simd(opp_gains, legal_moves, legal_count);
+  const auto opp_best_sq = static_cast<std::size_t>(std::countr_zero(opponent_ranked.best_moves));
+  const Score own_at_best = own_gains[opp_best_sq] == 0 ? 1 : own_gains[opp_best_sq];
+  const minimax::RankingFeatures ranking = minimax::ranking_features(own_sq, opp_sq);
+  alignas(32) V3BoardVector bx{};
+  fill_v3_board_features(own_ranked, opponent_ranked, legal_moves, own_at_best, ranking, margin,
+                         bx);
+  out.value_logit = v3_mlp_forward_simd(*tables.v3, acc, bx, ply, margin);
+}
+
 }  // namespace
 
 void MctsNet::evaluate_leaf(Bitboard player_one, Bitboard player_two, Player side_to_move, int ply,
                             int handicap_half_points, bool with_policy,
                             LeafEvaluation& out) const noexcept {
+  if (tables_.v3 != nullptr) {
+    if (with_policy) [[likely]] {
+      evaluate_leaf_v3<true>(player_one, player_two, side_to_move, ply, handicap_half_points,
+                             parameters_, tables_, out);
+    } else {
+      evaluate_leaf_v3<false>(player_one, player_two, side_to_move, ply, handicap_half_points,
+                              parameters_, tables_, out);
+    }
+    return;
+  }
   if (parameters_.value_patterns.has_value()) {
     if (with_policy) [[likely]] {
       if (parameters_.policy_patterns.has_value()) {
@@ -1212,6 +1962,98 @@ void MctsNet::evaluate_leaf(Bitboard player_one, Bitboard player_two, Player sid
     evaluate_leaf_impl<false, false, false>(player_one, player_two, side_to_move, ply,
                                             handicap_half_points, parameters_, tables_, out);
   }
+}
+
+std::int32_t evaluate_v3_value_portable(const MctsNet& net, const Position& position,
+                                        int handicap_half_points) noexcept {
+  assert(net.parameters().value_nnue.has_value());
+  assert(std::abs(handicap_half_points) <= kLargestNetHandicapHalfPoints);
+  if (!net.parameters().value_nnue.has_value()) {
+    return 0;
+  }
+  const ValueNnueParameters& nnue = *net.parameters().value_nnue;
+  const Bitboard legal_moves = position.legal_moves();
+  assert(legal_moves != 0);
+  const int ply = position.ply();
+  const Player stm = position.side_to_move();
+  const bool is_p1 = stm == Player::kOne;
+  const Bitboard own = position.board().bits(stm);
+  const Bitboard opp = position.board().bits(opponent(stm));
+  const Score margin = side_to_move_margin(position, handicap_half_points);
+
+  std::array<std::int16_t, kV3EmbeddingDim> acc{};
+  for (const ScoringLine& line : kScoringLines) {
+    int code = 0;
+    int place_weight = 1;
+    for (std::uint8_t i = 0; i < line.length; ++i) {
+      const Bitboard bit = Bitboard{1} << line.cells[i];
+      const int digit = (own & bit) != 0 ? 1 : ((opp & bit) != 0 ? 2 : 0);
+      code += digit * place_weight;
+      place_weight *= 3;
+    }
+    const std::size_t pattern = kFirstPatterns[line.length] + static_cast<std::size_t>(code);
+    const std::size_t orbit_base = std::size_t{kLinePatternOrbits[pattern]} * kV3EmbeddingDim;
+    for (std::size_t d = 0; d < kV3EmbeddingDim; ++d) {
+      acc[d] = static_cast<std::int16_t>(acc[d] + nnue.line_emb[orbit_base + d]);
+    }
+  }
+
+  alignas(32) std::array<std::uint8_t, 64> own_gains{};
+  alignas(32) std::array<std::uint8_t, 64> opp_gains{};
+  minimax::SquareGains own_sq{};
+  minimax::SquareGains opp_sq{};
+  for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
+    const int square = std::countr_zero(squares);
+    const auto sq = static_cast<std::size_t>(square);
+    const ScoreByPlayer gains = position.score_gains_unchecked(square);
+    const auto own_u8 = static_cast<std::uint8_t>(is_p1 ? gains.player_one : gains.player_two);
+    const auto opp_u8 = static_cast<std::uint8_t>(is_p1 ? gains.player_two : gains.player_one);
+    own_gains[sq] = own_u8;
+    opp_gains[sq] = opp_u8;
+    own_sq[sq] = own_u8;
+    opp_sq[sq] = opp_u8;
+  }
+  const int legal_count = kCellCount - ply;
+  const RankedGains own_ranked = rank_gains_simd(own_gains, legal_moves, legal_count);
+  const RankedGains opponent_ranked = rank_gains_simd(opp_gains, legal_moves, legal_count);
+  const auto opp_best_sq = static_cast<std::size_t>(std::countr_zero(opponent_ranked.best_moves));
+  const minimax::RankingFeatures ranking = minimax::ranking_features_portable(own_sq, opp_sq);
+  V3BoardVector bx{};
+  fill_v3_board_features(own_ranked, opponent_ranked, legal_moves, own_gains[opp_best_sq], ranking,
+                         margin, bx);
+
+  // Portable MLP directly from ValueNnueParameters (independent of V3Tables).
+  std::array<std::int16_t, kV3Hidden1> a1{};
+  const std::size_t b1_base = static_cast<std::size_t>(ply) * kV3Hidden1;
+  for (std::size_t u = 0; u < kV3Hidden1; ++u) {
+    std::int32_t hl = 0;
+    for (std::size_t d = 0; d < kV3EmbeddingDim; ++d) {
+      hl += std::int32_t{acc[d]} * std::int32_t{nnue.w1_line[(u * kV3EmbeddingDim) + d]};
+    }
+    std::int32_t hb = 0;
+    for (std::size_t f = 0; f < kV3BoardFeatureCount; ++f) {
+      hb += std::int32_t{bx[f]} * std::int32_t{nnue.w1_board[(u * kV3BoardFeatureCount) + f]};
+    }
+    const std::int32_t pre = ((hl + 64) >> 7) + hb + nnue.b1_ply[b1_base + u];
+    const std::int32_t c = std::clamp((pre + 8) >> 4, 0, 256);
+    a1[u] = static_cast<std::int16_t>(((c * c) + 128) >> 8);
+  }
+  std::array<std::int16_t, kV3Hidden2> a2{};
+  for (std::size_t u = 0; u < kV3Hidden2; ++u) {
+    std::int32_t pre = nnue.b2[u];
+    for (std::size_t k = 0; k < kV3Hidden1; ++k) {
+      pre += std::int32_t{a1[k]} * std::int32_t{nnue.w2[(u * kV3Hidden1) + k]};
+    }
+    const std::int32_t c = std::clamp((pre + 512) >> 10, 0, 256);
+    a2[u] = static_cast<std::int16_t>(((c * c) + 128) >> 8);
+  }
+  std::int32_t out = nnue.b3;
+  for (std::size_t k = 0; k < kV3Hidden2; ++k) {
+    out += std::int32_t{a2[k]} * std::int32_t{nnue.w3[k]};
+  }
+  const std::int32_t logit_mlp = (out + 128) >> 8;
+  const std::int32_t skip = ((std::int32_t{margin} * std::int32_t{nnue.margin_slope}) + 16) >> 5;
+  return logit_mlp + skip;
 }
 
 Score side_to_move_margin(const Position& position, int handicap_half_points) noexcept {
@@ -1270,12 +2112,14 @@ std::expected<std::shared_ptr<const MctsNet>, std::string> try_parse_mcts_net(
                    std::to_string(kLogitFractionalBits) + " fractional bits; the file has " +
                    std::to_string(header->fractional_bits)};
   }
+  const bool value_nnue = header->design == kMctsV3Design;
   const bool policy_patterns = header->design == kMctsV2Design;
   const bool value_patterns = policy_patterns || header->design == kMctsV1Design;
   const std::span<const std::uint32_t> table_sizes =
-      policy_patterns  ? std::span<const std::uint32_t>{kV2TableSizes}
-      : value_patterns ? std::span<const std::uint32_t>{kV1TableSizes}
-                       : std::span<const std::uint32_t>{kV0TableSizes};
+      value_nnue        ? std::span<const std::uint32_t>{kV3TableSizes}
+      : policy_patterns ? std::span<const std::uint32_t>{kV2TableSizes}
+      : value_patterns  ? std::span<const std::uint32_t>{kV1TableSizes}
+                        : std::span<const std::uint32_t>{kV0TableSizes};
   if (!std::ranges::equal(header->table_sizes, table_sizes)) {
     return Failure{"net table sizes do not match design " + header->design};
   }
@@ -1283,7 +2127,8 @@ std::expected<std::shared_ptr<const MctsNet>, std::string> try_parse_mcts_net(
   const std::span<const std::uint8_t> body = minimax::net_container::body(bytes);
   Reader reader{body};
   static_cast<void>(reader.take(header->header_bytes));
-  const MctsNetParameters parameters = read_parameters(reader, value_patterns, policy_patterns);
+  const MctsNetParameters parameters =
+      read_parameters(reader, value_patterns, policy_patterns, value_nnue);
   std::expected<minimax::NetMetadata, std::string> metadata =
       minimax::net_container::read_metadata(reader, body.size(), *header);
   if (!metadata.has_value()) {
@@ -1312,15 +2157,18 @@ const std::shared_ptr<const MctsNet>& built_in_net() {
 std::vector<std::uint8_t> serialize_mcts_net(const minimax::NetMetadata& metadata,
                                              const MctsNetParameters& parameters) {
   Writer writer;
+  const bool value_nnue = parameters.value_nnue.has_value();
   const bool value_patterns = parameters.value_patterns.has_value();
   const bool policy_patterns = parameters.policy_patterns.has_value();
-  const std::string_view design = policy_patterns  ? kMctsV2Design
-                                  : value_patterns ? kMctsV1Design
-                                                   : kMctsV0Design;
+  const std::string_view design = value_nnue        ? kMctsV3Design
+                                  : policy_patterns ? kMctsV2Design
+                                  : value_patterns  ? kMctsV1Design
+                                                    : kMctsV0Design;
   const std::span<const std::uint32_t> table_sizes =
-      policy_patterns  ? std::span<const std::uint32_t>{kV2TableSizes}
-      : value_patterns ? std::span<const std::uint32_t>{kV1TableSizes}
-                       : std::span<const std::uint32_t>{kV0TableSizes};
+      value_nnue        ? std::span<const std::uint32_t>{kV3TableSizes}
+      : policy_patterns ? std::span<const std::uint32_t>{kV2TableSizes}
+      : value_patterns  ? std::span<const std::uint32_t>{kV1TableSizes}
+                        : std::span<const std::uint32_t>{kV0TableSizes};
   minimax::net_container::write_header(
       writer, design, static_cast<std::uint32_t>(kLogitFractionalBits), table_sizes, metadata);
   for (const std::int16_t value : parameters.square_class) {
@@ -1331,6 +2179,42 @@ std::vector<std::uint8_t> serialize_mcts_net(const minimax::NetMetadata& metadat
   }
   for (const std::int16_t value : parameters.opponent_gain) {
     writer.i16(value);
+  }
+  if (value_nnue) {
+    if (policy_patterns) {
+      for (const std::int16_t value : parameters.policy_patterns->line) {
+        writer.i16(value);
+      }
+    } else {
+      for (std::size_t i = 0; i < kPolicyLineWeightCount; ++i) {
+        writer.i16(0);
+      }
+    }
+    const ValueNnueParameters& nnue = *parameters.value_nnue;
+    for (const std::int16_t value : nnue.line_emb) {
+      writer.i16(value);
+    }
+    for (const std::int16_t value : nnue.w1_line) {
+      writer.i16(value);
+    }
+    for (const std::int16_t value : nnue.w1_board) {
+      writer.i16(value);
+    }
+    for (const std::int32_t value : nnue.b1_ply) {
+      writer.i32(value);
+    }
+    for (const std::int16_t value : nnue.w2) {
+      writer.i16(value);
+    }
+    for (const std::int32_t value : nnue.b2) {
+      writer.i32(value);
+    }
+    for (const std::int16_t value : nnue.w3) {
+      writer.i16(value);
+    }
+    writer.i32(nnue.b3);
+    writer.i16(nnue.margin_slope);
+    return minimax::net_container::finish(writer, metadata);
   }
   for (const std::int32_t value : parameters.value_intercept) {
     writer.i32(value);

@@ -4,6 +4,40 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-16: what value head should `mcts-v3` use?
+
+An exact-integer SIMD NNUE (`16`-dim line embeddings summed over the 36 scoring lines + 19 gain
+summaries + 12 `pattern-gain-v2` ranking features + 3 clamped margin bands `±16/±48/±128` →
+`64 → 32 → 1` SCReLU with per-ply `b1` bias + non-negative linear margin skip, 35.9k value weights,
+61,001 total with `mcts-v2`'s policy). Offline probes on the RX 6800 XT GPU (`build/mcts-v3-probe/`)
+compared linear `mcts-v2`, a gain-layer residual, feature MLPs, and line-embedding NNUEs on `mcts3`
+and on the union of `mcts3` and mixed-start games (`mixed`), against the 461k-parameter 6-block CNN
+from 2026-12-15 (`build/mcts-capacity/`):
+
+- **Trained on `mcts3` alone:** `mcts-v2` linear scored `0.2044` value log loss on `mcts3/test` and
+  `0.2431` OOD on `mixed/test`; the 461k CNN scored `0.2012`; `mcts-v3` (`nnue16-64x32-screlu`)
+  scored **`0.1971`** on `mcts3/test` (ECE `0.0038` vs `mcts4/g000`'s `0.0051`) and **`0.1659`** OOD
+  on `mixed/test`.
+- **Trained on `mcts3 + mixed` union:** `mcts-v2` linear degraded to `0.2152` on `mcts3/test` and
+  `0.1237` on `mixed/test`; the 461k CNN scored `0.2211` / `0.1108`; `mcts-v3` scored **`0.2016`** /
+  **`0.0948`**, removing the mixed-distribution degradation that limited linear value heads.
+- **Ablations:** adding the 12 `pattern-gain-v2` ranking features improved `mcts3/test` by `~0.003`;
+  SCReLU (`clamp(x, 0, 1)^2`) slightly beat ReLU and avoids float `tanh`/`exp`; `emb_dim = 16` with
+  `64 × 32` beat `8`/`32 × 16` and matched `32`; clamping the MLP's margin inputs (`±16, ±48, ±128`)
+  and adding a non-negative linear skip keeps extreme handicaps (`±500` to `±1000` half-points)
+  strictly monotonic.
+- **Exact fixed-point quantization (`int16`/`int32`):** folding standardization and `ply_emb → 64`
+  into `w1_board` and `b1_ply` with scales `Q_EMB = 2^10`, `Q_W1L = 2^9`, `Q_W1B = 2^12`,
+  `Q_H1 = 2^12`, `Q_A = 2^8`, `Q_W2 = Q_W3 = 2^10` produced 0 clipped weights and `+0.000009` log
+  loss delta (`0.197339 → 0.197348`) with compile-time proven `int32` overflow safety.
+- **Native speed (release build, 1,000 reference positions):** `poe2_mcts_infer` runs `mcts-v3` in
+  `309 ns/pos` (`3.24M pos/s`) vs `204 ns/pos` for `mcts-v2` (`+105 ns/pos`), ~7% of a 1,560 ns PUCT
+  simulation, with zero impact on `mcts-v0`–`mcts-v2` (`mcts-v1` `194 ns/pos`, `mcts-v2` `204 ns/pos`).
+
+Conclusion: `mcts-v3` removes the value bottleneck at ~1.5× raw inference cost (~7% PUCT search
+overhead) while keeping exact cross-platform integer determinism (AVX2, SSE4.1, WASM `simd128`,
+portable C++, Python). Production training and gating wait for the next MCTS training run.
+
 ## 2026-12-16: which PUCT constants should `poe2_mcts` search with?
 
 A first-play reduction of 0.2, with `c` kept at 1. Each setting played 0.21.0's defaults (`--puct 1

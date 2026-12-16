@@ -17,6 +17,7 @@ on:
       - 'engines/**'
       - 'game/**'
       - 'tests/fixtures/nets/**'
+      - 'tests/fixtures/mcts-nets/mcts-v3/**'
       - 'wasm/**'
   pull_request:
     paths:
@@ -31,6 +32,7 @@ on:
       - 'engines/**'
       - 'game/**'
       - 'tests/fixtures/nets/**'
+      - 'tests/fixtures/mcts-nets/mcts-v3/**'
       - 'wasm/**'
   workflow_dispatch:
 

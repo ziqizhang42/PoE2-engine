@@ -1,4 +1,4 @@
-"""Read and write MCTS nets of designs mcts-v0, mcts-v1, and mcts-v2, and compute their outputs
+"""Read and write MCTS nets of designs mcts-v0 through mcts-v3, and compute their outputs
 from the rules."""
 
 from __future__ import annotations
@@ -23,7 +23,13 @@ from .net_file import (
     encode_metadata,
 )
 from .patterns import REVERSAL_ORBIT_COUNT, REVERSAL_ORBITS
-from .summaries import GAIN_SUMMARY_NAMES, OCCUPIED_GAIN, gain_summaries
+from .summaries import (
+    GAIN_SUMMARY_NAMES,
+    OCCUPIED_GAIN,
+    RANKING_FEATURE_NAMES,
+    gain_summaries,
+    ranking_features,
+)
 
 MCTS_V0_DESIGN = "mcts-v0"
 # mcts-v0 plus a value that reads the patterns of stones on the scoring lines and summaries of
@@ -32,7 +38,12 @@ MCTS_V1_DESIGN = "mcts-v1"
 # mcts-v1 plus a policy that reads, for each empty square, the pattern of stones on each scoring
 # line through it and the square's place on that line.
 MCTS_V2_DESIGN = "mcts-v2"
-MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN, MCTS_V2_DESIGN)
+# mcts-v2's policy plus an exact-integer NNUE value head (16-dim line-pattern embeddings summed
+# over the 36 scoring lines, 19 gain summaries, 12 ranking features, 3 clamped margin bands, a
+# 50 -> 64 -> 32 -> 1 SCReLU MLP with per-ply first-layer bias, and a non-negative linear margin
+# skip).
+MCTS_V3_DESIGN = "mcts-v3"
+MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN, MCTS_V2_DESIGN, MCTS_V3_DESIGN)
 # Logits count 2^-10.
 FRACTIONAL_BITS = 10
 LOGIT_SCALE = 1 << FRACTIONAL_BITS
@@ -54,39 +65,109 @@ GAIN_SUMMARY_COUNT = len(GAIN_SUMMARY_NAMES)
 # Patterns of a scoring line with one empty square marked, a marked pattern and its reverse as one
 # (policy_line_classes).
 POLICY_LINE_CLASS_COUNT = 3573
+# mcts-v3 NNUE value head dimensions, fixed-point scales, and validation bounds.
+V3_EMBEDDING_DIM = 16
+V3_RANKING_FEATURE_COUNT = len(RANKING_FEATURE_NAMES)
+V3_MARGIN_BAND_COUNT = 3
+V3_BOARD_FEATURE_COUNT = GAIN_SUMMARY_COUNT + V3_RANKING_FEATURE_COUNT + V3_MARGIN_BAND_COUNT
+V3_HIDDEN1 = 64
+V3_HIDDEN2 = 32
+V3_MAX_LINE_EMBEDDING = 900
+V3_MAX_W1_LINE = 4096
+V3_MAX_HIDDEN_BIAS = 1 << 26
+V3_EMB_SCALE = 1 << 10
+V3_W1_LINE_SCALE = 1 << 9
+V3_W1_BOARD_SCALE = 1 << 12
+V3_H1_SCALE = 1 << 12
+V3_ACT_SCALE = 1 << 8
+V3_W2_SCALE = 1 << 10
+V3_W3_SCALE = 1 << 10
 # Square-class weights (i16, phase-major), own-gain and opponent-gain weights (i16, by phase),
 # value intercepts (i32, by ply), and value slopes (i16, by ply); mcts-v1 adds line weights and
 # gain weights (i16, knot-major), and mcts-v2 policy line weights (i16, phase-major).
+# mcts-v3 stores mcts-v2's four policy tables followed by the nine NNUE value tables.
 V0_TABLE_SIZES = (PHASE_COUNT * SQUARE_CLASS_COUNT, PHASE_COUNT, PHASE_COUNT, CELL_COUNT,
                   CELL_COUNT)
 V1_TABLE_SIZES = V0_TABLE_SIZES + (len(LINE_KNOTS) * LINE_ORBIT_COUNT,
                                    len(GAIN_KNOTS) * GAIN_SUMMARY_COUNT)
 V2_TABLE_SIZES = V1_TABLE_SIZES + (PHASE_COUNT * POLICY_LINE_CLASS_COUNT,)
+V3_TABLE_SIZES = (
+    PHASE_COUNT * SQUARE_CLASS_COUNT,
+    PHASE_COUNT,
+    PHASE_COUNT,
+    PHASE_COUNT * POLICY_LINE_CLASS_COUNT,
+    LINE_ORBIT_COUNT * V3_EMBEDDING_DIM,
+    V3_HIDDEN1 * V3_EMBEDDING_DIM,
+    V3_HIDDEN1 * V3_BOARD_FEATURE_COUNT,
+    CELL_COUNT * V3_HIDDEN1,
+    V3_HIDDEN2 * V3_HIDDEN1,
+    V3_HIDDEN2,
+    V3_HIDDEN2,
+    1,
+    1,
+)
 TABLE_SIZES = {MCTS_V0_DESIGN: V0_TABLE_SIZES, MCTS_V1_DESIGN: V1_TABLE_SIZES,
-               MCTS_V2_DESIGN: V2_TABLE_SIZES}
-_TABLE_CODES = "hhhihhhh"
-_TABLE_LABELS = ("square-class weights", "own-gain weights", "opponent-gain weights",
-                 "value intercepts", "value slopes", "line weights", "gain weights",
-                 "policy line weights")
+               MCTS_V2_DESIGN: V2_TABLE_SIZES, MCTS_V3_DESIGN: V3_TABLE_SIZES}
+_V0_TO_V2_CODES = "hhhihhhh"
+_V3_TABLE_CODES = "hhhhhhhihihih"
+_TABLE_CODES_BY_DESIGN = {
+    MCTS_V0_DESIGN: _V0_TO_V2_CODES[:len(V0_TABLE_SIZES)],
+    MCTS_V1_DESIGN: _V0_TO_V2_CODES[:len(V1_TABLE_SIZES)],
+    MCTS_V2_DESIGN: _V0_TO_V2_CODES[:len(V2_TABLE_SIZES)],
+    MCTS_V3_DESIGN: _V3_TABLE_CODES,
+}
+_V0_TO_V2_LABELS = ("square-class weights", "own-gain weights", "opponent-gain weights",
+                    "value intercepts", "value slopes", "line weights", "gain weights",
+                    "policy line weights")
+_V3_TABLE_LABELS = ("square-class weights", "own-gain weights", "opponent-gain weights",
+                    "policy line weights", "line embeddings", "w1_line weights", "w1_board weights",
+                    "b1_ply biases", "w2 weights", "b2 biases", "w3 weights", "b3 bias",
+                    "margin slope")
+_TABLE_LABELS_BY_DESIGN = {
+    MCTS_V0_DESIGN: _V0_TO_V2_LABELS[:len(V0_TABLE_SIZES)],
+    MCTS_V1_DESIGN: _V0_TO_V2_LABELS[:len(V1_TABLE_SIZES)],
+    MCTS_V2_DESIGN: _V0_TO_V2_LABELS[:len(V2_TABLE_SIZES)],
+    MCTS_V3_DESIGN: _V3_TABLE_LABELS,
+}
+V3_TABLE_NAMES = ("square_class", "own_gain", "opponent_gain", "policy_line", "line_emb",
+                  "w1_line", "w1_board", "b1_ply", "w2", "b2", "w3", "b3", "margin_slope")
+_V3_NNUE_FIELDS = ("line_emb", "w1_line", "w1_board", "b1_ply", "w2", "b2", "w3", "b3",
+                   "margin_slope")
 _DIRECTIONS = ((0, 1), (1, 0), (1, 1), (1, -1))
 
 
 @dataclass(frozen=True)
 class MctsNetParameters:
     """Integer parameters of one MCTS net, in file order; mcts-v1 and mcts-v2 have line and gain
-    weights, and mcts-v2 alone policy line weights."""
+    weights, mcts-v2 and mcts-v3 have policy line weights, and mcts-v3 alone has NNUE value
+    tables."""
 
     square_class: tuple[int, ...]
     own_gain: tuple[int, ...]
     opponent_gain: tuple[int, ...]
-    value_intercept: tuple[int, ...]
-    value_slope: tuple[int, ...]
+    value_intercept: tuple[int, ...] = (0,) * CELL_COUNT
+    value_slope: tuple[int, ...] = (0,) * CELL_COUNT
     line: tuple[int, ...] | None = None
     gain: tuple[int, ...] | None = None
     policy_line: tuple[int, ...] | None = None
+    line_emb: tuple[int, ...] | None = None
+    w1_line: tuple[int, ...] | None = None
+    w1_board: tuple[int, ...] | None = None
+    b1_ply: tuple[int, ...] | None = None
+    w2: tuple[int, ...] | None = None
+    b2: tuple[int, ...] | None = None
+    w3: tuple[int, ...] | None = None
+    b3: tuple[int, ...] | None = None
+    margin_slope: tuple[int, ...] | None = None
+
+    @property
+    def _has_any_v3(self) -> bool:
+        return any(getattr(self, field) is not None for field in _V3_NNUE_FIELDS)
 
     @property
     def design(self) -> str:
+        if self._has_any_v3:
+            return MCTS_V3_DESIGN
         if self.policy_line is not None:
             return MCTS_V2_DESIGN
         return MCTS_V0_DESIGN if self.line is None else MCTS_V1_DESIGN
@@ -96,6 +177,9 @@ class MctsNetParameters:
         return sum(TABLE_SIZES[self.design])
 
     def tables(self) -> tuple[tuple[int, ...], ...]:
+        if self._has_any_v3:
+            assert self.policy_line is not None
+            return tuple(getattr(self, name) for name in V3_TABLE_NAMES)
         tables = (self.square_class, self.own_gain, self.opponent_gain, self.value_intercept,
                   self.value_slope)
         if self.line is None or self.gain is None:
@@ -154,13 +238,51 @@ def phase_of_ply(ply: int) -> int:
 
 
 def validate_parameters(parameters: MctsNetParameters) -> None:
+    if parameters._has_any_v3:
+        _require(all(getattr(parameters, field) is not None for field in _V3_NNUE_FIELDS),
+                 "an mcts-v3 net needs all nine NNUE value tables")
+        _require(parameters.line is None and parameters.gain is None,
+                 "an mcts-v3 net cannot also carry mcts-v1's line and gain weights")
+        _require(parameters.policy_line is not None,
+                 "an mcts-v3 net needs mcts-v2's policy line weights")
+        _require(parameters.value_intercept == (0,) * CELL_COUNT and
+                 parameters.value_slope == (0,) * CELL_COUNT,
+                 "an mcts-v3 net must leave value_intercept and value_slope at zero")
+        tables = parameters.tables()
+        codes = _TABLE_CODES_BY_DESIGN[MCTS_V3_DESIGN]
+        labels = _TABLE_LABELS_BY_DESIGN[MCTS_V3_DESIGN]
+        for values, size, label, code in zip(tables, V3_TABLE_SIZES, labels, codes, strict=True):
+            _require(len(values) == size, f"net {label} must contain {size} values")
+            _require(all(isinstance(value, int) and not isinstance(value, bool) for value in values),
+                     f"net {label} must be integers")
+            if code == "h":
+                _require(all(-(1 << 15) <= value < (1 << 15) for value in values),
+                         "net weights must fit int16")
+        assert parameters.line_emb is not None and parameters.w1_line is not None
+        assert parameters.b1_ply is not None and parameters.b2 is not None
+        assert parameters.b3 is not None and parameters.margin_slope is not None
+        _require(all(-V3_MAX_LINE_EMBEDDING <= v <= V3_MAX_LINE_EMBEDDING
+                     for v in parameters.line_emb),
+                 "mcts-v3 line embeddings must lie within +/-900")
+        _require(all(-V3_MAX_W1_LINE <= v <= V3_MAX_W1_LINE for v in parameters.w1_line),
+                 "mcts-v3 w1_line weights must lie within +/-4096")
+        _require(all(-MAXIMUM_VALUE_INTERCEPT <= v <= MAXIMUM_VALUE_INTERCEPT
+                     for v in parameters.b1_ply),
+                 "mcts-v3 b1_ply biases must lie within +/-2^24")
+        _require(all(-V3_MAX_HIDDEN_BIAS <= v <= V3_MAX_HIDDEN_BIAS for v in parameters.b2) and
+                 -V3_MAX_HIDDEN_BIAS <= parameters.b3[0] <= V3_MAX_HIDDEN_BIAS,
+                 "mcts-v3 hidden biases must lie within +/-2^26")
+        _require(parameters.margin_slope[0] >= 0, "mcts-v3 margin_slope must be non-negative")
+        return
+
     _require((parameters.line is None) == (parameters.gain is None),
              "an mcts-v1 net has both line and gain weights")
     _require(parameters.policy_line is None or parameters.line is not None,
              "an mcts-v2 net has mcts-v1's line and gain weights")
+    design = parameters.design
     tables = parameters.tables()
-    for values, size, label in zip(tables, TABLE_SIZES[parameters.design], _TABLE_LABELS,
-                                   strict=False):
+    for values, size, label in zip(tables, TABLE_SIZES[design], _TABLE_LABELS_BY_DESIGN[design],
+                                   strict=True):
         _require(len(values) == size, f"net {label} must contain {size} values")
         _require(all(isinstance(value, int) and not isinstance(value, bool) for value in values),
                  f"net {label} must be integers")
@@ -174,9 +296,11 @@ def validate_parameters(parameters: MctsNetParameters) -> None:
 def encode_mcts_net(parameters: MctsNetParameters, metadata: Mapping[str, str]) -> bytes:
     """Return the canonical bytes of an MCTS net file of the parameters' design."""
     validate_parameters(parameters)
-    sizes = TABLE_SIZES[parameters.design]
+    design_name = parameters.design
+    sizes = TABLE_SIZES[design_name]
+    codes = _TABLE_CODES_BY_DESIGN[design_name]
     metadata_bytes = encode_metadata(metadata)
-    design = parameters.design.encode()
+    design = design_name.encode()
     header = (MAGIC + struct.pack("<II", CONTAINER_VERSION,
                                   FIXED_HEADER_BYTES + 4 * len(sizes) + 4) +
               design + bytes(DESIGN_BYTES - len(design)) +
@@ -184,7 +308,7 @@ def encode_mcts_net(parameters: MctsNetParameters, metadata: Mapping[str, str]) 
               struct.pack(f"<{len(sizes)}I", *sizes) +
               struct.pack("<I", len(metadata_bytes)))
     tables = b"".join(struct.pack(f"<{len(table)}{code}", *table)
-                      for table, code in zip(parameters.tables(), _TABLE_CODES, strict=False))
+                      for table, code in zip(parameters.tables(), codes, strict=True))
     body = header + tables + metadata_bytes
     return body + hashlib.sha256(body).digest()
 
@@ -214,13 +338,16 @@ def decode_mcts_net(data: bytes) -> MctsNetFile:
     _require(tuple(sizes) == TABLE_SIZES[design], f"net table sizes do not match design {design}")
     offset = header_bytes
     tables = []
-    for size, code in zip(sizes, _TABLE_CODES, strict=False):
+    for size, code in zip(sizes, _TABLE_CODES_BY_DESIGN[design], strict=True):
         width = struct.calcsize(code)
         _require(offset + size * width <= len(body), "net file is truncated")
         tables.append(tuple(struct.unpack_from(f"<{size}{code}", body, offset)))
         offset += size * width
     _require(offset + metadata_size == len(body), "net file size does not match its header")
-    parameters = MctsNetParameters(*tables)
+    if design == MCTS_V3_DESIGN:
+        parameters = MctsNetParameters(**dict(zip(V3_TABLE_NAMES, tables, strict=True)))
+    else:
+        parameters = MctsNetParameters(*tables)
     validate_parameters(parameters)
     return MctsNetFile(design=design, parameters=parameters,
                        metadata=decode_metadata(body[offset:]),
@@ -352,13 +479,65 @@ def line_orbits(own_stones: int, opponent_stones: int) -> tuple[int, ...]:
 
 
 def input_gain_summaries(inputs: PositionInputs) -> tuple[int, ...]:
-    """Return the 19 gain summaries mcts-v1 reads, as integers."""
+    """Return the 19 gain summaries mcts-v1..v3 read, as integers."""
     def row(gains: tuple[int | None, ...]) -> np.ndarray:
         return np.array([[OCCUPIED_GAIN if gain is None else gain for gain in gains]],
                         dtype=np.int16)
 
     summaries = gain_summaries(row(inputs.own_gains), row(inputs.opponent_gains))[0]
     return tuple(int(value) for value in summaries)
+
+
+def input_ranking_features(inputs: PositionInputs) -> tuple[int, ...]:
+    """Return the 12 ranking features mcts-v3 reads, as integers."""
+    def row(gains: tuple[int | None, ...]) -> np.ndarray:
+        return np.array([[OCCUPIED_GAIN if gain is None else gain for gain in gains]],
+                        dtype=np.int16)
+
+    ranks = ranking_features(row(inputs.own_gains), row(inputs.opponent_gains))[0]
+    return tuple(int(value) for value in ranks)
+
+
+def v3_value_logit(parameters: MctsNetParameters, inputs: PositionInputs) -> int:
+    """Return mcts-v3's exact integer value logit (units of 2^-10), matching the engine."""
+    assert parameters.line_emb is not None and parameters.w1_line is not None
+    assert parameters.w1_board is not None and parameters.b1_ply is not None
+    assert parameters.w2 is not None and parameters.b2 is not None
+    assert parameters.w3 is not None and parameters.b3 is not None
+    assert parameters.margin_slope is not None
+    acc = [0] * V3_EMBEDDING_DIM
+    for orbit in line_orbits(inputs.own_stones, inputs.opponent_stones):
+        base = orbit * V3_EMBEDDING_DIM
+        for d in range(V3_EMBEDDING_DIM):
+            acc[d] += parameters.line_emb[base + d]
+    m = inputs.margin
+    board = (
+        *input_gain_summaries(inputs),
+        *input_ranking_features(inputs),
+        max(-16, min(16, m)),
+        max(-48, min(48, m)),
+        max(-128, min(128, m)),
+    )
+    b1_base = inputs.ply * V3_HIDDEN1
+    a1 = [0] * V3_HIDDEN1
+    for u in range(V3_HIDDEN1):
+        wl_base = u * V3_EMBEDDING_DIM
+        hl = sum(acc[d] * parameters.w1_line[wl_base + d] for d in range(V3_EMBEDDING_DIM))
+        wb_base = u * V3_BOARD_FEATURE_COUNT
+        hb = sum(board[f] * parameters.w1_board[wb_base + f] for f in range(V3_BOARD_FEATURE_COUNT))
+        pre = ((hl + 64) >> 7) + hb + parameters.b1_ply[b1_base + u]
+        c = max(0, min(256, (pre + 8) >> 4))
+        a1[u] = (c * c + 128) >> 8
+    a2 = [0] * V3_HIDDEN2
+    for u in range(V3_HIDDEN2):
+        w2_base = u * V3_HIDDEN1
+        pre = parameters.b2[u] + sum(a1[k] * parameters.w2[w2_base + k] for k in range(V3_HIDDEN1))
+        c = max(0, min(256, (pre + 512) >> 10))
+        a2[u] = (c * c + 128) >> 8
+    out = parameters.b3[0] + sum(a2[k] * parameters.w3[k] for k in range(V3_HIDDEN2))
+    logit_mlp = (out + 128) >> 8
+    skip = (m * parameters.margin_slope[0] + 16) >> 5
+    return logit_mlp + skip
 
 
 def knot_bracket(knots: tuple[int, ...], ply: int) -> tuple[int, int, int, int]:
@@ -453,7 +632,10 @@ def integer_outputs(parameters: MctsNetParameters,
         if parameters.policy_line is not None:
             policy[square] += sum(parameters.policy_line[phase * POLICY_LINE_CLASS_COUNT + item]
                                   for item in line_classes[square])
-    value = (parameters.value_intercept[inputs.ply] +
-             parameters.value_slope[inputs.ply] * inputs.margin +
-             pattern_value(parameters, inputs))
+    if parameters.design == MCTS_V3_DESIGN:
+        value = v3_value_logit(parameters, inputs)
+    else:
+        value = (parameters.value_intercept[inputs.ply] +
+                 parameters.value_slope[inputs.ply] * inputs.margin +
+                 pattern_value(parameters, inputs))
     return value, policy
