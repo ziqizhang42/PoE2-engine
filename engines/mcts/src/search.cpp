@@ -1013,21 +1013,29 @@ template <typename Node>
   if (capacity == 0) {
     return nullptr;
   }
-  const std::size_t bytes = tree_bytes(capacity * sizeof(Node));
-  void* memory = ::operator new(bytes, std::align_val_t{kHugePageBytes});
-  // Only advice: without huge pages the tree works as before.
-  static_cast<void>(madvise(memory, bytes, MADV_HUGEPAGE));
-  return static_cast<Node*>(memory);
+  return static_cast<Node*>(detail::allocate_tree_memory(capacity * sizeof(Node)));
 }
 
 template <typename Node>
 void free_tree(Node* nodes, std::size_t capacity) noexcept {
   if (nodes != nullptr) {
-    ::operator delete(nodes, tree_bytes(capacity * sizeof(Node)), std::align_val_t{kHugePageBytes});
+    detail::free_tree_memory(nodes, capacity * sizeof(Node));
   }
 }
 
 }  // namespace
+
+void* detail::allocate_tree_memory(std::size_t bytes) {
+  const std::size_t rounded = tree_bytes(bytes);
+  void* memory = ::operator new(rounded, std::align_val_t{kHugePageBytes});
+  // Only advice: without huge pages the tree works as before.
+  static_cast<void>(madvise(memory, rounded, MADV_HUGEPAGE));
+  return memory;
+}
+
+void detail::free_tree_memory(void* memory, std::size_t bytes) noexcept {
+  ::operator delete(memory, tree_bytes(bytes), std::align_val_t{kHugePageBytes});
+}
 
 template <typename Node>
 Nodes<Node>::Nodes(std::size_t capacity)
@@ -1045,6 +1053,20 @@ Nodes<Node>::Nodes(std::size_t capacity)
 template <typename Node>
 Nodes<Node>::~Nodes() {
   std::allocator<Node>{}.deallocate(nodes_, capacity_);
+}
+
+namespace {
+
+constexpr std::size_t kNodeAlignment = 64;
+
+}  // namespace
+
+void* detail::allocate_tree_memory(std::size_t bytes) {
+  return ::operator new(bytes, std::align_val_t{kNodeAlignment});
+}
+
+void detail::free_tree_memory(void* memory, std::size_t bytes) noexcept {
+  ::operator delete(memory, bytes, std::align_val_t{kNodeAlignment});
 }
 #endif
 
@@ -1072,7 +1094,6 @@ std::uint32_t Nodes<Node>::claim(std::size_t count) noexcept {
 }
 
 template class Nodes<TreeNode>;
-template class Nodes<PuctNode>;
 
 std::string_view objective_name(Objective objective) noexcept {
   return objective == Objective::kWin ? "win" : "margin";
@@ -1131,12 +1152,16 @@ namespace {
 Search::Search(const SearchOptions& options)
     : options_{checked(options)},
       net_{options.net != nullptr ? options.net : minimax::default_net()},
-      node_capacity_{std::clamp<std::size_t>(
-          options.tree_bytes /
-              (options.selection == Selection::kPuct ? sizeof(PuctNode) : sizeof(TreeNode)),
-          1, kNoNode)},
+      node_capacity_{
+          options.selection == Selection::kPuct
+              ? puct_layout(options.tree_bytes).node_limit
+              : std::clamp<std::size_t>(options.tree_bytes / sizeof(TreeNode), 1, kNoNode)},
       nodes_{options.selection == Selection::kPuct ? 0 : node_capacity_},
-      puct_nodes_{options.selection == Selection::kPuct ? node_capacity_ : 0} {}
+      graph_{options.selection == Selection::kPuct
+                 ? std::make_unique<detail::PuctGraph>(options.tree_bytes)
+                 : nullptr} {}
+
+Search::~Search() = default;
 
 const SearchOptions& Search::options() const noexcept { return options_; }
 
@@ -1145,8 +1170,11 @@ const minimax::Net& Search::net() const noexcept { return *net_; }
 std::size_t Search::node_capacity() const noexcept { return node_capacity_; }
 
 std::size_t Search::tree_storage_bytes() const noexcept {
-  return node_capacity_ *
-         (options_.selection == Selection::kPuct ? sizeof(PuctNode) : sizeof(TreeNode));
+  return graph_ != nullptr ? graph_->layout.storage_bytes() : node_capacity_ * sizeof(TreeNode);
+}
+
+PuctGraphReport Search::check_graph() const {
+  return graph_ != nullptr ? detail::check_puct_graph(*graph_) : PuctGraphReport{};
 }
 
 [[gnu::noinline]] SearchResult Search::search(const Position& position,
@@ -1176,7 +1204,7 @@ std::size_t Search::tree_storage_bytes() const noexcept {
   tree_root_ = position;
   tree_handicap_half_points_ = handicap_half_points;
   if (options_.selection == Selection::kPuct) {
-    return detail::search_puct(puct_nodes_, options_, position, handicap_half_points, previous_root,
+    return detail::search_puct(*graph_, options_, position, handicap_half_points, previous_root,
                                budget, progress);
   }
   TreeSearch tree{nodes_,   node_capacity_,       options_,     net_->pattern_gain(),

@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -33,6 +34,8 @@ using poe2::Position;
 using poe2::Score;
 using poe2::engine::EngineLimits;
 using poe2::mcts::Objective;
+using poe2::mcts::PuctGraphReport;
+using poe2::mcts::PuctLayout;
 using poe2::mcts::Search;
 using poe2::mcts::SearchOptions;
 using poe2::mcts::SearchResult;
@@ -477,7 +480,7 @@ namespace {
 TEST_CASE("mcts with puct returns legal, consistent results", "[mcts][search][puct]") {
   constexpr std::uint64_t kSimulations = 600;
   Search search{puct()};
-  REQUIRE(search.node_capacity() == poe2::mcts::kMebibyte / sizeof(poe2::mcts::PuctNode));
+  REQUIRE(search.node_capacity() == poe2::mcts::puct_layout(poe2::mcts::kMebibyte).node_limit);
   for (const Position& position :
        {Position{}, position_after({"d4", "c3"}), random_position(7, 30), random_position(8, 46)}) {
     const SearchResult result = search.search(position, EngineLimits{.nodes = kSimulations});
@@ -562,16 +565,27 @@ TEST_CASE("mcts with puct scores the last move exactly", "[mcts][search][puct]")
   REQUIRE(result.root_moves.front().win_rate == (exact.front().margin > 0 ? 1.0 : 0.0));
 }
 
-TEST_CASE("mcts with puct adds a position's moves only when they all fit", "[mcts][search][puct]") {
+TEST_CASE("mcts with puct adds a position's edges only when they all fit", "[mcts][search][puct]") {
   const Position position = position_after({"a1", "b1"});
   const auto moves = static_cast<std::size_t>(std::popcount(position.legal_moves()));
 
-  // Room for the root's moves and all but one of the moves after any of them.
-  Search roomy{puct(((2 * moves) - 1) * sizeof(poe2::mcts::PuctNode))};
+  // The smallest table, whose node limit is 10, and an arena for the root, its edges with their
+  // header, and nine more nodes, but for no more edges.
+  constexpr std::size_t kTableBytes = PuctLayout::kMinimumSlots * sizeof(std::uint64_t);
+  const std::size_t arena =
+      (10 * PuctLayout::kBytesPerNode) + ((moves + 1) * sizeof(poe2::mcts::PuctEdge));
+  Search roomy{puct(kTableBytes + arena)};
+  REQUIRE(roomy.node_capacity() == 10);
   const SearchResult result = roomy.search(position, EngineLimits{.nodes = 1000});
   REQUIRE(result.simulations == 1000);
-  REQUIRE(result.tree_nodes == 1 + moves);
-  REQUIRE(result.root_moves.size() == moves);
+  REQUIRE(result.tree_nodes == 10);
+  REQUIRE(result.root_moves.size() == 9);
+  // The one pruning finds nothing to remove and is the last.
+  REQUIRE(result.prunings == 1);
+  const PuctGraphReport report = roomy.check_graph();
+  REQUIRE(report.failure.empty());
+  REQUIRE(report.expanded == 1);
+  REQUIRE(report.arena_bytes_used == arena);
 
   Search root_only{puct(1)};
   REQUIRE(root_only.node_capacity() == 1);
@@ -581,19 +595,20 @@ TEST_CASE("mcts with puct adds a position's moves only when they all fit", "[mct
   REQUIRE(alone.root_moves.empty());
   REQUIRE(alone.principal_variation.empty());
   REQUIRE(best_square(alone) == 2);
+  REQUIRE(root_only.check_graph().failure.empty());
 }
 
 TEST_CASE("mcts with puct prunes a full tree and keeps searching deeper", "[mcts][search][puct]") {
   const Position position = position_after({"d4", "c3"});
-  constexpr std::size_t kCapacity = 20000;
-  Search search{puct(kCapacity * sizeof(poe2::mcts::PuctNode))};
+  Search search{puct()};
 
   const SearchResult early = search.search(position, EngineLimits{.nodes = 100});
   REQUIRE(early.prunings == 0);
 
   const SearchResult result = search.search(position, EngineLimits{.nodes = 40000});
   REQUIRE(result.prunings > 1);
-  REQUIRE(result.tree_nodes <= kCapacity);
+  REQUIRE(result.tree_nodes <= search.node_capacity());
+  REQUIRE(search.check_graph().failure.empty());
   std::uint64_t visits = 0;
   for (const poe2::mcts::RootMove& move : result.root_moves) {
     visits += move.visits;
@@ -606,15 +621,43 @@ TEST_CASE("mcts with puct prunes a full tree and keeps searching deeper", "[mcts
   REQUIRE(search.search(position, EngineLimits{.nodes = 40000}) == result);
 }
 
-TEST_CASE("mcts with puct prunes only when a position's moves might not fit",
+namespace {
+
+// The smallest budget whose arena holds `arena_bytes`.
+[[nodiscard]] std::size_t budget_for_arena(std::size_t arena_bytes) {
+  std::size_t bytes = arena_bytes;
+  while (poe2::mcts::puct_layout(bytes).arena_bytes < arena_bytes) {
+    bytes += PuctLayout::kBytesPerNode;
+  }
+  return bytes;
+}
+
+}  // namespace
+
+TEST_CASE("mcts with puct prunes only when the room left might not hold a simulation's",
           "[mcts][search][puct]") {
   const Position position = position_after({"d4", "c3"});
+  constexpr std::uint64_t kSimulations = 40;
+  const EngineLimits limits{.nodes = kSimulations};
   Search roomy{puct()};
-  const SearchResult expected = roomy.search(position, EngineLimits{.nodes = 40});
+  const SearchResult expected = roomy.search(position, limits);
   REQUIRE(expected.prunings == 0);
 
-  Search exact{puct((expected.tree_nodes + poe2::kCellCount) * sizeof(poe2::mcts::PuctNode))};
-  REQUIRE(exact.search(position, EngineLimits{.nodes = 40}) == expected);
+  // What the graph holds before the last simulation.
+  Search before_last{puct()};
+  (void)before_last.search(position, EngineLimits{.nodes = kSimulations - 1});
+  const std::size_t used = before_last.check_graph().arena_bytes_used;
+
+  const std::size_t enough = budget_for_arena(used + PuctLayout::kSimulationBytes);
+  const std::size_t short_of_it = enough - PuctLayout::kBytesPerNode;
+  REQUIRE(poe2::mcts::puct_layout(short_of_it).arena_bytes + PuctLayout::kBytesPerNode ==
+          poe2::mcts::puct_layout(enough).arena_bytes);
+  REQUIRE(poe2::mcts::puct_layout(short_of_it).node_limit > expected.tree_nodes + 1);
+
+  Search exact{puct(enough)};
+  REQUIRE(exact.search(position, limits) == expected);
+  Search short_of_room{puct(short_of_it)};
+  REQUIRE(short_of_room.search(position, limits).prunings == 1);
 }
 
 TEST_CASE("mcts with puct plays the net's favourite move after one simulation",
@@ -1083,6 +1126,136 @@ TEST_CASE("mcts reports a reused tree after its first simulation", "[mcts][searc
 
 namespace {
 
+void require_sound_graph(const Search& search, const SearchResult& result) {
+  const PuctGraphReport report = search.check_graph();
+  INFO(report.failure);
+  REQUIRE(report.failure.empty());
+  REQUIRE(report.nodes == result.tree_nodes);
+  REQUIRE(report.nodes <= search.node_capacity());
+  REQUIRE(report.expanded <= report.nodes);
+  REQUIRE(report.arena_bytes_used <= search.tree_storage_bytes());
+  REQUIRE(report.largest_win_error < 1e-9);
+}
+
+}  // namespace
+
+TEST_CASE("mcts with puct keeps one node for a position that several lines reach",
+          "[mcts][search][puct]") {
+  const Position position = position_after({"d4", "c3"});
+  Search search{puct(64 * poe2::mcts::kMebibyte)};
+  const SearchResult result = search.search(position, EngineLimits{.nodes = 20000});
+  REQUIRE(result.prunings == 0);
+  require_sound_graph(search, result);
+  const PuctGraphReport report = search.check_graph();
+  REQUIRE(report.transpositions > 0);
+  REQUIRE(report.shared_edges >= 2 * report.transpositions);
+}
+
+// Each edge holds its child's win sum for the edge's visits as last seen, and a node's win sum is
+// its own judgements plus what its edges' shares give it. A simulation through another parent
+// changes a shared child behind the edge's back; a selection that reads the edge brings it, and
+// its parent's win sum, up to date first, so that no parent keeps a value its child no longer has.
+// check_graph() requires an edge whose child has one parent to agree with it exactly, and every
+// node's win sum to agree with its edges, those brought up to date included.
+TEST_CASE("mcts with puct brings a parent up to date with a child that other lines changed",
+          "[mcts][search][puct]") {
+  for (const Position& position : {position_after({"d4", "c3"}), random_position(12, 20)}) {
+    Search search{puct(64 * poe2::mcts::kMebibyte)};
+    for (const std::uint64_t simulations : {1, 2, 50, 3000, 12000}) {
+      const SearchResult result = search.search(position, EngineLimits{.nodes = simulations});
+      require_sound_graph(search, result);
+    }
+  }
+}
+
+TEST_CASE("mcts with puct prunes a graph of a mebibyte and keeps it sound",
+          "[mcts][search][puct]") {
+  const Position position = position_after({"d4", "c3"});
+  Search search{reusing(puct())};
+  const SearchResult first = search.search(position, EngineLimits{.nodes = 20000});
+  REQUIRE(first.prunings > 2);
+  require_sound_graph(search, first);
+  REQUIRE(search.tree_storage_bytes() <= poe2::mcts::kMebibyte);
+
+  const Position after = after_line(position, first.principal_variation, 1);
+  const SearchResult second = search.search(after, EngineLimits{.nodes = 20000});
+  REQUIRE(second.reused_visits == first.root_moves.front().visits);
+  require_sound_graph(search, second);
+  REQUIRE(Search{reusing(puct())}.search(position, EngineLimits{.nodes = 20000}) == first);
+}
+
+TEST_CASE("mcts with puct keeps a continued graph sound", "[mcts][search][puct]") {
+  const Position before = position_after({"d4", "c3"});
+  Search search{reusing(puct(64 * poe2::mcts::kMebibyte))};
+  SearchResult result = search.search(before, EngineLimits{.nodes = 8000});
+  require_sound_graph(search, result);
+  Position position = before;
+  for (int move = 0; move < 4; ++move) {
+    position = after_line(position, result.principal_variation, 1);
+    const SearchResult next = search.search(position, EngineLimits{.nodes = 8000});
+    REQUIRE(next.reused_visits > 0);
+    REQUIRE(next.reused_visits + next.simulations == 8000);
+    require_sound_graph(search, next);
+    result = next;
+  }
+  // A position the graph does not hold starts a new one.
+  const SearchResult fresh = search.search(before, EngineLimits{.nodes = 100});
+  REQUIRE(fresh.reused_visits == 0);
+  require_sound_graph(search, fresh);
+}
+
+TEST_CASE("mcts with puct chooses an edge by vector code as by portable code",
+          "[mcts][search][puct]") {
+  // The engine's random numbers are its own; these only make test cases, the same on both sides.
+  std::mt19937_64 random{11};  // NOLINT(bugprone-random-generator-seed)
+  const auto below = [&random](std::uint64_t bound) { return random() % bound; };
+  const auto unit = [&random] { return static_cast<double>(random() >> 11U) * 0x1.0p-53; };
+  std::array<std::uint8_t, poe2::kCellCount> squares{};
+  std::iota(squares.begin(), squares.end(), std::uint8_t{0});
+  for (int trial = 0; trial < 20000; ++trial) {
+    const auto count = static_cast<std::size_t>(1 + below(poe2::kCellCount));
+    std::ranges::shuffle(squares, random);
+    // Ties: priors from a few values, visits and win sums repeated.
+    const bool coarse = below(3) == 0;
+    const std::size_t visited = below(count + 1);
+    std::vector<poe2::mcts::PuctEdge> edges(count);
+    for (std::size_t index = 0; index < count; ++index) {
+      poe2::mcts::PuctEdge& edge = edges[index];
+      edge.move = squares[index];
+      edge.prior = coarse ? static_cast<float>(below(4)) / 8.0F : static_cast<float>(unit());
+      if (below(20) == 0) {
+        edge.prior = 0.0F;
+      }
+      if (index < visited || below(8) == 0) {
+        edge.visits = coarse ? 1 + below(3) : 1 + below(below(2) == 0 ? 10 : 100000);
+        const double share = coarse ? static_cast<double>(below(3)) / 2.0 : unit();
+        edge.win_sum = static_cast<std::int64_t>(
+            std::llrint(static_cast<double>(edge.visits) * share *
+                        static_cast<double>(poe2::mcts::PuctEdge::kWinScale)));
+      }
+    }
+    const bool sorted = below(2) == 0;
+    if (sorted) {
+      std::stable_sort(edges.begin() + 1, edges.end(),
+                       [](const poe2::mcts::PuctEdge& left, const poe2::mcts::PuctEdge& right) {
+                         return left.prior > right.prior;
+                       });
+    }
+    const double puct = 0.5 + (3.0 * unit());
+    std::uint64_t parent_visits = 1;
+    for (const poe2::mcts::PuctEdge& edge : edges) {
+      parent_visits += edge.visits;
+    }
+    const double exploration = puct * std::sqrt(static_cast<double>(parent_visits));
+    const double first_play = coarse ? 0.25 : (1.5 * unit()) - 0.5;
+    INFO("trial " << trial);
+    REQUIRE(poe2::mcts::choose_puct_edge(edges, puct, exploration, first_play, sorted) ==
+            poe2::mcts::choose_puct_edge_portable(edges, puct, exploration, first_play, sorted));
+  }
+}
+
+namespace {
+
 [[nodiscard]] SearchOptions on_threads(int threads, SearchOptions options = small_tree()) {
   options.threads = threads;
   return options;
@@ -1187,6 +1360,7 @@ TEST_CASE("mcts with puct on threads returns legal, consistent results",
       require_consistent_on_threads(position, result, 20000, search.node_capacity(),
                                     puct_at_root(20000));
       REQUIRE(result.prunings == 0);
+      require_sound_graph(search, result);
     }
   }
 }
@@ -1194,11 +1368,12 @@ TEST_CASE("mcts with puct on threads returns legal, consistent results",
 TEST_CASE("mcts with puct on threads prunes a full tree and keeps it consistent",
           "[mcts][search][threads][puct]") {
   const Position position = position_after({"d4", "c3"});
-  constexpr std::size_t kCapacity = 3000;
-  Search search{on_threads(4, puct(kCapacity * sizeof(poe2::mcts::PuctNode)))};
+  Search search{on_threads(4, puct(poe2::mcts::kMebibyte / 4))};
   const SearchResult result = search.search(position, EngineLimits{.nodes = 60000});
   REQUIRE(result.prunings > 0);
-  require_consistent_on_threads(position, result, 60000, kCapacity, puct_at_root(60000));
+  require_consistent_on_threads(position, result, 60000, search.node_capacity(),
+                                puct_at_root(60000));
+  REQUIRE(search.check_graph().failure.empty());
 }
 
 TEST_CASE("mcts with puct on threads continues the tree of the position before",
@@ -1210,6 +1385,25 @@ TEST_CASE("mcts with puct on threads continues the tree of the position before",
   const SearchResult second = search.search(after, EngineLimits{.nodes = 12000});
   REQUIRE(second.reused_visits == first.root_moves.front().visits);
   require_consistent_on_threads(after, second, 12000, search.node_capacity(), puct_at_root(12000));
+  require_sound_graph(search, second);
+}
+
+TEST_CASE("mcts with puct on threads prunes and continues a graph and keeps it sound",
+          "[mcts][search][threads][puct]") {
+  const Position before = position_after({"d4", "c3"});
+  Search search{reusing(on_threads(4, puct(poe2::mcts::kMebibyte / 2)))};
+  const SearchResult first = search.search(before, EngineLimits{.nodes = 30000});
+  REQUIRE(first.prunings > 0);
+  require_consistent_on_threads(before, first, 30000, search.node_capacity(), puct_at_root(30000));
+  require_sound_graph(search, first);
+  const Position after = after_line(before, first.principal_variation, 1);
+  const SearchResult second = search.search(after, EngineLimits{.nodes = 30000});
+  REQUIRE(second.reused_visits == first.root_moves.front().visits);
+  REQUIRE(second.prunings > 0);
+  // A pruning may have taken the reused root's edges, and their visits with them.
+  require_consistent_on_threads(after, second, 30000, search.node_capacity(),
+                                puct_at_root(30000) + second.reused_visits);
+  require_sound_graph(search, second);
 }
 
 TEST_CASE("mcts on threads continues the tree of the position before", "[mcts][search][threads]") {

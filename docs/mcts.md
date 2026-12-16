@@ -55,8 +55,8 @@ search with one judges both finished games and the net's positions against the h
 from -1,000 to 1,000 half-points. A net's value extrapolates at handicaps its games never had.
 `mcts4/g000`, the built-in net since 0.19.0, and `mcts3/g000` learned from games whose handicaps
 were drawn from 4 to 10 points ([mcts-data.md](mcts-data.md#handicaps)), and read the margin from
-the first move: from the empty board, 2,000 simulations with the built-in net give Player 1 99.0%
-against 0.5 points, 81.2% against 5.5, 64.4% against 7, 14.5% against 10.5, and 0.1% against 20.5.
+the first move: from the empty board, 2,000 simulations with the built-in net give Player 1 99.2%
+against 0.5 points, 81.6% against 5.5, 63.0% against 7, 14.3% against 10.5, and 0.1% against 20.5.
 The nets before them learned from games with 11, 5.5 points,
 the game's handicap through 0.17: `mcts2/g000`'s value hardly reads the margin before ply 9, so in
 the opening its chance barely moves with the handicap (the same searches give Player 1 68 to 70% at
@@ -88,7 +88,8 @@ index among equal visits. Its reported score is that move's mean margin, rounded
 half-points, for the side to move. The principal variation follows the most visited child from
 the root down.
 
-The search does not merge turned or mirrored positions.
+UCB1 searches a tree: a position that two orders of moves reach has a node on each. PUCT merges
+them ([PUCT](#puct)). Neither merges turned or mirrored positions.
 
 ## PUCT
 
@@ -102,21 +103,41 @@ build/release/engines/mcts/poe2_mcts
 build/release/engines/mcts/poe2_mcts --net <file>
 ```
 
-1. **Select.** While a node has children, go to the child with the highest
-   `mean + c * prior * sqrt(parent visits) / (1 + child visits)` (PUCT; Silver et al., 2017,
+1. **Select.** While a position has moves, take the move with the highest
+   `mean + c * prior * sqrt(position visits) / (1 + move visits)` (PUCT; Silver et al., 2017,
    "Mastering the game of Go without human knowledge"). `c` is 1 by default (`--puct`), a starting
-   value to be tuned with the first trained nets. A child not yet visited counts its parent's mean,
-   for the player choosing, less the first-play reduction (`--first-play-reduction`, 0 by
+   value to be tuned with the first trained nets. A move not yet visited counts its position's
+   mean, for the player choosing, less the first-play reduction (`--first-play-reduction`, 0 by
    default); among equal values the lower square index wins.
 2. **Judge and expand.** A full board is scored exactly: 1, 0, or a half. Any other position is
-   judged by the net's value, and the first time it is reached its children are created, every
-   legal move at once, each with the net's prior, if the tree has room for all of them.
-3. **Back up** as UCT does.
+   judged by the net's value, and the first time it is reached its moves are added, every legal
+   move at once, each with the net's prior, if the graph has room for all of them.
+3. **Back up** through every move on the way down.
+
+PUCT searches a graph, not a tree: a position has one node however many orders of moves reach it,
+found by its stones and side to move in a table, so that what a search finds about a position
+counts on every line to it (Czech, Korus, and Kersting, 2021, "Improving AlphaZero Using
+Monte-Carlo Graph Search"). A node keeps its visits and the sum of its results, each for the player
+who made the move into it. A move, an edge of the graph, keeps its visits, its prior, and its share
+of its child's results: its visits times the child's mean when it last looked. A node's sum is its
+own judgements plus, for each edge, the edge's visits less its share, so its mean is what its
+children's means give it, weighted by the visits through each. When a simulation comes back through
+an edge, the edge's share becomes its visits times the child's mean, and the parent's sum gains the
+visit less what the share gained. A child that other positions lead to can change through them; a
+selection that reads its edge reads the child too and brings the edge and the parent's sum up to
+date first, so that no parent keeps a value its child no longer has. An edge whose child has one
+parent agrees with it without that read, since only the edge's simulations change the child.
+Through 0.20.0 PUCT searched a tree, as UCB1 does. At 100 ms a move the graph scored 58.5% against
+0.20.0's tree on one thread (400 games on the shuffled `development-v3` book at 7 points, 55.0% to
+62.4%; 57.8% in 200 games after the speed optimizations below) and 57.5% on four threads each (200
+games, 53.1% to 62.5%), running 0.67 to 0.69 of the tree's simulations a second on one thread and
+0.66 on four ([Speed](#speed); [research log](research-log.md), 2026-12-16).
 
 With a net the search draws no random numbers, so a search with a simulation limit gives the same
 result for a position whatever the seed. It keeps no margins: the root moves' mean margins and the
-extremes are 0, and the engine reports no score. Its root moves are the moves it visited; after
-one simulation, which judges the root itself, it plays the move with the highest prior.
+extremes are 0, and the engine reports no score. Its root moves are the moves it visited, each with
+its child's mean; after one simulation, which judges the root itself, it plays the move with the
+highest prior.
 
 ## Options
 
@@ -189,13 +210,24 @@ ended at the node where it would have added one, which made long searches barely
 that just filled the tree ([research log](research-log.md), 2026-12-12). The diagnostics line
 counts the prunings.
 
-A PUCT node takes 32 bytes, so 256 MiB holds 8,388,608 of them. A position reached for the first
-time adds all its moves at once, about 45 nodes early in the game, if they fit. With the
-reference net of `mcts-v0` the default tree filled after about 0.15 seconds, at 1.3 to 1.5 million
-simulations a second. A PUCT tree is pruned as a UCB1 tree is, before a simulation that starts
-with room for fewer than 49 nodes: a node whose children are removed is a leaf again, and the next
-simulation that reaches it asks the net again and adds its moves anew. A position whose moves do
-not fit in a tree that cannot be pruned stays a leaf, and each simulation that reaches it asks the
+PUCT's graph divides its memory between a table and an arena. The table has a word for every 128
+bytes, rounded down to a power of two (2,097,152 words, 16 MiB, in 256 MiB), and finds a node by
+its position; the arena, the rest, holds nodes of 64 bytes from its bottom and each position's
+edges, 32 bytes each and one more for a header, from its top. So that a lookup stays short, a graph
+holds at most 65% as many nodes as the table has words: 1,363,148 in 256 MiB. A simulation adds
+one position and its moves, about 45 edges early in the game, about 1.5 KB, so with the built-in
+net the default 256 MiB fills after about 160,000 simulations, a third of a second.
+
+A PUCT graph is pruned before a simulation that starts with room for less than one simulation's (a
+node and the empty board's 49 edges with their header), or with the most nodes less one. The
+positions with fewer visits than a threshold lose their edges: the smallest power of two that
+leaves at most half the arena and half the most nodes, raised until it does. A position that loses
+its edges keeps its own results and is a leaf again, and the next simulation that reaches it asks
+the net again and adds its moves anew. A position that no remaining edge leads to is removed with
+its edges, and so is one a thread wrote but did not link ([Threads](#threads)); the root keeps its
+edges. Then the nodes and the edges left move together, keeping their order, and the table is made
+again. While it prunes the search takes 12 more bytes for every 64 nodes. A position whose moves do
+not fit in a graph that cannot be pruned stays a leaf, and each simulation that reaches it asks the
 net again.
 
 On Linux the native engine places the tree in pages of 2 MiB and asks the kernel to back them with
@@ -217,15 +249,14 @@ plays a game, each search of the engine continues from the reply it expected, an
 steps forward through a game keeps what the search found below the move played: about half of the
 simulations of the analysis before it ([research log](research-log.md), 2026-12-12).
 
-With PUCT and a net, on one thread, a continued search returns what a new tree of its position
-returns at the same `go nodes`, apart from `depth` and `seldepth`, which count only its own
-simulations. The net judges a position alike wherever a search meets it, and selection at a node
-reads only that node's subtree, so a position's subtree grows as a search of it alone would. In 21
-games of the engine's own moves, every search of a position with more than one move (987 at 5,000
-and at 20,000 visits) gave the same best move, `wdl`, and principal variation with
-`--tree-reuse off`; with random playouts 931 of 1,008 differed. Stepping through those games at
-20,000 visits, a search started with 0.59 of them on average (the median 0.71) ([research
-log](research-log.md), 2026-12-13).
+PUCT finds the new position in its table, whatever the order of the moves to it, removes the
+positions it does not lead to, and moves the rest together as a pruning does ([Memory](#memory)).
+The positions below it keep what the earlier searches found about them, through every line, so a
+continued search does not return what a new search of its position returns. Through 0.20.0, when
+PUCT searched a tree, it did on one thread, apart from `depth` and `seldepth`: the net judges a
+position alike wherever a search meets it, so a position's subtree grew as a search of it alone
+would ([research log](research-log.md), 2026-12-13). A pruning may have taken the new root's edges;
+its visits still count toward `go nodes`, and its moves are added anew.
 
 The root's visits from earlier searches count toward `go nodes`, so a search whose reused root
 already has as many visits runs no simulation and answers from the tree. `newgame` forgets the
@@ -248,32 +279,43 @@ with release, and a thread that follows the link with acquire sees it whole. Whe
 the tree full, the calling thread pauses the helpers between two of their simulations, prunes the
 tree ([Memory](#memory)), and lets them go on.
 
-PUCT shares its tree the same way. The visits counted on the way down lower both a child's mean
-and its share of exploration, `prior * sqrt(parent visits) / (1 + child visits)`, and the parent's
-mean, which a child not yet visited counts. A position's children are added by the first thread to
-reach it: it marks the node with a compare-and-swap, asks the net, takes the places of all the
-children in a row with another compare-and-swap, writes them, and links them to the node last,
-with release. A thread that reaches the node before the link judges it by the net, as a node whose
-children did not fit is judged. The children are written as one thread writes them, unsorted with
-the one of highest prior first, and the first thread to come back once that child has a visit
-sorts the others: it marks the node as the adding thread did, sorts, records with release that
-they are sorted, and unmarks the node, while other threads judge the node by the net. Sorting
-every position's children when they are added cost the threads a twelfth of their time, most of it
-for positions never reached again. The node's move, its number of children, and its draws share
-one 64-bit word, so that the count is set, and a draw added, atomically, and a node still takes 32
-bytes. The calling thread prunes the tree when a thread found no room, or when the room left might
-not hold a position's children, the point at which one thread prunes. Through 0.16.0 PUCT searched
-on one thread.
+PUCT shares its graph the same way. A simulation counts its visit on each edge and child on its way
+down, before its result (virtual loss, as UCB1 does, without separate in-flight bits): until its
+result comes back, the visit counts as a loss, lowering both the edge's mean and its share of
+exploration. A thread that reaches a new position takes a node's place in the arena and the
+position's word in the table with compare-and-swaps; two threads that reach one position at once may
+both write a node for it, and the one the table does not take is left without parents for the next
+pruning. An edge is linked to its child with a compare-and-swap, and the child counts its parents
+with another. A position's edges are added by the first thread to reach it: it marks the node with a
+compare-and-swap, asks the net, takes the edges' places with another, writes them, and publishes them
+with release. A thread that reaches the node meanwhile judges it by the net, as a position whose
+edges did not fit is judged. The edges are written unsorted with the one of highest prior first, and
+the first thread to come back once that edge has a visit sorts the others, marking the node as the
+adding thread did. Sorting every position's edges when they are added cost the threads a twelfth of
+their time, most of it for positions never reached again.
 
-In WebAssembly the threads read the nodes' visits, results, and moves with plain loads, and
-natively with relaxed atomic loads. WebAssembly's only atomic load is sequentially consistent, and
-WebKit before its change of 2026-10-20 compiled it as a locked addition of zero, a write, so that
-each read of a child's counts took its line from the other threads. In WebKit 0.17.0's four
-threads ran 1.5 times its one thread, and with 0.17.1's faster simulations atomic loads would have
-left four threads at half of one; with plain loads they run twice one thread, as in Chromium and
-Firefox ([research log](research-log.md), 2026-12-14). WebAssembly, unlike C++, defines a plain
-load that races with a write. The loads that publish a node's children, and every write, stay
-atomic.
+Win sums are stored as fixed-point 64-bit integers scaled by 2^30 (exact for 0, 0.5, and 1, up to
+8.5 billion visits), so backing up adds to a node's sum with one atomic addition instead of a
+compare-and-swap loop, and a node's conservation invariant is exact. Because visits were already
+counted on the way down, backup touches only win sums: one compare-and-swap on each edge (one try on
+shared and root edges, retrying only on non-root unshared edges; the root's edges are reconciled at
+search end and before pruning) and one atomic addition on its parent. A thread reads a node's sum,
+with acquire, before its visits, so every mean it reads lies between 0 and 1, and a selection brings
+a shared edge up to date with one compare-and-swap when its child's visits changed since it last
+looked. The calling thread prunes the graph, while the helpers wait between two simulations, when a
+thread found no room or when the room left might not hold one simulation's. One thread uses no
+atomic operations, tracks dirty two-parent edges directly in each edge slice's header bitmask, and
+keeps a contiguous visited prefix per node. Through 0.16.0 PUCT searched on one thread.
+
+In WebAssembly the threads read the counts and moves with plain loads, and natively with relaxed
+atomic loads. WebAssembly's only atomic load is sequentially consistent, and WebKit before its
+change of 2026-10-20 compiled it as a locked addition of zero, a write, so that each read of a
+child's counts took its line from the other threads. In WebKit 0.17.0's four threads ran 1.5 times
+its one thread, and with 0.17.1's faster simulations atomic loads would have left four threads at
+half of one; with plain loads they ran twice one thread, as in Chromium and Firefox ([research
+log](research-log.md), 2026-12-14). WebAssembly, unlike C++, defines a plain load that races with a
+write. The loads that publish a node's edges, a node's sum read before its visits, and every write
+stay atomic.
 
 `go nodes` counts the root's visits on every thread together and stops at exactly that many, but
 on more than one thread which simulations make them, and so the result, can change from one run to
@@ -324,9 +366,9 @@ the search pruned it ([Memory](#memory)), and `reused` the root's visits from ea
 Player 1. With a net of an MCTS design the diagnostics line is
 `info objective win value net selection <ucb1|puct> winrate <rate> simulations <n> treenodes <n>
 treecapacity <n> prunings <n> reused <n>`, and the other lines have no score. With an MCTS net, UCB1
-or PUCT, a draw is a finished game with a final margin of 0, which the net value never gives; a PUCT
-node keeps its count in 48 bits of what was padding, so a node still takes 32 bytes. Through 0.12.0
-PUCT counted no draws.
+or PUCT, a draw is a finished game with a final margin of 0, which the net value never gives. Through
+0.12.0 PUCT counted no draws. With PUCT `treenodes` counts the graph's positions and `treecapacity`
+is the most it may hold; their edges take the rest of its memory ([Memory](#memory)).
 
 The handshake and `--version` report `version`, `objective`, `value`, `net` (with the net value:
 its name, ID, and SHA-256, as minimax reports it), `selection`, then UCB1's `exploration` or
@@ -443,16 +485,26 @@ against the one before: [mcts-training.md](mcts-training.md).
 
 ## Speed
 
-With its built-in net, `mcts4/g000`, PUCT runs 0.85 million simulations a second on one thread after
-`d4 c3` and 1.08 million after 10 stones, and UCB1 with random playouts 1.68 and 1.87 million (the
-release build on the development machine, searches of one second against 7 points, 64 MiB tree,
-2026-12-15). `mcts2/g000`, the built-in net through 0.18.0, runs 1.11 and 1.15 million in the same
-runs: an `mcts-v2` net reads a position in 1.3 times as long ([`mcts-v2`](#mcts-v2)). Two, four, and
-eight threads with the built-in net run 1.11, 1.70, and 2.12 million after `d4 c3` and 1.42, 2.06,
-and 2.36 million after 10 stones, 1.3, 1.9 to 2.0, and 2.2 to 2.5 times one thread on the same 256
-MiB tree. 0.17.0 ran 0.52, 0.54, 1.01, and 1.00 million with `mcts2/g000` and random playouts, with
-the same results at a fixed number of simulations ([research log](research-log.md), 2026-12-14 and
-2026-12-15).
+With its built-in net, `mcts4/g000`, PUCT runs 0.59 million simulations a second on one thread after
+`d4 c3` and 0.73 million after 10 stones (`a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`) in the default 256 MiB
+graph (0.63 and 0.80 million in 64 MiB), and UCB1 with random playouts 1.67 and 1.86 million (the
+release build on the development machine, searches of one second against 7 points on a new engine,
+medians of 5, 2026-12-16). Two, four, and eight threads with the built-in net run 0.76, 1.11, and
+1.23 million after `d4 c3` and 0.90, 1.36, and 1.60 million after 10 stones, 1.3, 1.9, and 2.1 times
+one thread and 1.2, 1.9, and 2.2 times.
+
+Through 0.20.0, when PUCT searched a tree, it ran 0.85 and 1.09 million on one thread in the same
+runs, 1.11 and 1.15 million with `mcts2/g000` (an `mcts-v2` net reads a position in 1.3 times as
+long, [`mcts-v2`](#mcts-v2)), and 1.12, 1.69, and 2.13 million and 1.42, 2.05, and 2.34 million on
+two, four, and eight threads. A simulation of the graph does more: on its way down it reads each
+position's node and then its edges, which lie apart, where a tree's node held its children's
+counts; it syncs shared edges whose children changed; and on its way back it updates both the edge
+and the parent. Storing fixed-point win sums (one atomic addition instead of a compare-and-swap
+loop), counting visits once on the way down, carrying child win sums across single-try edge updates,
+and skipping unchanged shared edges recovered 18–26% on one thread and 27–90% on four and eight
+threads, matching 0.20.0's thread-scaling curve. 0.17.0 ran 0.52, 0.54, 1.01, and 1.00 million with
+`mcts2/g000` and random playouts, with the same results at a fixed number of simulations ([research
+log](research-log.md), 2026-12-14, 2026-12-15, and 2026-12-16).
 
 Earlier, on 2026-12-09, the release build ran 0.61 to 0.83 million simulations a second on one
 thread with playouts. With minimax's net as its value it ran 0.23 to 0.34 million from the empty

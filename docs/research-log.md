@@ -4,6 +4,78 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-16: does PUCT play better on a graph of positions?
+
+Yes, by about as much on four threads as on one, and after optimizing selection, backup, and
+threading it runs 0.58 to 0.74 of 0.20.0's simulations a second across 1 to 8 threads (matching
+0.20.0's thread scaling). PUCT that keeps one node for each position, however many orders of moves
+reach it, against 0.20.0's tree, both with the built-in `mcts4/g000`, at 100 ms a move on shuffled
+`development-v3` openings at 7 points (the working tree of 2026-12-16 on 2d99ce3,
+`build/mcts-dag-step3/` and `build/mcts-opt/`):
+
+- **One thread:** 175-107-118, 58.5% (95% confidence sequence 55.0% to 62.4%, nElo +124, the GSPRT
+  accepting the alternative), 400 games, seed 2; after the speed pass, 86-55-59, 57.8% (53.0% to
+  63.0%, nElo +118), 200 games, seed 2. The prototype of the same design (`build/mcts-dag-proto/`)
+  scored 58.6% on the same openings; proving finished positions on top of it added nothing (50.1%
+  against it in 400 games, `build/mcts-dag-step2/`).
+- **Four threads each:** 89-59-52, 57.5% (53.1% to 62.5%, nElo +125), 200 games, seed 1 (before the
+  speed pass: 91-64-45, 56.8%, nElo +118).
+- **Four threads against one, both on the graph:** 77-70-53, 51.7% (47.9% to 56.5%, nElo +33),
+  200 games, seed 1. Four threads run 1.5 to 1.8 times one thread's simulations; PUCT's tree, at 2.7
+  times, scored 53.2% against one on `holdout-v2` at 5.5 points (2026-12-13).
+- **Against minimax** (`poe2_minimax` of the same tree, its built-in net, one thread each): 112-62-26,
+  62.5% (55.1% to 70.1%, nElo +129), 200 games, seed 1. On the same openings 0.20.0 scored 57.8% and
+  the prototype 62.0%.
+
+The graph follows Czech, Korus, and Kersting (2021), "Improving AlphaZero Using Monte-Carlo Graph
+Search": an edge keeps its share of its child's results, a node's sum is its own evaluations plus
+what its edges' shares give it, and a selection that reads an edge whose child other lines changed
+brings the edge and its parent up to date first ([mcts.md](mcts.md#puct)). Turned and mirrored
+positions are not merged.
+
+Simulations a second of the release build, 1 s searches on a new engine against 7 points, the
+default 256 MiB (plus 64 MiB on one thread), medians of 5 with the builds alternating, after
+`d4 c3` and after 10 stones (`a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`):
+
+| | 0.20.0's tree | initial graph | optimized graph |
+|---|---:|---:|---:|
+| one thread (64 MiB) | 0.87M, 1.08M | 0.52M, 0.63M | 0.63M, 0.80M |
+| one thread (256 MiB) | 0.85M, 1.09M | 0.49M, 0.62M | 0.59M, 0.73M |
+| two threads | 1.12M, 1.42M | 0.68M, 0.81M | 0.76M, 0.90M |
+| four threads | 1.69M, 2.05M | 0.87M, 0.91M | 1.11M, 1.36M |
+| eight threads | 2.13M, 2.34M | 0.89M, 0.84M | 1.23M, 1.60M |
+| UCB1, random playouts | 1.68M, 1.87M | 1.67M, 1.86M | 1.67M, 1.86M |
+
+UCB1's code is untouched (the same instructions in both builds but for the search object's member
+offsets) and returns the same results, and its rounds overlapped. In Node 24 the browser package
+ran 0.71 and 0.69 of 0.20.0's one thread (`421k` and `500k` after `d4 c3` and the 10 stones
+`a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`) and 0.61 and 0.61 of its four (`859k` and `1,049k`, up 24% and
+35% from the initial graph's `694k` and `780k`), with a new engine's first search 0.97 to 0.98 of a
+later one's speed. With four threads it needs 22 MiB with `hashMb: 16` and 70 MiB with 64, within
+what `index.mjs` makes (38 and 86 MiB), and for 203 openings of `holdout-v3` it returned the native
+engine's best move, principal variation, and win rate.
+
+What drove the recovery (+18–26% on 1T, +27–90% on 4T/8T, +24–35% on WASM 4T):
+
+- **One thread:** 99.0–99.3% of the 46–63M shared-edge syncs changed nothing, and 77–86% of them
+  were on two-parent nodes. Storing `synced_visits` (replacing the unused `child_edges` prefetch
+  hint), tracking a node's second parent so a backup pushes dirty marks only when needed, keeping a
+  49-bit `sync_mask` in each edge slice's header to skip scanning clean edges, keeping a contiguous
+  `visited_prefix` per node, moving shared-edge division out of line so Clang stops if-converting
+  `vdivsd` onto unshared backup paths, breaking early by `children` in `mark_reached` and `relink`,
+  and prefetching `rebuild_table` and `relink` cut 400k-node instructions from 12.15B to 7.94B
+  (fewer than 0.20.0's 8.25B).
+- **Threads:** Replacing `double` win sums with fixed-point 64-bit integers (`2^30` scale, single
+  `lock xadd` / `i64.atomic.rmw.add` instead of `cmpxchg` loops), counting visits once on the way
+  down (virtual loss without separate in-flight bits, using `root.visits` in place of `started_`),
+  using single-try CAS on root and shared edges (reconciling the <= 49 root edges before pruning
+  and at search end), carrying `child_win` up in registers, caching root shape, and skipping
+  unchanged shared edges via `synced_visits` lifted 8-thread speed from 0.89M / 0.84M to 1.23M /
+  1.60M (2.08–2.18x one thread, matching 0.20.0's 2.15x on 10 stones).
+
+So the graph is clearly the stronger search on both one and four threads while retaining 0.66–0.74
+of the tree's single-thread speed and its full multi-thread scaling.
+
 ## 2026-12-15: does 0.20.0 search as fast as 0.19.0?
 
 Yes in Chromium, the one browser this release was timed in (`docs/releasing.md`, Speed; Firefox and

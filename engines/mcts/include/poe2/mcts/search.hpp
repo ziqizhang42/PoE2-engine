@@ -9,6 +9,8 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -128,52 +130,89 @@ struct TreeNode {
 
 static_assert(sizeof(TreeNode) == 48);
 
-// A node of a PUCT tree. Its children were created together, when it was first reached, and lie
-// next to each other from first_child. Its result is from the point of view of the player who
-// made the move into it, as a TreeNode's is.
-struct PuctNode {
-  // The sum of the simulations' chances of a win, a draw counting half.
-  double win_sum = 0.0;
+// A move of a position in a PUCT search, which searches a graph of positions whose edges are moves,
+// one node for every order of the moves that reach a position (docs/mcts.md, PUCT).
+struct PuctEdge {
+  // Win sums are stored as fixed-point integers scaled by 2^30 (exact for 0, 0.5, and 1, up to
+  // 8.5 billion visits before overflow), so threads add to them with one atomic addition instead
+  // of a compare-and-swap loop, and a node's conservation invariant is exact.
+  static constexpr std::int64_t kWinScale = std::int64_t{1} << 30U;
+
+  // The chooser's sum of win chances over the edge's visits, scaled by kWinScale, a draw counting
+  // half: its visits times its child's mean when it last read the child. Its parent's sum counts
+  // visits * kWinScale less this.
+  std::int64_t win_sum = 0;
+  // The simulations through the edge so far (with threads, those in flight included, counted as
+  // losses until they finish).
   std::uint64_t visits = 0;
+  // The node of the position the move leads to; kNoNode before a simulation first takes the move.
+  std::uint32_t child = kNoNode;
   float prior = 0.0F;
-  std::uint32_t first_child = kNoNode;
-  // The move into the node in the low 8 bits, the number of its children in the next 8, and
-  // above them, in 48 bits, the simulations that ended in a known draw: a finished game whose
-  // final margin after the handicap is 0. They share a word, in what was padding: a larger node
-  // would hold fewer nodes in the same memory, which would change the result of any search that
-  // fills its tree. One word lets threads add a draw, and give a node its children, atomically.
-  std::uint64_t move_children_draws = 0;
+  // Low 32 bits of the child's visits when win_sum last synced with it, to skip redundant reads.
+  std::uint32_t synced_visits = 0;
+  std::uint8_t move = 0;
+  // Sync state: 0 clean/unshared, 1 dirty 2-parent edge (needs one sync), 2 shared by 3+ parents
+  // (or multi-threaded shared edge; sync when child.visits != synced_visits).
+  std::uint8_t shared = 0;
+  // Offset from this edge to its slice header (edges_[edge_index + header_offset]).
+  std::uint8_t header_offset = 0;
+};
 
-  static constexpr unsigned kChildCountShift = 8;
-  static constexpr std::uint64_t kChildCountMask = 0x7FU;
-  static constexpr std::uint64_t kChildrenSortedBit = std::uint64_t{1} << 15;
-  static constexpr unsigned kDrawShift = 16;
-  static constexpr std::uint64_t kOneDraw = std::uint64_t{1} << kDrawShift;
+static_assert(sizeof(PuctEdge) == 32);
 
-  [[nodiscard]] int move_index() const noexcept {
-    return static_cast<int>(move_children_draws & 0xFFU);
-  }
-  [[nodiscard]] std::uint32_t child_count() const noexcept {
-    return static_cast<std::uint32_t>((move_children_draws >> kChildCountShift) & kChildCountMask);
-  }
-  [[nodiscard]] bool children_sorted() const noexcept {
-    return (move_children_draws & kChildrenSortedBit) != 0;
-  }
-  void set_children_sorted() noexcept { move_children_draws |= kChildrenSortedBit; }
-  [[nodiscard]] std::uint64_t draws() const noexcept { return move_children_draws >> kDrawShift; }
+// How a PUCT search lays out the memory its options allow: a table of `slots` words that finds a
+// node by its position, and an arena of nodes of kBytesPerNode from its bottom and edges from its
+// top. A node needs a slot it shares with few others to be found quickly, so a graph holds at most
+// node_limit nodes. The smallest budgets get a table of kMinimumSlots and an arena of one node, so
+// that their storage can exceed them.
+struct PuctLayout {
+  static constexpr std::size_t kBytesPerSlot = 128;
+  static constexpr std::size_t kMinimumSlots = 16;
+  static constexpr std::size_t kBytesPerNode = 64;
+  // The most one simulation adds: a node, and the edges of the empty board with their header. A
+  // search prunes before a simulation when less than this is left.
+  static constexpr std::size_t kSimulationBytes =
+      kBytesPerNode + ((static_cast<std::size_t>(kCellCount) + 1) * sizeof(PuctEdge));
 
-  // For a node without children.
-  void set_children(std::uint32_t first, std::size_t count) noexcept {
-    first_child = first;
-    move_children_draws |= static_cast<std::uint64_t>(count) << kChildCountShift;
-  }
-  void forget_children() noexcept {
-    first_child = kNoNode;
-    move_children_draws &= ~(std::uint64_t{0xFFU} << kChildCountShift);
+  std::size_t slots = 0;
+  std::size_t arena_bytes = 0;
+  std::size_t node_limit = 0;
+
+  [[nodiscard]] std::size_t storage_bytes() const noexcept {
+    return (slots * sizeof(std::uint64_t)) + arena_bytes;
   }
 };
 
-static_assert(sizeof(PuctNode) == 32);
+[[nodiscard]] PuctLayout puct_layout(std::size_t tree_bytes) noexcept;
+
+// The index of the edge a PUCT selection takes among `edges`, none of them shared, at a node whose
+// exploration is the PUCT constant times the square root of its visits, where an unvisited edge is
+// worth first_play plus exploration times its prior, and where `sorted` says that the edges after
+// the first are in order of their priors. choose_puct_edge() runs the vector code of the build, and
+// choose_puct_edge_portable() the code for every processor, which must agree bit for bit.
+[[nodiscard]] std::size_t choose_puct_edge(std::span<const PuctEdge> edges, double puct,
+                                           double exploration, double first_play,
+                                           bool sorted) noexcept;
+[[nodiscard]] std::size_t choose_puct_edge_portable(std::span<const PuctEdge> edges, double puct,
+                                                    double exploration, double first_play,
+                                                    bool sorted) noexcept;
+
+// What Search::check_graph() finds in a PUCT search's graph between searches.
+struct PuctGraphReport {
+  std::size_t nodes = 0;
+  // The bytes of the arena its nodes and edges take.
+  std::size_t arena_bytes_used = 0;
+  // The nodes with edges.
+  std::size_t expanded = 0;
+  // The nodes with two parents or more.
+  std::size_t transpositions = 0;
+  std::size_t shared_edges = 0;
+  // The largest difference between a node's win_sum and its own evaluations plus its edges' shares,
+  // per visit.
+  double largest_win_error = 0.0;
+  // The first broken invariant, or empty.
+  std::string failure;
+};
 
 // The nodes of a tree, in memory taken once for the most it may hold. A node's memory is first
 // written when the node is added, as with a vector's reserved memory, but threads can add nodes
@@ -219,7 +258,10 @@ class Nodes final {
 };
 
 using TreeNodes = Nodes<TreeNode>;
-using PuctNodes = Nodes<PuctNode>;
+
+namespace detail {
+struct PuctGraph;
+}  // namespace detail
 
 // A move at the root, from the point of view of the side to move there.
 struct RootMove {
@@ -284,6 +326,9 @@ class Search final {
   // Throws std::invalid_argument for PUCT without an MCTS net, the net value, and the win
   // objective, or for an MCTS net with UCB1.
   explicit Search(const SearchOptions& options);
+  Search(const Search&) = delete;
+  Search& operator=(const Search&) = delete;
+  ~Search();
 
   [[nodiscard]] const SearchOptions& options() const noexcept;
   // The net of the net value, the built-in net when the options name none.
@@ -308,13 +353,17 @@ class Search final {
   // Forgets the tree, so that the next search starts a new one, as a new Search's does.
   void new_game() noexcept;
 
+  // Checks the invariants of PUCT's graph (docs/mcts.md, PUCT), between searches; for tests. An
+  // empty report with UCB1.
+  [[nodiscard]] PuctGraphReport check_graph() const;
+
  private:
   SearchOptions options_;
   std::shared_ptr<const minimax::Net> net_;
   std::size_t node_capacity_;
-  // The tree of the selection in use; the other stays empty.
+  // UCB1's tree, empty with PUCT, and PUCT's graph, null with UCB1.
   TreeNodes nodes_;
-  PuctNodes puct_nodes_;
+  std::unique_ptr<detail::PuctGraph> graph_;
   // The position and handicap of the tree's root, once a search has built a tree.
   std::optional<Position> tree_root_;
   int tree_handicap_half_points_ = kStandardHandicapHalfPoints;

@@ -788,7 +788,7 @@ TEST_CASE("WASM adapter's MCTS searches by PUCT with the built-in MCTS net by de
   REQUIRE(analyzer.mcts_evaluator() == poe2::wasm::MctsEvaluator::kPolicyValue);
   REQUIRE(analyzer.mcts_net().sha256() == poe2::mcts::built_in_net()->sha256());
   REQUIRE(analyzer.hash_storage_bytes() <= poe2::wasm::kDefaultHashBytes);
-  REQUIRE(analyzer.hash_storage_bytes() + sizeof(poe2::mcts::PuctNode) >
+  REQUIRE(analyzer.hash_storage_bytes() + poe2::mcts::PuctLayout::kBytesPerNode >
           poe2::wasm::kDefaultHashBytes);
 
   const poe2::wasm::AnalysisRequest request{
@@ -942,14 +942,10 @@ TEST_CASE("WASM adapter continues MCTS's tree from one analysis to the next unti
     poe2::wasm::Analyzer fresh = mcts();
     const poe2::wasm::AnalysisSuccess alone = require_success(fresh.analyze(request));
     REQUIRE(alone.nodes == 5000);
-    if (evaluator == poe2::wasm::MctsEvaluator::kPolicyValue) {
-      // The net judges a position alike wherever the search meets it, so on one thread a
-      // position's subtree grows as a new tree of it would, and only the depths, which count
-      // the analysis's own simulations, can differ.
-      REQUIRE(alone.lines == next.lines);
-    } else {
-      REQUIRE(alone.lines != next.lines);
-    }
+    // The continued search starts from what the first found: with random playouts the results
+    // of its earlier simulations, and with the net also the visits of positions below the new
+    // root that the first search reached through other moves.
+    REQUIRE(alone.lines != next.lines);
     analyzer.new_game();
     REQUIRE(require_success(analyzer.analyze(request)) == alone);
   }

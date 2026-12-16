@@ -481,13 +481,147 @@ class KeptNodes final {
   std::size_t size_ = 0;
 };
 
+// Memory of `bytes` for a tree or a graph, aligned for 64-byte nodes and, on Linux, in pages of
+// 2 MiB (search.cpp).
+[[nodiscard]] void* allocate_tree_memory(std::size_t bytes);
+void free_tree_memory(void* memory, std::size_t bytes) noexcept;
+
+// A node of PUCT's graph, in three parts, which a search reads at different times: its results,
+// which a selection reads of every child it reaches by more than one edge; its shape, which a
+// selection reads of the node it chooses at; and its record, which finding a position, linking it,
+// and pruning read. One node is one cache line: nodes in blocks of four, with each part beside the
+// same parts of the other three, ran 2 to 10% fewer simulations a second, whether the results and
+// the shape shared their lines or not (docs/research-log.md, 2026-12-16). A node's results are from
+// the point of view of the player who made the move into it, as a TreeNode's are.
+struct PuctNodeStats {
+  // The sum of the simulations' chances of a win, scaled by PuctEdge::kWinScale, a draw counting
+  // half, over the node's own evaluations and its edges' shares: each edge's visits * kWinScale
+  // less its win sum.
+  std::int64_t win_sum = 0;
+  // The simulations through the node (with threads, those in flight included).
+  std::uint64_t visits = 0;
+};
+
+struct PuctNodeShape {
+  static constexpr std::uint8_t kSortedBit = 1U << 0U;
+  static constexpr std::uint8_t kDirty0Bit = 1U << 1U;
+  static constexpr std::uint8_t kDirty1Bit = 1U << 2U;
+
+  // The simulations that ended in a known draw: a finished game whose final margin after the
+  // handicap is 0.
+  std::uint32_t draws = 0;
+  // The first of the position's edges, which lie together from it, one for each empty square;
+  // kNoNode before the position has them.
+  std::uint32_t first_edge = kNoNode;
+  // On one thread, the second edge linked to this node when it has two parents, so a backup
+  // through one marks the other dirty without the other polling on every selection.
+  std::uint32_t second_parent = kNoNode;
+  // The stones on the board (read-only after creation).
+  std::uint8_t ply_value = 0;
+  // Bit 0: edges after the first are sorted. Bits 1-2: first/second parent marked dirty (1T).
+  std::uint8_t flags = 0;
+  // The edges that lead to a node.
+  std::uint8_t children = 0;
+  // On one thread, the length of the contiguous prefix of visited edges from first_edge.
+  std::uint8_t visited_prefix = 0;
+
+  [[nodiscard]] int ply() const noexcept { return static_cast<int>(ply_value); }
+  [[nodiscard]] std::uint32_t edge_count() const noexcept {
+    return static_cast<std::uint32_t>(kCellCount - ply());
+  }
+  [[nodiscard]] bool sorted() const noexcept { return (flags & kSortedBit) != 0; }
+};
+
+struct PuctNodeRecord {
+  static constexpr std::uint64_t kParentCountMask = 0xFFFFFFFFU;
+  static constexpr unsigned kFirstParentShift = 32;
+
+  PositionKey key;
+  // The part of the win sum from the node's own evaluations, scaled by PuctEdge::kWinScale: its
+  // leaves, and all it had when it lost its edges to a pruning.
+  std::int64_t base_win_sum = 0;
+  // The edges whose child the node is: their number in the low 32 bits, and the first of them to
+  // be linked in the high 32.
+  std::uint64_t parents = 0;
+
+  [[nodiscard]] std::uint32_t parent_count() const noexcept {
+    return static_cast<std::uint32_t>(parents & kParentCountMask);
+  }
+  [[nodiscard]] std::uint32_t first_parent() const noexcept {
+    return static_cast<std::uint32_t>(parents >> kFirstParentShift);
+  }
+};
+
+struct alignas(64) PuctNode {
+  PuctNodeStats stats;
+  PuctNodeShape shape;
+  PuctNodeRecord record;
+};
+
+static_assert(sizeof(PuctNode) == PuctLayout::kBytesPerNode);
+
+// PUCT's graph (docs/mcts.md, PUCT) in the memory of its layout, kept from one search to the next.
+// Nodes fill the arena from its bottom and the edges of each position from its top, each position's
+// edges followed by a header, an edge whose child is the position and whose move is their number,
+// so that a pruning walks the edges from the top without a list of them.
+struct PuctGraph {
+  static constexpr std::uint32_t kEdgesPerNode = sizeof(PuctNode) / sizeof(PuctEdge);
+
+  explicit PuctGraph(std::size_t tree_bytes);
+  PuctGraph(const PuctGraph&) = delete;
+  PuctGraph& operator=(const PuctGraph&) = delete;
+  ~PuctGraph();
+
+  [[nodiscard]] std::uint32_t node_count() const noexcept {
+    return static_cast<std::uint32_t>(allocation);
+  }
+  // The lowest edge in use: the room left lies between the nodes and it.
+  [[nodiscard]] std::uint32_t edge_low() const noexcept {
+    return static_cast<std::uint32_t>(allocation >> 32U);
+  }
+  void set_allocation(std::uint32_t nodes, std::uint32_t low_edge) noexcept {
+    allocation = (std::uint64_t{low_edge} << 32U) | nodes;
+  }
+
+  [[nodiscard]] PuctNodeStats& stats(std::uint32_t node) const noexcept {
+    return nodes[node].stats;
+  }
+  [[nodiscard]] PuctNodeShape& shape(std::uint32_t node) const noexcept {
+    return nodes[node].shape;
+  }
+  [[nodiscard]] PuctNodeRecord& record(std::uint32_t node) const noexcept {
+    return nodes[node].record;
+  }
+
+  PuctLayout layout;
+  void* memory;
+  // A slot holds the table's generation in its top 8 bits, 24 bits of its position's hash, and
+  // its node plus 1 in the low 32 bits. Only a slot of the table's generation is in use, so that a
+  // new graph empties the table at once.
+  std::uint64_t* slots;
+  PuctNode* nodes;
+  // The arena again, by edges: node i takes the places of edges kEdgesPerNode * i up to the next
+  // node's.
+  PuctEdge* edges;
+  std::uint32_t edge_capacity;
+  std::uint64_t generation = 0;
+  std::uint32_t root = 0;
+  // The nodes in the low 32 bits and the lowest edge in use in the high 32, in one word so that
+  // threads take room for either at once and see the same room left. On a cache line of its own,
+  // as Nodes::size_ is.
+  alignas(64) std::uint64_t allocation = 0;
+};
+
 // Searches with PUCT until the budget is spent, judging games against the handicap, on the
 // options' threads. The options must name an MCTS net. With a previous root, it continues that
-// search's tree if the tree holds the root.
-[[nodiscard]] SearchResult search_puct(PuctNodes& nodes, const SearchOptions& options,
+// search's graph if the graph holds the root.
+[[nodiscard]] SearchResult search_puct(PuctGraph& graph, const SearchOptions& options,
                                        const Position& root, int handicap_half_points,
                                        const std::optional<Position>& previous_root,
                                        const Budget& budget, const ProgressSink& progress);
+
+// Search::check_graph() for PUCT.
+[[nodiscard]] PuctGraphReport check_puct_graph(const PuctGraph& graph);
 
 }  // namespace poe2::mcts::detail
 

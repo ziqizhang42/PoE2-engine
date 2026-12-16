@@ -1,6 +1,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -39,7 +40,7 @@ using poe2::mcts::SearchOptions;
       .mcts_net = std::move(net),
       .puct = 1.5,
       .first_play_reduction = 0.25,
-      .tree_bytes = 100 * sizeof(poe2::mcts::PuctNode),
+      .tree_bytes = std::size_t{64} * 1024,
   };
 }
 
@@ -122,7 +123,7 @@ TEST_CASE("mcts with puct reports its net and constants", "[mcts][engine][puct]"
               "puct 1.5",
               "first-play-reduction 0.25",
               "seed 1",
-              "tree-bytes " + std::to_string(100 * sizeof(poe2::mcts::PuctNode)),
+              "tree-bytes 65536",
               "tree-reuse on",
               "threads 1",
           });
@@ -134,7 +135,7 @@ TEST_CASE("mcts with puct reports its net and constants", "[mcts][engine][puct]"
   };
   REQUIRE(poe2::mcts::search_diagnostics(result, search) ==
           "objective win value net selection puct winrate 0.7500 simulations 40 treenodes 41 "
-          "treecapacity 100 prunings 0 reused 0");
+          "treecapacity 332 prunings 0 reused 0");
 }
 
 TEST_CASE("mcts engine with puct returns the search's move and line but no score",

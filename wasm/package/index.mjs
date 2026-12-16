@@ -37,8 +37,9 @@ const solvedSearchMb = 32;
 const baseMemoryBytes = 16 * mebibyte;
 const solvedBoardMemoryBytes = 32 * mebibyte;
 const helperThreadMemoryBytes = 2 * mebibyte;
-// While MCTS prunes a full tree, it marks the nodes it keeps: 12 bytes for every 64 nodes
-// (detail::KeptNodes), of 32 bytes with PUCT and 48 with random playouts.
+// While MCTS prunes a full tree, it marks the nodes it keeps: 12 bytes for every 64 nodes, of 48
+// bytes with random playouts (detail::KeptNodes), and with PUCT of a graph that takes about 200 bytes
+// a node with its edges and table (NodeMarks). The share allows for nodes of 32 bytes.
 const mctsPruningShare = 12 / (64 * 32);
 
 export const supportedBoardSizes = Object.freeze([3, 5, 7]);
