@@ -37,6 +37,7 @@ design = "mcts-v2"
 l2 = [1e-6, 1e-5, 1e-4]
 max_iterations = 500
 threads = 8
+window = 3
 
 # The candidate's search benchmark times searches of positions from this book at 5.5 points; the
 # book only supplies the positions.
@@ -58,3 +59,18 @@ sequential_alt = 20.0
 name = "g000"
 parent = "mcts2-g000"
 seed = 1
+
+[[generations]]
+name = "g001"
+parent = "g000"
+seed = 2
+
+[[generations]]
+name = "g002"
+parent = "g001"
+seed = 3
+
+[[generations]]
+name = "g003"
+parent = "g002"
+seed = 4
