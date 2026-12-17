@@ -4,6 +4,30 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: how strong is `mcts5/g000` (`mcts-v3`) against `mcts4/g000` (`mcts-v2`)?
+
+Much stronger: `mcts5/g000` (`b10503d9bb13`) cleared its gate in just **226 games** at **56.2%**
+(`95–67–64`, **`+101.0 nElo`**, 95% betting confidence sequence `52.2%–61.2%`, `LLR +2.948` vs
+`+2.944`, `accept_alt`; 113 pairs: `0–3–86–17–7`, `24` won pairs vs `3` lost, zero `0–2` losses)
+on `holdout-v3` at 7 points and 100 ms/move (one thread each, engine default `first_play_reduction`
+`0.2`).
+
+`mcts5.toml` trains `mcts-v3` (exact-integer `16`-dim line-embedding NNUE value head + `mcts-v2`
+policy) from `mcts4/g000`'s self-play with `20,000` games of `4,000` simulations, `start_plies = 16`,
+`temperature_plies = 12`, `4–10` pt handicaps, and no self-play FPU reduction (`first_play_reduction`
+omitted so self-play keeps broader root exploration while gates use `0.2`). That yielded **713,008**
+unique positions (`570,038` train / `71,561` val / `71,409` test — `3.3×` `mcts4/g001`'s `217,528`).
+Training took `5.9` min total (`15m 44s` end-to-end including `5.8` min self-play and `3.9` min
+build/gate): policy L-BFGS picked `l2 = 1e-6` (`test CE 1.7702`, `top-1 72.1%`), and the GPU NNUE
+value fit (`value_epochs = 40`, `value_batch_size = 4096`, `value_lr = 3e-3`) picked
+`value_weight_decay = 1e-2` (`best_epoch = 27/40`, `0` clipped weights, `test LL 0.1226`, `Brier`
+`0.0243`, `ECE 0.0064`). Candidate inference ran at `3.22M pos/s` (`310 ns/pos`) and search at
+`683k sims/s`.
+
+Conclusion: replacing `mcts-v2`'s linear value head with `mcts-v3`'s NNUE plus mixed starts
+(`start_plies = 16`) and `4,000`-sim self-play delivers `+101 nElo` in a single 16-minute
+generation while opening the door to multi-generation `window = 3` climbing (`g001+`).
+
 ## 2026-12-16: can `mcts4` (`mcts-v2`) climb to `g001` with `window = 3`?
 
 Just barely, below the +20 nElo gate bar. Adding `window = 3` to `mcts4.toml` (training on

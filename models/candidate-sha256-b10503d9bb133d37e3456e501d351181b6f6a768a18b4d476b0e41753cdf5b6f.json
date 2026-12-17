@@ -1,0 +1,131 @@
+{
+  "benchmarks": {
+    "inference": {
+      "iterations": 100,
+      "positions": 2048,
+      "positions_per_second": 3222092.5775461034,
+      "seconds": 0.06356117804534733
+    },
+    "search": {
+      "positions": 16,
+      "simulations": 2000,
+      "simulations_per_second": 683396.1474611254
+    }
+  },
+  "git_commit": "2b2b751829d37b208619b023db88d144801862fd",
+  "lineage": {
+    "parent": "mcts4/g000",
+    "teacher": "mcts4/g000"
+  },
+  "metrics": {
+    "test": {
+      "policy_cross_entropy": 1.7701957674159103,
+      "policy_target_entropy": 1.4796208852840222,
+      "policy_uniform_cross_entropy": 2.8054274876232306,
+      "positions": 71409,
+      "top_move_agreement": 0.7209553011066928,
+      "value_brier": 0.0242569733218874,
+      "value_calibration_error": 0.006376371849107916,
+      "value_log_loss": 0.12263101286385808,
+      "value_target_mean": 0.49885018923968766,
+      "weight": 83492.0
+    },
+    "validation": {
+      "policy_cross_entropy": 1.741129079023856,
+      "policy_target_entropy": 1.462033044028938,
+      "policy_uniform_cross_entropy": 2.790714205086182,
+      "positions": 71561,
+      "top_move_agreement": 0.7387832147524321,
+      "value_brier": 0.027393278603098016,
+      "value_calibration_error": 0.009865729035458789,
+      "value_log_loss": 0.12718776556408853,
+      "value_target_mean": 0.5024805188519432,
+      "weight": 82644.0
+    }
+  },
+  "model_id": "candidate-sha256-b10503d9bb133d37e3456e501d351181b6f6a768a18b4d476b0e41753cdf5b6f",
+  "net": {
+    "design": "mcts-v3",
+    "file": "candidate-sha256-b10503d9bb133d37e3456e501d351181b6f6a768a18b4d476b0e41753cdf5b6f.poe2net",
+    "id": "b10503d9bb13",
+    "name": "mcts5/g000",
+    "parameters": 61001,
+    "sha256": "b10503d9bb133d37e3456e501d351181b6f6a768a18b4d476b0e41753cdf5b6f"
+  },
+  "provenance": {
+    "candidate_report_sha256": "be01139715152929614e9d280fc09907b751f8a029752b37aa244a46a4e2c89b",
+    "features_manifest_sha256": "4a8b7e2356736d1a14cf5846e375b1bbb330402e1c7fd5076f417905de970368",
+    "training_report_sha256": "d5163809180d34227e25bc9b4fa60fcc1c53ccd17d89fee030a174d6e0648431"
+  },
+  "recipe": {
+    "iteration": "g000",
+    "path": "training/minimax/recipes/mcts5.toml",
+    "run": "mcts5"
+  },
+  "schema": "poe2-archived-mcts-model",
+  "schema_version": 1,
+  "search": {
+    "first_play_reduction": 0.0,
+    "puct": 1.0
+  },
+  "selfplay": {
+    "chunk_games": 2000,
+    "corpus_id": "mcts5-g000",
+    "games": 20000,
+    "handicap_max_half_points": 20,
+    "handicap_min_half_points": 8,
+    "positions": 713008,
+    "search": {
+      "first_play_reduction": 0.0,
+      "puct": 1.0
+    },
+    "seed": 1,
+    "simulations": 4000,
+    "start_plies": 16,
+    "temperature_plies": 12,
+    "tree_mb": 64,
+    "workers": 6
+  },
+  "training": {
+    "fits": [
+      {
+        "iterations": 500,
+        "l2": 1e-06,
+        "validation": {
+          "policy_cross_entropy": 1.7411342066193092,
+          "policy_target_entropy": 1.462033044028938,
+          "policy_uniform_cross_entropy": 2.790714205086182,
+          "positions": 71561,
+          "top_move_agreement": 0.7388437152122356,
+          "weight": 82644.0
+        }
+      },
+      {
+        "iterations": 500,
+        "l2": 1e-05,
+        "validation": {
+          "policy_cross_entropy": 1.7521739431683956,
+          "policy_target_entropy": 1.462033044028938,
+          "policy_uniform_cross_entropy": 2.790714205086182,
+          "positions": 71561,
+          "top_move_agreement": 0.7313658583805237,
+          "weight": 82644.0
+        }
+      },
+      {
+        "iterations": 500,
+        "l2": 0.0001,
+        "validation": {
+          "policy_cross_entropy": 1.8116820977913306,
+          "policy_target_entropy": 1.462033044028938,
+          "policy_uniform_cross_entropy": 2.790714205086182,
+          "positions": 71561,
+          "top_move_agreement": 0.6839092977106626,
+          "weight": 82644.0
+        }
+      }
+    ],
+    "selected_l2": 1e-06
+  },
+  "validated_at_utc": "2026-12-17T00:04:07.848Z"
+}
