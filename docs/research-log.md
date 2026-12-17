@@ -4,6 +4,58 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: does KataGo-style self-play (`mcts6`) climb past `mcts5/g002`?
+
+No. `mcts6/g000` (`7d9a986af9de`) lost its gate to its parent `mcts5/g002` (`27d65796ad15`). It
+scored **44.4%** in 196 games (`63–85–48`, `−104.9 nElo`, 95% betting confidence sequence
+`39.8%–48.5%`, `LLR −2.961` vs `−2.944`, **`accept_null`**; 98 pairs: `2–21–72–3–0`, 3 won pairs
+vs 23 lost) on `holdout-v3` at 7 points and 100 ms/move. `g001` and `g002` were not started. The
+run took `24m 50s`.
+
+Its self-play (`mcts6.toml`) played 100,000 games of `mcts5/g002` with these settings:
+- an 80% handicap core of 6 to 8 points;
+- start plies played by engines, the fast self-play search for 80% of games;
+- playout caps of 6,000 and 500 simulations;
+- root noise, forced playouts, and policy target pruning on full searches;
+- temperature 1 on pruned visits and 0.5 on fast moves before ply 12, then the most-visited move.
+
+The games recorded 1,080,967 positions, about two thirds of them close (root value within 0.15 to
+0.85), but only **283,640** were distinct by board and handicap (226,937 train). `mcts5/g001`'s
+20,000 games had given 701,124. So `g000` trained on 7.4 times fewer distinct positions than
+`mcts5/g002`'s window (1,689,475). The fit reached policy `l2 = 1e-6` (`test CE 1.1568`,
+`top-1 64.0%`) and `value_weight_decay = 1e-2` (`test LL 0.5101`, `ECE 0.0377`). These are not
+comparable with `mcts5`'s, whose test positions were mostly decided.
+
+The copies come from the start mix and the move temperatures, not from the handicaps: ignoring the
+handicap still leaves only 226,365 distinct boards. Average copies of each position, counted within
+the games of each start source (`build/mcts6-selfplay/dups/`):
+
+| Start plies played by | Games | Start position | Self-play moves before ply 12 | Ply 13 on |
+|---|---:|---:|---:|---:|
+| fast self-play search | 80% | 4.54 | 12.95 | 4.37 |
+| minimax | 7.5% | 1.38 | 2.21 | 1.34 |
+| pattern-gain | 5% | 1.23 | 1.74 | 1.19 |
+| random playouts | 5% | 1.13 | 1.25 | 1.04 |
+| random moves | 2.5% | 1.12 | 1.18 | 1.03 |
+
+Three things narrow the games:
+- **The fast start search is narrow.** It gives a position the same result in every game, and at
+  200 simulations and temperature 1.2 it repeats its start positions 4.5 times.
+- **The temperature moves are sharp.** Pruned targets leave 2.76, 1.92, and 1.64 effective moves
+  (`exp(entropy)`) at plies 0–3, 4–7, and 8–11, where `mcts5`'s raw visits left 4.6, 4.5, and
+  5.1. Fast moves at temperature 0.5 are sharper still.
+- **Nothing widens the game after ply 12.** Every move from there is the most-visited move of a
+  search that is deterministic per position, so a duplicate at ply 12 stays one to the end of the
+  game. `mcts5/g000` repeated each position from ply 13 on only 1.13 times.
+
+This is the same narrowing that held `mcts4` back (217,528 distinct positions from `start_plies = 0`).
+
+Conclusion: `mcts6` is kept as a failed experiment and archived. The narrow corpus is the leading
+explanation for the loss, but it is not proven. Two other changes were not tested on their own:
+the value net learning mostly from close positions, and the pruned policy targets. The next run,
+`mcts7`, starts only once its self-play settings give a corpus about as distinct as `mcts5`'s,
+checked on a small corpus first.
+
 ## 2026-12-17: does 0.22.0 search as fast as 0.21.0?
 
 Yes — minimax and random playouts match 0.21.0, and default PUCT (`mcts5/g002` with `--first-play-reduction 0.2`) searches **faster** in simulations per second than 0.21.0 (`mcts4/g000` with no reduction), both natively and in Chromium 151. Even though a single `mcts-v3` evaluation takes ~309 ns natively against ~204 ns for `mcts-v2`, `mcts5/g002`'s sharper policy and the 0.2 first-play reduction concentrate visits onto deeper lines with more transposition hits, so fewer simulations expand a new leaf.
