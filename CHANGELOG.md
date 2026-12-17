@@ -1,18 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.22.0 - 2026-12-17 · net run2/g000 · mcts net mcts5/g002
 
-PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`) now searches with a first-play reduction of 0.2 by default, where 0.21.0 had none: a move not yet visited counts its position's mean less 0.2. In its `mcts-gate` against 0.21.0 on shuffled `holdout-v3` at 7 points and 100 ms a move, it scored 53.1% (168-141-123, 432 games, 95% interval 50.2% to 56.2%, normalized Elo +55, `accept_alt`), and 63.5% against minimax with its built-in net on `development-v3` (200 games), where 0.21.0's scored 62.0% on the same openings. Minimax and MCTS with random playouts are unchanged ([research log](docs/research-log.md), 2026-12-16).
+PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`) now defaults to a first-play reduction of 0.2 and ships `mcts5/g002` (`27d65796ad15`), the first built-in net of the new `mcts-v3` exact-integer NNUE value design. In its 2,000-game release comparison against 0.21.0 on shuffled `holdout-v3` at 7 points and 100 ms a move (one thread each), it scored **61.5%** (`968-508-524`, 95% confidence sequence 59.8% to 63.4%, normalized Elo **+162**, `accept_alt`; 1,000 pairs: `104` W–W, `268` W–D, `612` split/draw, `16` L–D, `0` L–L). On `development-v3` (200 games, 7 points, 100 ms a move), it scored **67.8%** (`117-46-37`, +232 normalized Elo, `53-0` in pairs) against minimax with `run2/g000` (where 0.21.0 scored 62.0%) and **83.5%** (+417 normalized Elo) against UCB1 with random playouts. Minimax and MCTS with random playouts are unchanged ([research log](docs/research-log.md), 2026-12-16 and 2026-12-17).
 
 ### MCTS engine
 
 - `--first-play-reduction` is 0.2 by default (0 through 0.21.0), and `--puct` stays 1, which a
   screen of both constants against 0.21.0's settings found best ([docs/mcts.md](docs/mcts.md#puct)).
-  A larger reduction did as well with `mcts4/g000` but collapsed the search with `mcts2/g000`, whose
-  priors are worse (0.4 scored 25.5% with it), so 0.2 is the largest that held up with both nets the
-  package ships. With the reduction the root's win rate follows its best line more closely: after
-  `d4 c3`, 20,000 simulations give Player 1 0.765 against 7 points, where 0.21.0 gave 0.674.
-  Simulations a second change only with the search's shape, 0.94 to 1.02 times 0.21.0's.
+  In its `mcts-gate` against 0.21.0 on shuffled `holdout-v3` at 7 points and 100 ms a move, it
+  scored 53.1% (`168-141-123`, 432 games, 95% interval 50.2% to 56.2%, normalized Elo +55,
+  `accept_alt`). A larger reduction did as well with `mcts4/g000` but collapsed the search with
+  `mcts2/g000`, whose priors are worse (0.4 scored 25.5% with it), so 0.2 is the largest that held
+  up with all nets the package ships.
 - Self-play (`poe2_mcts_data`) still searches with no reduction unless given one, so the MCTS
   recipes' commands and fingerprints are unchanged. A recipe's `first_play_reduction` of 0 is not
   passed to the tools, so a generation's candidate searches and gate after 0.21.0 search with 0.2
@@ -24,6 +24,12 @@ PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "p
   `simd128`, portable C++, and Python give bit-for-bit identical integers; native inference takes
   309 ns a position against 204 ns for `mcts-v2` ([docs/mcts.md](docs/mcts.md#mcts-v3)). Earlier
   MCTS designs and minimax are unchanged.
+- `mcts5/g002` (`27d65796ad15`, `mcts-v3`) replaces `mcts4/g000` (`245f1b2e9421`, `mcts-v2`) as
+  `poe2_mcts`'s built-in net after three consecutive `accept_alt` gate wins on shuffled
+  `holdout-v3` at 7 points and 100 ms a move: `mcts5/g000` over `mcts4/g000` (56.2%, 226 games,
+  +101 nElo), `mcts5/g001` over `mcts5/g000` (51.4%, 696 games, +36 nElo), and `mcts5/g002` over
+  `mcts5/g001` (51.0%, 1,014 games, +28 nElo). Head to head on `development-v3` (400 games,
+  100 ms), `mcts5/g002` scored 58.4% (+130 nElo, `53-2` in pairs) against `mcts4/g000`.
 
 ### Training
 
@@ -54,11 +60,12 @@ PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "p
 
 ### Browser package
 
-- An MCTS engine with a net searches with the same reduction and returns what the native engine
-  returns (the same best move, principal variation, and win rate for 203 `holdout-v3` positions at
-  20,000 visits); `wasm/tests/mcts_net_searches.txt` holds the new searches of both MCTS nets.
-- `engine.info.designs` for `search: "mcts"` now includes `mcts-v3`, compiled with WebAssembly
-  `simd128` and verified against native `poe2_mcts` on the `mcts-v3` reference net.
+- An MCTS engine with a net searches with the same 0.2 first-play reduction and `mcts-v3`
+  WebAssembly `simd128` evaluator, returning what the native engine returns (`engine.info.designs`
+  for `search: "mcts"` now includes `mcts-v3`).
+- `mctsNets` now ships the five-net chain `mcts5/g002`, `mcts5/g001`, `mcts5/g000`, `mcts4/g000`,
+  and `mcts2/g000` (`wasm/mcts-nets.csv`), each verified against native `poe2_mcts` at 20,000
+  visits (`wasm/tests/mcts_net_searches.txt`).
 
 ## 0.21.0 - 2026-12-16 · net run2/g000 · mcts net mcts4/g000
 
