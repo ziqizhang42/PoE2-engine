@@ -682,16 +682,16 @@ template <typename Key>
   return scores.size() - 1;
 }
 
-[[nodiscard]] StartSource draw_start_source(Random& random) noexcept {
-  std::uint32_t draw = random.below(
-      std::reduce(kStartSourceWeights.begin(), kStartSourceWeights.end(), std::uint32_t{0}));
-  for (std::size_t index = 0; index + 1 < kStartSourceWeights.size(); ++index) {
-    if (draw < kStartSourceWeights[index]) {
+[[nodiscard]] StartSource draw_start_source(const std::array<std::uint32_t, 5>& weights,
+                                            Random& random) noexcept {
+  std::uint32_t draw = random.below(std::reduce(weights.begin(), weights.end(), std::uint32_t{0}));
+  for (std::size_t index = 0; index + 1 < weights.size(); ++index) {
+    if (draw < weights[index]) {
       return static_cast<StartSource>(index);
     }
-    draw -= kStartSourceWeights[index];
+    draw -= weights[index];
   }
-  return static_cast<StartSource>(kStartSourceWeights.size() - 1);
+  return static_cast<StartSource>(weights.size() - 1);
 }
 
 constexpr std::size_t kStartPlayoutTreeBytes = std::size_t{4} << 20U;
@@ -729,15 +729,69 @@ struct Players {
   return visits;
 }
 
-[[nodiscard]] int searched_start_move(Search& search, const Position& position,
-                                      std::uint64_t simulations, int handicap_half_points,
-                                      Random& random) {
-  const SearchResult result =
-      search.search(position, engine::EngineLimits{.nodes = simulations}, handicap_half_points);
+[[nodiscard]] int playout_start_move(Search& search, const Position& position,
+                                     int handicap_half_points, Random& random) {
+  const SearchResult result = search.search(
+      position, engine::EngineLimits{.nodes = kStartPlayoutSimulations}, handicap_half_points);
   if (result.root_moves.empty()) {
     throw std::runtime_error{"a self-play start search visited no move"};
   }
-  return draw_square(visits_by_square(result), kStartSearchTemperature, random.next());
+  return draw_square(visits_by_square(result), kStartPlayoutTemperature, random.next());
+}
+
+[[nodiscard]] bool explores_start_root(const SelfplayOptions& options) noexcept {
+  return options.start_search_noise_weight > 0.0 ||
+         options.start_search_first_play_reduction.has_value();
+}
+
+// A move drawn in proportion to the net's priors^(1 / temperature): a softmax of its integer
+// logits, which are in units of 2^-10.
+[[nodiscard]] int policy_start_move(const MctsNet& net, const Position& position,
+                                    int handicap_half_points, double temperature, Random& random) {
+  NetOutput output;
+  net.evaluate(std::span{&position, 1}, std::span{&output, 1}, handicap_half_points);
+  std::array<int, kCellCount> squares{};
+  std::array<double, kCellCount> scores{};
+  std::size_t count = 0;
+  for (Bitboard moves = position.legal_moves(); moves != 0; moves &= moves - 1) {
+    const int square = std::countr_zero(moves);
+    squares[count] = square;
+    scores[count] =
+        static_cast<double>(output.policy_logits[static_cast<std::size_t>(square)]) / 1024.0;
+    ++count;
+  }
+  return squares[draw_softmax(std::span{scores}.first(count), temperature, random)];
+}
+
+[[nodiscard]] int fast_start_move(Search& search, const SelfplayOptions& options,
+                                  const Position& position, int handicap_half_points,
+                                  Random& random) {
+  if (options.start_search_simulations == 0) {
+    return policy_start_move(*options.search.mcts_net, position, handicap_half_points,
+                             options.start_search_temperature, random);
+  }
+  SearchResult result;
+  if (explores_start_root(options)) {
+    RootExploration exploration{
+        .noise_weight = options.start_search_noise_weight,
+        .first_play_reduction = options.start_search_first_play_reduction.value_or(
+            options.search.first_play_reduction)};
+    if (options.start_search_noise_weight > 0.0) {
+      exploration.noise = root_noise(position, options.root_noise_alpha, random);
+    }
+    result = search
+                 .search_explored(position, options.start_search_simulations, handicap_half_points,
+                                  exploration)
+                 .result;
+  } else {
+    result =
+        search.search(position, engine::EngineLimits{.nodes = options.start_search_simulations},
+                      handicap_half_points);
+  }
+  if (result.root_moves.empty()) {
+    throw std::runtime_error{"a self-play start search visited no move"};
+  }
+  return draw_square(visits_by_square(result), options.start_search_temperature, random.next());
 }
 
 // Minimax's best lines from an empty table, so that a search does not depend on those before it;
@@ -786,19 +840,18 @@ struct Players {
                               random)];
 }
 
-[[nodiscard]] int engine_start_move(StartSource source, const Position& position, Players& players,
-                                    Random& random, int handicap_half_points) {
+[[nodiscard]] int engine_start_move(StartSource source, const SelfplayOptions& options,
+                                    const Position& position, Players& players, Random& random,
+                                    int handicap_half_points) {
   switch (source) {
     case StartSource::kFastSearch:
-      return searched_start_move(players.search, position, kStartSearchSimulations,
-                                 handicap_half_points, random);
+      return fast_start_move(players.search, options, position, handicap_half_points, random);
     case StartSource::kMinimax:
       return minimax_start_move(*players.minimax, position, random);
     case StartSource::kPatternGain:
       return pattern_gain_start_move(position, random);
     case StartSource::kPlayouts:
-      return searched_start_move(*players.playouts, position, kStartPlayoutSimulations,
-                                 handicap_half_points, random);
+      return playout_start_move(*players.playouts, position, handicap_half_points, random);
     case StartSource::kRandom:
       break;
   }
@@ -868,10 +921,10 @@ struct MoveSearch {
   if (options.start_plies > 0) {
     const std::uint32_t start = random.below(options.start_plies + 1);
     if (options.start_mix == StartMix::kEngines) {
-      const StartSource source = draw_start_source(random);
+      const StartSource source = draw_start_source(options.start_source_weights, random);
       while (std::cmp_less(position.ply(), start)) {
         if (!position.play(square_from_index(
-                engine_start_move(source, position, players, random, handicap)))) {
+                engine_start_move(source, options, position, players, random, handicap)))) {
           throw std::logic_error{"a self-play start source chose an illegal move"};
         }
       }
@@ -902,9 +955,14 @@ struct MoveSearch {
       throw std::runtime_error{"a self-play search visited no move; give it more simulations"};
     }
     int move = square_index(result.best_move->square);
-    if (std::cmp_less(position.ply(), options.temperature_plies)) {
-      move = full ? draw_square(searched.target, 1.0, random.next())
-                  : draw_square(searched.target, options.fast_temperature, random.next());
+    const bool early = std::cmp_less(position.ply(), options.temperature_plies);
+    if (early || options.late_temperature > 0.0) {
+      const std::array<std::uint32_t, kCellCount> visits =
+          full && options.move_visits == MoveVisits::kRaw ? visits_by_square(result)
+                                                          : searched.target;
+      const double temperature = !early ? late_temperature_at(options, position.ply())
+                                        : (full ? 1.0 : options.fast_temperature);
+      move = draw_square(visits, temperature, random.next());
     }
     previous_root_value = value_sum / static_cast<double>(total);
     if (full) {
@@ -1125,6 +1183,50 @@ void validate(const SelfplayOptions& options) {
   if (options.start_mix == StartMix::kEngines && options.start_plies == 0) {
     throw std::invalid_argument{"the engines' start mix needs start plies"};
   }
+  if (options.start_source_weights != kStartSourceWeights) {
+    std::uint64_t sum = 0;
+    for (const std::uint32_t weight : options.start_source_weights) {
+      sum += weight;
+    }
+    if (options.start_mix != StartMix::kEngines || sum == 0 || sum > kLargestStartSourceWeightSum) {
+      throw std::invalid_argument{
+          "start source weights belong to the engines' start mix and sum to 1 to 1000000"};
+    }
+  }
+  const bool default_start_search = options.start_search_simulations == kStartSearchSimulations &&
+                                    options.start_search_temperature == kStartSearchTemperature &&
+                                    !explores_start_root(options);
+  if (!default_start_search && options.start_mix != StartMix::kEngines) {
+    throw std::invalid_argument{"start search settings belong to the engines' start mix"};
+  }
+  if (options.start_search_simulations > std::numeric_limits<std::uint32_t>::max() ||
+      !(options.start_search_temperature > 0.0 &&
+        std::isfinite(options.start_search_temperature)) ||
+      !(options.start_search_noise_weight >= 0.0 && options.start_search_noise_weight <= 1.0) ||
+      (options.start_search_first_play_reduction.has_value() &&
+       !(*options.start_search_first_play_reduction >= 0.0 &&
+         *options.start_search_first_play_reduction <= 1.0))) {
+    throw std::invalid_argument{
+        "the start search takes 0 to 4294967295 simulations, a positive temperature, root noise "
+        "weighing 0 to 1, and a first-play reduction of 0 to 1"};
+  }
+  if (options.start_search_simulations == 0 &&
+      (explores_start_root(options) || options.search.selection != Selection::kPuct ||
+       options.search.mcts_net == nullptr)) {
+    throw std::invalid_argument{
+        "start moves drawn from the policy need PUCT's net and no start search exploration"};
+  }
+  if (explores_start_root(options) &&
+      (options.search.selection != Selection::kPuct || options.search.threads != 1)) {
+    throw std::invalid_argument{"the start search explores the root of PUCT on one thread only"};
+  }
+  if (!(options.late_temperature >= 0.0 && std::isfinite(options.late_temperature)) ||
+      !(options.late_temperature_halflife >= 0.0 &&
+        std::isfinite(options.late_temperature_halflife)) ||
+      (options.late_temperature_halflife > 0.0 && options.late_temperature == 0.0)) {
+    throw std::invalid_argument{
+        "the late temperature is 0 or more, and its half-life 0 or more with a late temperature"};
+  }
   if (options.fast_simulations > std::numeric_limits<std::uint32_t>::max() ||
       options.full_search_percent_close > 100 || options.full_search_percent_decided > 100 ||
       !(options.decided_root_value >= 0.0 && options.decided_root_value <= 0.5) ||
@@ -1146,6 +1248,10 @@ void validate(const SelfplayOptions& options) {
       (options.search.selection != Selection::kPuct || options.search.threads != 1)) {
     throw std::invalid_argument{"self-play explores the root of PUCT on one thread only"};
   }
+}
+
+std::string_view move_visits_name(MoveVisits visits) noexcept {
+  return visits == MoveVisits::kRaw ? "raw" : "target";
 }
 
 std::string_view start_mix_name(StartMix mix) noexcept {
@@ -1180,6 +1286,31 @@ std::string settings_text(const SelfplayOptions& options) {
     text += "start_mix=" + std::string{start_mix_name(options.start_mix)} +
             "\nstart_net=" + std::string{minimax::default_net()->sha256()} + "\n";
   }
+  if (options.start_source_weights != kStartSourceWeights) {
+    text += "start_source_weights=";
+    for (std::size_t index = 0; index < options.start_source_weights.size(); ++index) {
+      text += (index == 0 ? "" : ",") + std::to_string(options.start_source_weights[index]);
+    }
+    text += "\n";
+  }
+  if (options.start_search_simulations != kStartSearchSimulations) {
+    text += "start_search_simulations=" + std::to_string(options.start_search_simulations) + "\n";
+  }
+  if (options.start_search_temperature != kStartSearchTemperature) {
+    text += "start_search_temperature=" + decimal(options.start_search_temperature) + "\n";
+  }
+  if (options.start_search_noise_weight > 0.0) {
+    text += "start_search_noise_weight=" + decimal(options.start_search_noise_weight) + "\n";
+    // The concentration is root_noise_alpha's, which full searches' noise names otherwise.
+    if (options.root_noise_weight == 0.0) {
+      text += "root_noise_alpha=" + decimal(options.root_noise_alpha) + "\n";
+    }
+  }
+  if (options.start_search_first_play_reduction.has_value()) {
+    text +=
+        "start_search_first_play_reduction=" + decimal(*options.start_search_first_play_reduction) +
+        "\n";
+  }
   if (options.fast_simulations > 0) {
     text += "fast_simulations=" + std::to_string(options.fast_simulations) +
             "\nfull_search_percent_close=" + std::to_string(options.full_search_percent_close) +
@@ -1196,6 +1327,15 @@ std::string settings_text(const SelfplayOptions& options) {
   }
   if (options.root_first_play_reduction.has_value()) {
     text += "root_first_play_reduction=" + decimal(*options.root_first_play_reduction) + "\n";
+  }
+  if (options.move_visits != MoveVisits::kTarget) {
+    text += "move_visits=" + std::string{move_visits_name(options.move_visits)} + "\n";
+  }
+  if (options.late_temperature > 0.0) {
+    text += "late_temperature=" + decimal(options.late_temperature) + "\n";
+  }
+  if (options.late_temperature_halflife > 0.0) {
+    text += "late_temperature_halflife=" + decimal(options.late_temperature_halflife) + "\n";
   }
   text += "selection=" + std::string{selection_name(search.selection)} +
           "\nobjective=" + std::string{objective_name(search.objective)} +
@@ -1247,7 +1387,17 @@ int game_handicap(const SelfplayOptions& options, std::uint64_t game) noexcept {
 StartSource start_source(const SelfplayOptions& options, std::uint64_t game) noexcept {
   Random random = game_random(options, game);
   static_cast<void>(random.below(options.start_plies + 1));
-  return draw_start_source(random);
+  return draw_start_source(options.start_source_weights, random);
+}
+
+double late_temperature_at(const SelfplayOptions& options, int ply) noexcept {
+  if (options.late_temperature_halflife == 0.0) {
+    return options.late_temperature;
+  }
+  const double plies =
+      static_cast<double>(ply + 1) - static_cast<double>(options.temperature_plies);
+  return options.late_temperature +
+         ((1.0 - options.late_temperature) * std::exp2(-plies / options.late_temperature_halflife));
 }
 
 int draw_square(const std::array<std::uint32_t, kCellCount>& visits, double temperature,

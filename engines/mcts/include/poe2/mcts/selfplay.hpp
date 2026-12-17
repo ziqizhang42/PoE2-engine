@@ -60,10 +60,12 @@ enum class StartSource : std::uint8_t {
   kRandom,
 };
 
-// What a game with StartMix::kEngines asks of each source, and their weights in 1,000.
+// What a game with StartMix::kEngines asks of each source, and their weights in 1,000. The fast
+// search's simulations and temperature are the defaults of settings.
 inline constexpr std::uint64_t kStartSearchSimulations = 200;
 inline constexpr std::uint64_t kStartPlayoutSimulations = 400;
 inline constexpr double kStartSearchTemperature = 1.2;
+inline constexpr double kStartPlayoutTemperature = 1.2;
 inline constexpr std::uint64_t kStartMinimaxNodes = 3000;
 inline constexpr int kStartMinimaxLines = 5;
 inline constexpr std::size_t kStartMinimaxHashBytes = std::size_t{1} << 20U;
@@ -71,6 +73,19 @@ inline constexpr std::size_t kStartMinimaxHashBytes = std::size_t{1} << 20U;
 inline constexpr double kStartMinimaxTemperature = 2.0;
 inline constexpr double kStartPatternGainTemperature = 2.0;
 inline constexpr std::array<std::uint32_t, 5> kStartSourceWeights{800, 75, 50, 50, 25};
+// A weight of 0 leaves a source out; their sum must be 1 to this.
+inline constexpr std::uint32_t kLargestStartSourceWeightSum = 1'000'000;
+
+// The visits a full search's move is drawn from before temperature_plies, or later with a late
+// temperature.
+enum class MoveVisits : std::uint8_t {
+  // The visits the record keeps: pruned ones with forced playouts.
+  kTarget,
+  // All of the search's visits, forced and noisy ones included.
+  kRaw,
+};
+
+[[nodiscard]] std::string_view move_visits_name(MoveVisits visits) noexcept;
 
 // Root noise's Dirichlet concentration is the alpha setting over the legal moves, within these.
 inline constexpr double kSmallestNoiseConcentration = 0.15;
@@ -90,6 +105,16 @@ struct SelfplayOptions {
   // every game starts from the empty board.
   std::uint32_t start_plies = 0;
   StartMix start_mix = StartMix::kPositionSources;
+  // The weights of the engines' start mix, by StartSource.
+  std::array<std::uint32_t, 5> start_source_weights = kStartSourceWeights;
+  // StartSource::kFastSearch's moves: drawn in proportion to visits^(1 / start_search_temperature)
+  // of a search of this many simulations, or with 0 to the net's priors^(1 / that temperature).
+  // The search can explore its root with Dirichlet noise of this weight and the concentration of
+  // root_noise_alpha, and a first-play reduction of the root's own (RootExploration).
+  std::uint64_t start_search_simulations = kStartSearchSimulations;
+  double start_search_temperature = kStartSearchTemperature;
+  double start_search_noise_weight = 0.0;
+  std::optional<double> start_search_first_play_reduction;
   // Each game's handicap, drawn uniformly from this range of half-points for the game; its
   // searches, margins, and results use it.
   int handicap_min_half_points = kSelfPlayHandicapHalfPoints;
@@ -109,6 +134,14 @@ struct SelfplayOptions {
   double decided_root_value = 0.15;
   // Before temperature_plies, a fast search's move is drawn in proportion to visits^(1 / this).
   double fast_temperature = 1.0;
+  MoveVisits move_visits = MoveVisits::kTarget;
+  // From temperature_plies on, every move is drawn in proportion to visits^(1 / this); at 0 it is
+  // the most visited.
+  double late_temperature = 0.0;
+  // With a half-life above 0, the late temperature starts at 1 and halves its distance to
+  // late_temperature every this many plies: at ply p it is late_temperature + (1 -
+  // late_temperature) * 2^(-(p + 1 - temperature_plies) / half-life).
+  double late_temperature_halflife = 0.0;
   // Root exploration of full searches (RootExploration, docs/mcts-data.md): Dirichlet noise of this
   // weight and concentration root_noise_alpha / legal moves, forced playouts with this factor, and
   // a first-play reduction of the root's own. Each is off at 0, or without a value. Forced
@@ -207,6 +240,10 @@ void validate(const SelfplayOptions& options);
 [[nodiscard]] int game_handicap(const SelfplayOptions& options, std::uint64_t game) noexcept;
 // Who plays a game's start plies with StartMix::kEngines, from the seed and the game alone.
 [[nodiscard]] StartSource start_source(const SelfplayOptions& options, std::uint64_t game) noexcept;
+
+// The temperature a move at this ply, temperature_plies or later, is drawn with; 0 plays the most
+// visited move.
+[[nodiscard]] double late_temperature_at(const SelfplayOptions& options, int ply) noexcept;
 
 // A square drawn in proportion to visits^(1 / temperature) with the random numbers of `seed`; at
 // temperature 1, in proportion to the visits, as self-play has always drawn. Requires a visit.

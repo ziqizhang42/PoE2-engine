@@ -103,6 +103,11 @@ tables of the same names override them key by key:
 | | `root_noise_weight`, `root_noise_alpha` | 0, 10.83 | Dirichlet noise at full searches' roots ([mcts-data.md](mcts-data.md#root-exploration)) |
 | | `forced_playouts` | 0 | forced playouts at full searches' roots, with policy target pruning |
 | | `root_first_play_reduction` | unset | the first-play reduction of full searches' roots, in place of `[search]`'s |
+| | `start_source_weights` | `[800, 75, 50, 50, 25]` | the weights of the engines' start mix, in the order above ([mcts-data.md](mcts-data.md#games)) |
+| | `start_search_simulations`, `start_search_temperature` | 200, 1.2 | the engines' start search: its simulations (0 draws from the net's policy) and temperature |
+| | `start_search_noise_weight`, `start_search_first_play_reduction` | 0, unset | Dirichlet noise at the start search's root, with `root_noise_alpha`, and its root's first-play reduction |
+| | `move_visits` | `target` | the visits a full search's move is drawn from: the recorded target, or `raw` ([mcts-data.md](mcts-data.md#temperature)) |
+| | `late_temperature`, `late_temperature_halflife` | 0, 0 | the temperature of moves from `temperature_plies` on, decaying to it from 1 with a half-life in plies; 0 plays the most visited |
 | `search` | `selection` | `puct` | how a net searches, in self-play and in gates: `puct` with its priors and values, or `ucb1` with its values ([mcts.md](mcts.md#search)) |
 | | `puct` | 1.0 | PUCT's constant |
 | | `first_play_reduction` | 0 | PUCT's first-play reduction. 0 is not passed to the tools, so self-play (`poe2_mcts_data`) searches with none and a candidate's searches and its gate (`poe2_mcts`) with the engine's default, 0.2 after 0.21.0 ([mcts.md](mcts.md#puct)) |
@@ -133,8 +138,11 @@ so `mcts1` through `mcts4` keep their own; `window` enters as the generations it
 its first setting (`start_mix` other than `position-sources`, a `handicap_core_percent` or
 `fast_simulations` above 0, `root_noise_weight` or `forced_playouts` above 0, or a
 `root_first_play_reduction`); a group that is off enters no fingerprint, command, or corpus, and a
-recipe that sets another setting of a group that is off is refused. Root exploration needs a parent
-with a net and `selection = "puct"`.
+recipe that sets another setting of a group that is off is refused. Each setting from
+`start_source_weights` on is a group of its own, on when it differs from its default, and
+`root_noise_alpha` is on with either noise. Root exploration, and a start search that explores its
+root or reads the policy, need a parent with a net and `selection = "puct"`; the start settings
+need `start_mix = "engines"`.
 
 For `mcts-v1` and `mcts-v2`, training standardizes the 19 gain summaries by their count-weighted mean and
 spread over the train split, so that one L2 strength suits summaries of every range, and turns

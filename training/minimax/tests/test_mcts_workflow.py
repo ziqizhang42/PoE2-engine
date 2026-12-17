@@ -6,6 +6,7 @@ import json
 import shutil
 import textwrap
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -71,6 +72,17 @@ EXPLORED_SELFPLAY = """
     forced_playouts = 2.0
     root_first_play_reduction = 0.0
 """
+# mcts7's settings added to mcts6's: the start mix and moves widened.
+WIDENED_SELFPLAY = (EXPLORED_SELFPLAY + """\
+    full_search_percent_decided = 20
+    start_source_weights = [625, 150, 100, 100, 25]
+    start_search_temperature = 2.0
+    start_search_noise_weight = 0.25
+    start_search_first_play_reduction = 0.0
+    move_visits = "raw"
+    late_temperature = 0.25
+    late_temperature_halflife = 3.0
+""").replace("fast_temperature = 0.5", "fast_temperature = 1.0")
 RUN2_G000_SHA256 = "167376a49b9fd585f6bc5211b118aefac0a321eb6f7f7663af7d73a14d5a91f6"
 
 
@@ -296,7 +308,14 @@ class MctsRecipeTest(MctsRecipeFixture):
             fast_temperature = 1.0
             root_noise_weight = 0.0
             root_noise_alpha = 10.83
-            forced_playouts = 0.0""")))
+            forced_playouts = 0.0
+            start_source_weights = [800, 75, 50, 50, 25]
+            start_search_simulations = 200
+            start_search_temperature = 1.2
+            start_search_noise_weight = 0.0
+            move_visits = "target"
+            late_temperature = 0.0
+            late_temperature_halflife = 0.0""")))
         self.assertEqual(stage_fingerprints(named), stage_fingerprints(plain))
         self.assertEqual(mcts_workflow.selfplay_arguments(named, named.generation("g001")),
                          mcts_workflow.selfplay_arguments(plain, plain.generation("g001")))
@@ -334,6 +353,108 @@ class MctsRecipeTest(MctsRecipeFixture):
                 "forced playouts 2.0 with policy target pruning, first-play reduction 0.0"):
             with self.subTest(line=line):
                 self.assertEqual(plan.count(line), 1)
+
+    def test_widened_self_play_moves_only_its_generations_self_play_stages(self) -> None:
+        explored = stage_fingerprints(self.chain(CHAIN + EXPLORED_SELFPLAY))
+        config = self.chain(CHAIN + WIDENED_SELFPLAY)
+        after = stage_fingerprints(config)
+        self.assertEqual({stage for stage in explored if explored[stage] != after[stage]},
+                         {stage for stage in explored if stage.startswith("selfplay:g001:") and
+                          not stage.endswith(":features")})
+        arguments = mcts_workflow.selfplay_arguments(config, config.generation("g001"))
+        self.assertEqual(arguments[arguments.index("--root-noise-weight"):], [
+            "--root-noise-weight", "0.25", "--root-noise-alpha", "10.83",
+            "--forced-playouts", "2.0", "--root-first-play-reduction", "0.0",
+            "--start-source-weights", "625,150,100,100,25", "--start-search-temperature", "2.0",
+            "--start-search-noise-weight", "0.25", "--start-search-first-play-reduction", "0.0",
+            "--move-visits", "raw", "--late-temperature", "0.25",
+            "--late-temperature-halflife", "3.0"])
+        self.assertIn("--full-search-percent-decided", arguments)
+        self.assertEqual(arguments[arguments.index("--full-search-percent-decided") + 1], "20")
+        plan = self.plan(config)
+        for line in (
+                "  self-play starts: 0 to 12 unrecorded plies, drawn for each game, by the "
+                "engines' mix (62.5% fast MCTS, 15% minimax, 10% pattern-gain, 10% random "
+                "playouts, 2.5% random moves); fast MCTS 200 simulations at temperature 2.0, "
+                "Dirichlet noise 0.25, root first-play reduction 0.0",
+                "  self-play moves: full searches' moves drawn from their raw visits",
+                "  self-play late temperature: 0.25 from ply 12, decaying from 1 with a "
+                "half-life of 3.0 plies"):
+            with self.subTest(line=line):
+                self.assertEqual(plan.count(line), 1)
+        self.assertFalse(any("by the engines' mix (80%" in line for line in plan))
+
+        policy = self.chain(CHAIN + WIDENED_SELFPLAY.replace(
+            "start_search_noise_weight = 0.25\n    start_search_first_play_reduction = 0.0",
+            "start_search_simulations = 0").replace("start_search_temperature = 2.0",
+                                                    "start_search_temperature = 1.4"))
+        arguments = mcts_workflow.selfplay_arguments(policy, policy.generation("g001"))
+        self.assertEqual(arguments[arguments.index("--start-search-simulations"):][:4],
+                         ["--start-search-simulations", "0", "--start-search-temperature", "1.4"])
+        self.assertTrue(any(line.endswith("fast MCTS moves from its policy at temperature 1.4")
+                            for line in self.plan(policy)))
+
+    def test_widened_self_play_setting_errors_are_refused(self) -> None:
+        def widened(old: str, new: str) -> str:
+            changed = WIDENED_SELFPLAY.replace(old, new)
+            self.assertNotEqual(changed, WIDENED_SELFPLAY)
+            return CHAIN + changed
+
+        def selfplay(body: str) -> str:
+            return CHAIN.replace("chunk_games = 20", f"chunk_games = 20\n{body}")
+
+        cases = {
+            "must be a list of 5 non-negative integers":
+                widened("[625, 150, 100, 100, 25]", "[625, 150, 100, 100]"),
+            "start_source_weights must sum to 1 to 1000000":
+                widened("[625, 150, 100, 100, 25]", "[0, 0, 0, 0, 0]"),
+            "start source and start search settings need start_mix engines":
+                widened('start_mix = "engines"', 'start_mix = "position-sources"'),
+            "start search settings are out of range":
+                widened("start_search_noise_weight = 0.25", "start_search_noise_weight = 1.5"),
+            "start moves drawn from the policy take no start search exploration":
+                widened("start_search_temperature = 2.0", "start_search_simulations = 0"),
+            "move_visits must be one of": widened('move_visits = "raw"', 'move_visits = "all"'),
+            "sets late_temperature_halflife without late_temperature":
+                widened("late_temperature = 0.25", "late_temperature = 0.0"),
+            "start search explores its root or reads the policy":
+                selfplay('start_plies = 12\nstart_mix = "engines"\n'
+                         "start_search_noise_weight = 0.25"),
+        }
+        for message, body in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(
+                    (MctsWorkflowError, WorkflowConfigError), message):
+                self.chain(body)
+
+    def test_a_corpus_must_have_the_recipes_widened_self_play_settings(self) -> None:
+        selfplay = self.chain(CHAIN + WIDENED_SELFPLAY).generation("g001").selfplay
+        written = {
+            "start_mix": "engines", "start_net": RUN2_G000_SHA256,
+            "handicap_core_min_half_points": "12", "handicap_core_max_half_points": "16",
+            "handicap_core_percent": "80", "fast_simulations": "50",
+            "full_search_percent_close": "50", "full_search_percent_decided": "20",
+            "decided_root_value": "0.15", "fast_temperature": "1", "root_noise_weight": "0.25",
+            "root_noise_alpha": "10.83", "forced_playouts": "2", "root_first_play_reduction": "0",
+            "start_source_weights": "625,150,100,100,25", "start_search_temperature": "2",
+            "start_search_noise_weight": "0.25", "start_search_first_play_reduction": "0",
+            "move_visits": "raw", "late_temperature": "0.25", "late_temperature_halflife": "3"}
+        match = mcts_workflow._optional_settings_match
+        self.assertTrue(match(written, selfplay))
+        for key, text in (("start_source_weights", "625,150,100,25,100"), ("move_visits", "target"),
+                          ("late_temperature_halflife", "4"), ("start_search_temperature", "1.2")):
+            with self.subTest(key=key):
+                self.assertFalse(match({**written, key: text}, selfplay))
+        self.assertFalse(match({key: text for key, text in written.items()
+                                if key != "start_source_weights"}, selfplay))
+
+        start_noise_only = replace(selfplay, root_noise_weight=0.0, forced_playouts=0.0,
+                                   root_first_play_reduction=None)
+        without_root = {key: text for key, text in written.items()
+                        if key not in ("root_noise_weight", "forced_playouts",
+                                       "root_first_play_reduction")}
+        self.assertTrue(match(without_root, start_noise_only))
+        self.assertFalse(match({key: text for key, text in without_root.items()
+                                if key != "root_noise_alpha"}, start_noise_only))
 
     def test_later_self_play_setting_errors_are_refused(self) -> None:
         def selfplay(body: str) -> str:

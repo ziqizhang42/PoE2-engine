@@ -953,3 +953,247 @@ TEST_CASE("the new self-play settings are checked and off by default", "[mcts][s
     options.root_first_play_reduction.reset();
   }));
 }
+
+namespace {
+
+// mcts7's self-play at a test's size: mcts6's, with its start mix and moves widened.
+[[nodiscard]] selfplay::SelfplayOptions widened_options(std::uint64_t games) {
+  selfplay::SelfplayOptions options = explored_options(games);
+  options.start_source_weights = {625, 150, 100, 100, 25};
+  options.start_search_temperature = 2.0;
+  options.start_search_noise_weight = 0.25;
+  options.start_search_first_play_reduction = 0.0;
+  options.full_search_percent_decided = 20;
+  options.fast_temperature = 1.0;
+  options.move_visits = selfplay::MoveVisits::kRaw;
+  options.late_temperature = 0.25;
+  options.late_temperature_halflife = 3.0;
+  return options;
+}
+
+// Games whose start plies the fast search plays, every move after them recorded.
+[[nodiscard]] selfplay::SelfplayOptions fast_start_options(std::uint64_t games) {
+  selfplay::SelfplayOptions options = puct_options(games);
+  options.start_plies = 12;
+  options.start_mix = selfplay::StartMix::kEngines;
+  options.start_source_weights = {1, 0, 0, 0, 0};
+  return options;
+}
+
+[[nodiscard]] std::size_t count_of(std::string_view text, std::string_view part) {
+  std::size_t count = 0;
+  for (std::size_t at = text.find(part); at != std::string_view::npos;
+       at = text.find(part, at + 1)) {
+    ++count;
+  }
+  return count;
+}
+
+}  // namespace
+
+TEST_CASE("start source weights set the engines' start mix", "[mcts][selfplay][start]") {
+  selfplay::SelfplayOptions options = puct_options(4);
+  options.start_plies = 12;
+  options.start_mix = selfplay::StartMix::kEngines;
+  CHECK(selfplay::settings_text(options).find("start_source_weights") == std::string::npos);
+  options.start_source_weights = {625, 150, 100, 100, 25};
+  constexpr std::uint64_t kGames = 40000;
+  std::array<std::uint64_t, selfplay::kStartSourceWeights.size()> drawn{};
+  for (std::uint64_t game = 0; game < kGames; ++game) {
+    ++drawn[static_cast<std::size_t>(selfplay::start_source(options, game))];
+  }
+  for (std::size_t source = 0; source < drawn.size(); ++source) {
+    const double expected =
+        static_cast<double>(kGames * options.start_source_weights[source]) / 1000.0;
+    CHECK(std::abs(static_cast<double>(drawn[source]) - expected) < 5.0 * std::sqrt(expected));
+  }
+  CHECK_THAT(selfplay::settings_text(options),
+             ContainsSubstring("\nstart_source_weights=625,150,100,100,25\n"));
+
+  options.start_source_weights = {0, 0, 1, 0, 0};
+  for (std::uint64_t game = 0; game < 200; ++game) {
+    CHECK(selfplay::start_source(options, game) == selfplay::StartSource::kPatternGain);
+  }
+}
+
+TEST_CASE("the start search explores its root, or the net's policy plays the start plies",
+          "[mcts][selfplay][start]") {
+  selfplay::SelfplayOptions options = fast_start_options(6);
+  const std::vector<selfplay::GameRecord> plain = selfplay::play_chunk(options, 0, 6).records;
+  const std::string plain_text = selfplay::settings_text(options);
+  for (const std::string_view key : {"start_search", "root_noise_alpha"}) {
+    CHECK(plain_text.find(key) == std::string::npos);
+  }
+
+  options.start_search_temperature = 2.0;
+  options.start_search_noise_weight = 0.25;
+  options.start_search_first_play_reduction = 0.0;
+  const selfplay::Chunk explored = selfplay::play_chunk(options, 0, 6);
+  CHECK(explored.records != plain);
+  CHECK(std::ranges::equal(selfplay::play_game(options, 2), games_of(explored.records, 6)[2]));
+  options.workers = 3;
+  CHECK(selfplay::play_chunk(options, 0, 6).records == explored.records);
+  CHECK_THAT(selfplay::settings_text(options),
+             ContainsSubstring("\nstart_search_temperature=2\nstart_search_noise_weight=0.25\n"
+                               "root_noise_alpha=10.83\nstart_search_first_play_reduction=0\n"));
+  options.root_noise_weight = 0.25;
+  CHECK(count_of(selfplay::settings_text(options), "root_noise_alpha=") == 1);
+  options.root_noise_weight = 0.0;
+
+  options.start_search_noise_weight = 0.0;
+  options.start_search_first_play_reduction.reset();
+  options.start_search_simulations = 0;
+  options.start_search_temperature = 1.4;
+  const selfplay::Chunk policy = selfplay::play_chunk(options, 0, 6);
+  CHECK(policy.records != plain);
+  options.workers = 1;
+  CHECK(selfplay::play_chunk(options, 0, 6).records == policy.records);
+  CHECK_THAT(selfplay::settings_text(options),
+             ContainsSubstring("\nstart_search_simulations=0\nstart_search_temperature=1.4\n"));
+
+  // Nearly at temperature 0, the policy's start move is one of its most likely.
+  options.start_search_temperature = 1e-3;
+  const Position empty;
+  int checked = 0;
+  for (std::uint64_t game = 0; game < 200 && checked < 3; ++game) {
+    const std::vector<selfplay::GameRecord> records = selfplay::play_game(options, game);
+    if (records.front().ply != 1) {
+      continue;
+    }
+    poe2::mcts::NetOutput output;
+    options.search.mcts_net->evaluate(std::span{&empty, 1}, std::span{&output, 1},
+                                      selfplay::game_handicap(options, game));
+    const int square = std::countr_zero(records.front().player_one);
+    CHECK(output.policy_logits[static_cast<std::size_t>(square)] ==
+          *std::ranges::max_element(output.policy_logits));
+    ++checked;
+  }
+  CHECK(checked == 3);
+}
+
+TEST_CASE("full searches' moves can come from their raw visits", "[mcts][selfplay][explore]") {
+  selfplay::SelfplayOptions options = explored_options(6);
+  const std::vector<selfplay::GameRecord> target = selfplay::play_chunk(options, 0, 6).records;
+  options.move_visits = selfplay::MoveVisits::kRaw;
+  const selfplay::Chunk raw = selfplay::play_chunk(options, 0, 6);
+  CHECK(raw.records != target);
+  for (const selfplay::GameRecord& record : raw.records) {
+    CHECK(visit_total(record.visits) <= options.simulations - 1);
+  }
+  options.workers = 3;
+  CHECK(selfplay::play_chunk(options, 0, 6).records == raw.records);
+  CHECK_THAT(selfplay::settings_text(options), ContainsSubstring("\nmove_visits=raw\n"));
+  options.move_visits = selfplay::MoveVisits::kTarget;
+  CHECK(selfplay::settings_text(options).find("move_visits") == std::string::npos);
+}
+
+TEST_CASE("a late temperature decays to its floor and draws the later moves",
+          "[mcts][selfplay][temperature]") {
+  selfplay::SelfplayOptions options = puct_options(8);
+  options.temperature_plies = 12;
+  CHECK(selfplay::late_temperature_at(options, 30) == 0.0);
+  options.late_temperature = 0.25;
+  CHECK(selfplay::late_temperature_at(options, 12) == 0.25);
+  CHECK(selfplay::late_temperature_at(options, 48) == 0.25);
+  options.late_temperature_halflife = 3.0;
+  CHECK(std::abs(selfplay::late_temperature_at(options, 14) - 0.625) < 1e-12);
+  CHECK(std::abs(selfplay::late_temperature_at(options, 17) - 0.4375) < 1e-12);
+  CHECK(selfplay::late_temperature_at(options, 12) > 0.625);
+  CHECK(selfplay::late_temperature_at(options, 12) < 1.0);
+  CHECK(std::abs(selfplay::late_temperature_at(options, 48) - 0.25) < 0.001);
+  CHECK_THAT(selfplay::settings_text(options),
+             ContainsSubstring("\nlate_temperature=0.25\nlate_temperature_halflife=3\n"));
+
+  const auto late_moves_not_most_visited = [](const selfplay::SelfplayOptions& settings) {
+    int count = 0;
+    for (const selfplay::GameRecord& record :
+         selfplay::play_chunk(settings, 0, settings.games).records) {
+      if (record.ply >= settings.temperature_plies &&
+          record.visits[record.move] < *std::ranges::max_element(record.visits)) {
+        ++count;
+      }
+    }
+    return count;
+  };
+  options.late_temperature = 0.0;
+  options.late_temperature_halflife = 0.0;
+  CHECK(late_moves_not_most_visited(options) == 0);
+  CHECK(selfplay::settings_text(options).find("late_") == std::string::npos);
+  options.late_temperature = 1.0;
+  CHECK(late_moves_not_most_visited(options) > 0);
+  const std::vector<selfplay::GameRecord> serial =
+      selfplay::play_chunk(options, 0, options.games).records;
+  options.workers = 3;
+  CHECK(selfplay::play_chunk(options, 0, options.games).records == serial);
+}
+
+TEST_CASE("widened self-play plays the same games whatever the workers and chunks",
+          "[mcts][selfplay][workers][explore]") {
+  selfplay::SelfplayOptions options = widened_options(6);
+  CHECK_NOTHROW(selfplay::validate(options));
+  const selfplay::Chunk serial = selfplay::play_chunk(options, 0, options.games);
+  const std::array pieces{selfplay::play_chunk(options, 3, 6), selfplay::play_chunk(options, 0, 3)};
+  CHECK(std::ranges::equal(selfplay::play_game(options, 4),
+                           games_of(serial.records, options.games)[4]));
+  const std::array whole{serial};
+  CHECK(selfplay::assemble(options, pieces).positions ==
+        selfplay::assemble(options, whole).positions);
+  options.workers = 3;
+  CHECK(selfplay::play_chunk(options, 0, options.games).records == serial.records);
+}
+
+TEST_CASE("the start mix and move settings are checked and off by default", "[mcts][selfplay]") {
+  const std::string plain = selfplay::settings_text(explored_options(1));
+  for (const std::string_view key : {"start_source", "start_search", "move_visits", "late_"}) {
+    CHECK(plain.find(key) == std::string::npos);
+  }
+  const auto refused = [](auto change) {
+    selfplay::SelfplayOptions options = widened_options(1);
+    change(options);
+    try {
+      selfplay::validate(options);
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  CHECK_FALSE(refused([](auto&) {}));
+  CHECK(refused([](auto& options) { options.start_source_weights = {0, 0, 0, 0, 0}; }));
+  CHECK(refused([](auto& options) { options.start_source_weights = {1'000'000, 1, 0, 0, 0}; }));
+  CHECK(refused([](auto& options) { options.start_mix = selfplay::StartMix::kPositionSources; }));
+  CHECK(refused([](auto& options) { options.start_search_temperature = 0.0; }));
+  CHECK(refused([](auto& options) { options.start_search_noise_weight = 1.5; }));
+  CHECK(refused([](auto& options) { options.start_search_first_play_reduction = 1.5; }));
+  CHECK(refused([](auto& options) {
+    options.start_search_simulations = std::uint64_t{std::numeric_limits<std::uint32_t>::max()} + 1;
+  }));
+  CHECK(refused([](auto& options) { options.start_search_simulations = 0; }));
+  CHECK_FALSE(refused([](auto& options) {
+    options.start_search_simulations = 0;
+    options.start_search_noise_weight = 0.0;
+    options.start_search_first_play_reduction.reset();
+  }));
+  CHECK(refused([](auto& options) { options.late_temperature = -1.0; }));
+  CHECK(refused([](auto& options) { options.late_temperature_halflife = -1.0; }));
+  CHECK(refused([](auto& options) { options.late_temperature = 0.0; }));
+  CHECK_FALSE(refused([](auto& options) {
+    options.late_temperature = 0.0;
+    options.late_temperature_halflife = 0.0;
+  }));
+  const auto without_root_exploration = [](selfplay::SelfplayOptions& options) {
+    options.root_noise_weight = 0.0;
+    options.forced_playouts = 0.0;
+    options.root_first_play_reduction.reset();
+  };
+  CHECK(refused([&](auto& options) {
+    without_root_exploration(options);
+    options.search.threads = 2;
+  }));
+  CHECK(refused([&](auto& options) {
+    without_root_exploration(options);
+    options.start_search_noise_weight = 0.0;
+    options.start_search_first_play_reduction.reset();
+    options.start_search_simulations = 0;
+    options.search = playout_options(1).search;
+  }));
+}

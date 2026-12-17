@@ -1,10 +1,12 @@
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -35,25 +37,33 @@ struct CommandOptions {
 };
 
 void print_usage(std::ostream& output) {
-  output << "usage:\n"
-         << "  poe2_mcts_data selfplay-chunk <self-play options> --game-begin <n> --game-end <n>\n"
-         << "                                --output-dir <chunk-directory> [--workers <n>]\n"
-         << "                                [--progress-every <n>] [-- <engine options>]\n"
-         << "  poe2_mcts_data selfplay-assemble <self-play options> --chunks <directory>\n"
-         << "                                   --output-dir <directory> [-- <engine options>]\n"
-         << "  poe2_mcts_data features --corpus <directory> --output-dir <directory>\n"
-         << "self-play options: --corpus-id <id> --seed <n> --games <n> --simulations <n>\n"
-         << "                   --temperature-plies <n> [--start-plies <n>]\n"
-         << "                   [--handicap-min-half-points <n> --handicap-max-half-points <n>]\n"
-         << "                   [--handicap-core-min-half-points <n>\n"
-         << "                    --handicap-core-max-half-points <n> --handicap-core-percent <n>]\n"
-         << "                   [--start-mix position-sources|engines]\n"
-         << "                   [--fast-simulations <n> [--full-search-percent-close <n>]\n"
-         << "                    [--full-search-percent-decided <n>] [--decided-root-value <x>]\n"
-         << "                    [--fast-temperature <x>]]\n"
-         << "                   [--root-noise-weight <x> [--root-noise-alpha <x>]]\n"
-         << "                   [--forced-playouts <x>] [--root-first-play-reduction <x>]\n"
-         << "engine options: as poe2_mcts takes them (--selection, --net, --value, ...)\n";
+  output
+      << "usage:\n"
+      << "  poe2_mcts_data selfplay-chunk <self-play options> --game-begin <n> --game-end <n>\n"
+      << "                                --output-dir <chunk-directory> [--workers <n>]\n"
+      << "                                [--progress-every <n>] [-- <engine options>]\n"
+      << "  poe2_mcts_data selfplay-assemble <self-play options> --chunks <directory>\n"
+      << "                                   --output-dir <directory> [-- <engine options>]\n"
+      << "  poe2_mcts_data features --corpus <directory> --output-dir <directory>\n"
+      << "self-play options: --corpus-id <id> --seed <n> --games <n> --simulations <n>\n"
+      << "                   --temperature-plies <n> [--start-plies <n>]\n"
+      << "                   [--handicap-min-half-points <n> --handicap-max-half-points <n>]\n"
+      << "                   [--handicap-core-min-half-points <n>\n"
+      << "                    --handicap-core-max-half-points <n> --handicap-core-percent <n>]\n"
+      << "                   [--start-mix position-sources|engines\n"
+      << "                    [--start-source-weights "
+         "<fast,minimax,pattern-gain,playouts,random>]\n"
+      << "                    [--start-search-simulations <n>] [--start-search-temperature <x>]\n"
+      << "                    [--start-search-noise-weight <x>]\n"
+      << "                    [--start-search-first-play-reduction <x>]]\n"
+      << "                   [--fast-simulations <n> [--full-search-percent-close <n>]\n"
+      << "                    [--full-search-percent-decided <n>] [--decided-root-value <x>]\n"
+      << "                    [--fast-temperature <x>]]\n"
+      << "                   [--root-noise-weight <x> [--root-noise-alpha <x>]]\n"
+      << "                   [--forced-playouts <x>] [--root-first-play-reduction <x>]\n"
+      << "                   [--move-visits target|raw]\n"
+      << "                   [--late-temperature <x> [--late-temperature-halflife <x>]]\n"
+      << "engine options: as poe2_mcts takes them (--selection, --net, --value, ...)\n";
 }
 
 [[nodiscard]] std::uint64_t parse_u64(std::string_view name, std::string_view text) {
@@ -74,6 +84,24 @@ void print_usage(std::ostream& output) {
                                 std::string{text}};
   }
   return value;
+}
+
+// Five weights; larger ones become one that validation refuses.
+[[nodiscard]] std::array<std::uint32_t, 5> start_source_weights(std::string_view name,
+                                                                std::string_view text) {
+  std::array<std::uint32_t, 5> weights{};
+  std::size_t index = 0;
+  for (const auto part : std::views::split(text, ',')) {
+    if (index == weights.size()) {
+      throw std::invalid_argument{"expected five weights for " + std::string{name}};
+    }
+    weights[index++] = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+        parse_u64(name, std::string_view{part}), selfplay::kLargestStartSourceWeightSum + 1));
+  }
+  if (index != weights.size()) {
+    throw std::invalid_argument{"expected five weights for " + std::string{name}};
+  }
+  return weights;
 }
 
 // Larger values become one that validation refuses.
@@ -147,6 +175,28 @@ void print_usage(std::ostream& output) {
       } else {
         throw std::invalid_argument{"--start-mix is position-sources or engines"};
       }
+    } else if (argument == "--start-source-weights") {
+      options.selfplay.start_source_weights = start_source_weights(argument, value);
+    } else if (argument == "--start-search-simulations") {
+      options.selfplay.start_search_simulations = parse_u64(argument, value);
+    } else if (argument == "--start-search-temperature") {
+      options.selfplay.start_search_temperature = parse_double(argument, value);
+    } else if (argument == "--start-search-noise-weight") {
+      options.selfplay.start_search_noise_weight = parse_double(argument, value);
+    } else if (argument == "--start-search-first-play-reduction") {
+      options.selfplay.start_search_first_play_reduction = parse_double(argument, value);
+    } else if (argument == "--late-temperature-halflife") {
+      options.selfplay.late_temperature_halflife = parse_double(argument, value);
+    } else if (argument == "--move-visits") {
+      if (value == "raw") {
+        options.selfplay.move_visits = selfplay::MoveVisits::kRaw;
+      } else if (value == "target") {
+        options.selfplay.move_visits = selfplay::MoveVisits::kTarget;
+      } else {
+        throw std::invalid_argument{"--move-visits is target or raw"};
+      }
+    } else if (argument == "--late-temperature") {
+      options.selfplay.late_temperature = parse_double(argument, value);
     } else if (argument == "--fast-simulations") {
       options.selfplay.fast_simulations = parse_u64(argument, value);
     } else if (argument == "--full-search-percent-close") {

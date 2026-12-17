@@ -142,6 +142,11 @@ _START_MIX_DESCRIPTIONS = {
     "engines": "the engines' mix (80% fast MCTS, 7.5% minimax, 5% pattern-gain, 5% random "
                "playouts, 2.5% random moves)",
 }
+_START_SOURCES = ("fast MCTS", "minimax", "pattern-gain", "random playouts", "random moves")
+DEFAULT_START_SOURCE_WEIGHTS = (800, 75, 50, 50, 25)
+LARGEST_START_SOURCE_WEIGHT_SUM = 1_000_000
+# The visits a full search's move is drawn from: the recorded target, or all of them.
+MOVE_VISITS = ("target", "raw")
 
 
 @dataclass(frozen=True)
@@ -179,6 +184,19 @@ class SelfplaySettings:
     root_noise_alpha: float = 10.83
     forced_playouts: float = 0.0
     root_first_play_reduction: float | None = None
+    # The engines' start mix: the weights of its sources, and the fast search's simulations (0
+    # draws its moves from the net's policy), temperature, root noise, and root first-play
+    # reduction (docs/mcts-data.md, Games).
+    start_source_weights: tuple[int, ...] = DEFAULT_START_SOURCE_WEIGHTS
+    start_search_simulations: int = 200
+    start_search_temperature: float = 1.2
+    start_search_noise_weight: float = 0.0
+    start_search_first_play_reduction: float | None = None
+    # Full searches' moves from their raw visits, and a temperature, decaying with a half-life,
+    # for every move from temperature_plies on (docs/mcts-data.md, Temperature).
+    move_visits: str = MOVE_VISITS[0]
+    late_temperature: float = 0.0
+    late_temperature_halflife: float = 0.0
 
     @property
     def draws_handicaps(self) -> bool:
@@ -197,9 +215,21 @@ class SelfplaySettings:
               "handicap_core_max_half_points"), self.handicap_core_percent > 0),
             (("fast_simulations", "full_search_percent_close", "full_search_percent_decided",
               "decided_root_value", "fast_temperature"), self.fast_simulations > 0),
-            (("root_noise_weight", "root_noise_alpha"), self.root_noise_weight > 0.0),
+            (("root_noise_weight",), self.root_noise_weight > 0.0),
+            (("root_noise_alpha",), self.root_noise_weight > 0.0 or
+             self.start_search_noise_weight > 0.0),
             (("forced_playouts",), self.forced_playouts > 0.0),
             (("root_first_play_reduction",), self.root_first_play_reduction is not None),
+            (("start_source_weights",),
+             self.start_source_weights != DEFAULT_START_SOURCE_WEIGHTS),
+            (("start_search_simulations",), self.start_search_simulations != 200),
+            (("start_search_temperature",), self.start_search_temperature != 1.2),
+            (("start_search_noise_weight",), self.start_search_noise_weight > 0.0),
+            (("start_search_first_play_reduction",),
+             self.start_search_first_play_reduction is not None),
+            (("move_visits",), self.move_visits != MOVE_VISITS[0]),
+            (("late_temperature",), self.late_temperature > 0.0),
+            (("late_temperature_halflife",), self.late_temperature_halflife > 0.0),
         )
 
     @property
@@ -207,6 +237,21 @@ class SelfplaySettings:
         """Whether full searches explore their root."""
         return (self.root_noise_weight > 0.0 or self.forced_playouts > 0.0 or
                 self.root_first_play_reduction is not None)
+
+    @property
+    def start_search_needs_net(self) -> bool:
+        """Whether the start mix's fast search explores its root or reads the net's policy."""
+        return (self.start_search_noise_weight > 0.0 or
+                self.start_search_first_play_reduction is not None or
+                self.start_search_simulations == 0)
+
+    @property
+    def changes_start_mix(self) -> bool:
+        """Whether the engines' start mix differs from its defaults."""
+        return (self.start_source_weights != DEFAULT_START_SOURCE_WEIGHTS or
+                self.start_search_simulations != 200 or self.start_search_temperature != 1.2 or
+                self.start_search_noise_weight > 0.0 or
+                self.start_search_first_play_reduction is not None)
 
 
 @dataclass(frozen=True)
@@ -422,6 +467,14 @@ def _settings(cls: type, table: dict[str, Any], field_name: str) -> Any:
                      math.isfinite(float(value)) and float(value) >= 0.0,
                      f"{label} must be a non-negative number")
             value = float(value)
+        elif isinstance(default, tuple) and all(isinstance(item, int) for item in default):
+            _require(isinstance(value, list) and len(value) == len(default) and all(
+                isinstance(item, int) and not isinstance(item, bool) and item >= 0
+                for item in value),
+                f"{label} must be a list of {len(default)} non-negative integers")
+            value = tuple(value)
+        elif isinstance(default, str):
+            _require(isinstance(value, str), f"{label} must be a string")
         elif isinstance(default, tuple):
             _require(isinstance(value, list) and value and all(
                 isinstance(item, (int, float)) and not isinstance(item, bool) and
@@ -442,6 +495,10 @@ def _settings(cls: type, table: dict[str, Any], field_name: str) -> Any:
 
 def _check_optional_selfplay(selfplay: SelfplaySettings, label: str) -> None:
     defaults = SelfplaySettings()
+    _require(selfplay.root_noise_alpha == defaults.root_noise_alpha or
+             selfplay.root_noise_weight > 0.0 or selfplay.start_search_noise_weight > 0.0,
+             f"{label} sets root_noise_alpha without root_noise_weight or "
+             "start_search_noise_weight")
     for keys, enabled in selfplay.optional_groups():
         unused = [key for key in keys if getattr(selfplay, key) != getattr(defaults, key)]
         _require(enabled or not unused, f"{label} sets {', '.join(unused)} without {keys[0]}")
@@ -465,6 +522,23 @@ def _check_optional_selfplay(selfplay: SelfplaySettings, label: str) -> None:
     _require(selfplay.root_noise_weight <= 1.0 and selfplay.root_noise_alpha > 0.0 and
              (selfplay.root_first_play_reduction or 0.0) <= 1.0,
              f"{label} root exploration settings are out of range")
+    _require(selfplay.start_mix == "engines" or not selfplay.changes_start_mix,
+             f"{label} start source and start search settings need start_mix engines")
+    _require(0 < sum(selfplay.start_source_weights) <= LARGEST_START_SOURCE_WEIGHT_SUM,
+             f"{label}.start_source_weights must sum to 1 to {LARGEST_START_SOURCE_WEIGHT_SUM}")
+    _require(selfplay.start_search_simulations < 1 << 32 and
+             selfplay.start_search_temperature > 0.0 and
+             selfplay.start_search_noise_weight <= 1.0 and
+             (selfplay.start_search_first_play_reduction or 0.0) <= 1.0,
+             f"{label} start search settings are out of range")
+    _require(selfplay.start_search_simulations > 0 or (
+                 selfplay.start_search_noise_weight == 0.0 and
+                 selfplay.start_search_first_play_reduction is None),
+             f"{label} start moves drawn from the policy take no start search exploration")
+    _require(selfplay.move_visits in MOVE_VISITS,
+             f"{label}.move_visits must be one of {', '.join(MOVE_VISITS)}")
+    _require(selfplay.late_temperature_halflife == 0.0 or selfplay.late_temperature > 0.0,
+             f"{label} sets late_temperature_halflife without late_temperature")
 
 
 def _merged(defaults: dict[str, Any], generation: dict[str, Any], name: str) -> dict[str, Any]:
@@ -625,6 +699,10 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  f"{search.selection} does not use")
         _require(not selfplay.explores_root or (parent != PLAYOUTS and search.selection == "puct"),
                  f"{label}.selfplay explores the root, which only PUCT with a net does")
+        _require(not selfplay.start_search_needs_net or
+                 (parent != PLAYOUTS and search.selection == "puct"),
+                 f"{label}.selfplay's start search explores its root or reads the policy, which "
+                 "only PUCT with a net does")
         training = _settings(TrainingSettings, _merged(defaults, table, "training"),
                              f"{label}.training")
         _require(training.max_iterations > 0 and training.threads > 0 and training.window > 0,
@@ -808,6 +886,14 @@ def data_tool(config: MctsConfig) -> Path:
     return tools_build(config) / "runner" / "poe2_mcts_data"
 
 
+def _argument_text(value: Any) -> str:
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, tuple):
+        return ",".join(str(item) for item in value)
+    return str(value)
+
+
 def selfplay_arguments(config: MctsConfig, generation: Generation) -> list[str]:
     settings = generation.selfplay
     arguments = ["--corpus-id", corpus_id(config, generation), "--seed", str(generation.seed),
@@ -821,9 +907,8 @@ def selfplay_arguments(config: MctsConfig, generation: Generation) -> list[str]:
     for keys, enabled in settings.optional_groups():
         if enabled:
             for key in keys:
-                value = getattr(settings, key)
                 arguments += [f"--{key.replace('_', '-')}",
-                              repr(value) if isinstance(value, float) else str(value)]
+                              _argument_text(getattr(settings, key))]
     return arguments
 
 
@@ -877,7 +962,7 @@ def _optional_settings_match(settings: dict[str, Any], selfplay: SelfplaySetting
             value = record[key]
             try:
                 matches = (float(text) == value if isinstance(value, float) else
-                           text == str(value))
+                           text == _argument_text(value))
             except (TypeError, ValueError):
                 matches = False
             if not matches:
@@ -1420,9 +1505,26 @@ def print_plan(config: MctsConfig) -> None:
             print(f"  self-play handicap core: {settings.handicap_core_min_half_points} to "
                   f"{settings.handicap_core_max_half_points} half-points for "
                   f"{settings.handicap_core_percent}% of games")
-        if settings.start_plies:
+        if settings.start_plies and not settings.changes_start_mix:
             print(f"  self-play starts: 0 to {settings.start_plies} unrecorded plies, drawn for "
                   f"each game, by {_START_MIX_DESCRIPTIONS[settings.start_mix]}")
+        if settings.changes_start_mix:
+            total = sum(settings.start_source_weights)
+            shares = ", ".join(f"{100 * weight / total:g}% {source}" for weight, source in
+                               zip(settings.start_source_weights, _START_SOURCES, strict=True))
+            fast = (f"moves from its policy at temperature {settings.start_search_temperature!r}"
+                    if settings.start_search_simulations == 0 else
+                    f"{settings.start_search_simulations} simulations at temperature "
+                    f"{settings.start_search_temperature!r}")
+            start_exploration = []
+            if settings.start_search_noise_weight:
+                start_exploration.append(f"Dirichlet noise {settings.start_search_noise_weight!r}")
+            if settings.start_search_first_play_reduction is not None:
+                start_exploration.append(
+                    f"root first-play reduction {settings.start_search_first_play_reduction!r}")
+            explored = f", {', '.join(start_exploration)}" if start_exploration else ""
+            print(f"  self-play starts: 0 to {settings.start_plies} unrecorded plies, drawn for "
+                  f"each game, by the engines' mix ({shares}); fast MCTS {fast}{explored}")
         if settings.fast_simulations:
             print(f"  self-play playout cap: a recorded full search for "
                   f"{settings.full_search_percent_close}% of close and "
@@ -1441,6 +1543,14 @@ def print_plan(config: MctsConfig) -> None:
             if settings.root_first_play_reduction is not None:
                 exploration.append(f"first-play reduction {settings.root_first_play_reduction!r}")
             print(f"  self-play root exploration: {', '.join(exploration)}")
+        if settings.move_visits != MOVE_VISITS[0]:
+            print("  self-play moves: full searches' moves drawn from their raw visits")
+        if settings.late_temperature:
+            decay = (f", decaying from 1 with a half-life of "
+                     f"{settings.late_temperature_halflife!r} plies"
+                     if settings.late_temperature_halflife else "")
+            print(f"  self-play late temperature: {settings.late_temperature!r} from ply "
+                  f"{settings.temperature_plies}{decay}")
         earlier = earlier_generations(config, generation)
         window = (f", with the train splits of {', '.join(item.name for item in earlier)}"
                   if earlier else "")

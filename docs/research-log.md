@@ -4,6 +4,45 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: which self-play settings undo `mcts6`'s duplicate positions?
+
+Chunks of `mcts6`'s self-play were played with each change and compared by the share of recorded
+positions that are distinct. The changes were drawing full searches' moves from raw visits, fast
+moves before ply 12 at temperature 1 instead of 0.5, a late temperature instead of the most
+visited move, a wider engines' start mix, and full searches for 20% of decided moves instead of
+10%. Each chunk was the same games of `mcts5/g002` (seed 1, 14 workers, 32 to 39 s per 5,000
+games), and the new settings, all off, reproduced `mcts6`'s first chunk byte for byte.
+
+| Self-play | Distinct after 5,000 games | 20,000 | Close records | Close late moves not the most visited |
+|---|---:|---:|---:|---:|
+| `mcts6` | 52% | 38% | 66% | 0% |
+| raw visits, fast τ 1, late τ 0.25, starts 40/20/15/15/10 | 77% | 68% | 58% | – |
+| the proposal, start search τ 1.5 | 89% | 84% | 36% | 5.0% |
+| the proposal, start search τ 2.0 | **92%** | **87%** | 33% | 4.9% |
+| the proposal, start moves from the policy at τ 1.4 | 88% | 81% | 41% | 5.0% |
+| `mcts5/g000` (every move recorded) | 91% | 87% | 21% | 0% |
+
+The proposal combines five settings:
+- full searches' moves drawn from their raw visits;
+- fast moves before ply 12 at temperature 1;
+- a late temperature from ply 12, decaying from 1 to 0.25 with a half-life of 3 plies;
+- start plies 62.5% from the self-play search with Dirichlet noise 0.25 and a root first-play
+  reduction of 0, 15% minimax, 10% `pattern-gain`, 10% playouts, and 2.5% random moves;
+- full searches for 20% of decided moves.
+
+A floor of 0.30 instead of 0.25 changed nothing at 5,000 games (89%). Holding the late temperature
+at 0.25 without a decay gave 88%.
+
+A record is close when its root value lies within 0.15 to 0.85. Close records fall from 66% to
+about a third because a fifth of decided moves are recorded now, and because the wider starts and
+the late temperature decide games sooner: a quarter of the records are decided positions before
+ply 24, against 12% in `mcts6` and 26% in `mcts5`.
+
+Conclusion: the proposal at start search temperature 2 makes a corpus as distinct as `mcts5`'s, at
+an estimated 900,000 distinct positions for 100,000 games (extrapolated from 20,000), more than three times `mcts6`'s 283,640. It
+still keeps a larger share of close positions than `mcts5` did. Scripts and results are in
+`build/mcts6-selfplay/bench/` and `build/mcts7-selfplay/`.
+
 ## 2026-12-17: does KataGo-style self-play (`mcts6`) climb past `mcts5/g002`?
 
 No. `mcts6/g000` (`7d9a986af9de`) lost its gate to its parent `mcts5/g002` (`27d65796ad15`). It

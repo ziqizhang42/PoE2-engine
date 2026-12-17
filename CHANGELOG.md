@@ -19,11 +19,18 @@
   - root exploration of full searches with PUCT: Dirichlet noise (`--root-noise-weight`,
     `--root-noise-alpha`), forced playouts with policy target pruning (`--forced-playouts`), and a
     first-play reduction of the root's own (`--root-first-play-reduction`). The noise never
-    changes the priors the graph keeps.
+    changes the priors the graph keeps;
+  - the engines' start mix's weights (`--start-source-weights`), and its self-play search's
+    simulations, temperature, root noise, and root first-play reduction
+    (`--start-search-simulations`, where 0 draws from the net's policy,
+    `--start-search-temperature`, `--start-search-noise-weight`,
+    `--start-search-first-play-reduction`);
+  - full searches' moves drawn from their raw visits while the record keeps the pruned ones
+    (`--move-visits raw`), and a temperature for the moves after `--temperature-plies`, decaying
+    to its floor with a half-life (`--late-temperature`, `--late-temperature-halflife`), so that
+    games that meet need not stay together.
 - MCTS recipes take the same settings under `[defaults.selfplay]`
-  ([docs/mcts-training.md](docs/mcts-training.md#recipes)), and `mcts6` uses them all: three
-  generations from `mcts5/g002`, 100,000 games each, full searches of 6,000 simulations and fast
-  ones of 500.
+  ([docs/mcts-training.md](docs/mcts-training.md#recipes)); `mcts6` uses the first four.
 - Normal play by `poe2_mcts`, `poe2_minimax`, and the browser package is unchanged.
 
 ## 0.22.0 - 2026-12-17 · net run2/g000 · mcts net mcts5/g002

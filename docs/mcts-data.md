@@ -29,7 +29,8 @@ Every game ends with the board full, and is recorded from the empty board unless
 plies (below). Games are played and judged to Player 2's handicap of 5.5 points by default, the
 game's through 0.17 and the one every MCTS net so far learned from, not to the game's 7 points;
 [Handicaps](#handicaps) draws each game's handicap from a range instead. Each recorded move is a search of `--simulations` simulations. Before ply `--temperature-plies` the move is drawn in proportion to
-the root's visits; from then on it is the most visited. With [playout caps](#playout-caps), only
+the root's visits; from then on it is the most visited, unless a [late temperature](#temperature)
+draws it. With [playout caps](#playout-caps), only
 some moves are such searches and recorded. Game `g` draws its moves from SplitMix64
 seeded with a mix of the corpus seed and `g`, and a search's result depends only on its position
 and settings ([mcts.md](mcts.md#limits)), so a game is the same whatever thread plays it and
@@ -53,7 +54,7 @@ start plies is drawn from engines instead, by these weights in 1,000:
 
 | Weight | Player | Each move |
 |---|---|---|
-| 800 | the self-play search, 200 simulations | drawn in proportion to visits^(1 / 1.2) |
+| 800 | the self-play search, 200 simulations (settings below) | drawn in proportion to visits^(1 / 1.2) |
 | 75 | minimax with its built-in net, 3,000 nodes, the best 5 lines, from an empty 1 MiB table | a line drawn by softmax of its score at temperature 2 half-points, then one of its equivalent moves uniformly |
 | 50 | minimax's `pattern-gain` evaluation of the position after each move, with its built-in net | drawn by softmax of the side to move's score at temperature 2 half-points |
 | 50 | UCB1 with random playouts, 400 simulations, a 4 MiB tree | drawn in proportion to visits^(1 / 1.2) |
@@ -64,6 +65,23 @@ move it makes draws from the game's numbers too, so the games stay the same for 
 chunking. The settings then name `start_mix=engines` and `start_net`, the SHA-256 of the minimax
 net the build has built in, so a corpus records which minimax played its starts. The engines' mix
 needs start plies.
+
+`--start-source-weights a,b,c,d,e` replaces the weights, in the table's order; a weight of 0 leaves
+a player out, and they sum to 1 through 1,000,000. Four settings change the self-play search's
+starts, and the playouts keep theirs:
+
+- `--start-search-simulations n` (200); 0 draws each move from the net's policy instead, in
+  proportion to prior^(1 / the temperature), a softmax of its integer logits;
+- `--start-search-temperature t` (1.2);
+- `--start-search-noise-weight w` (0): Dirichlet noise at the search's root, as at a full
+  search's ([Root exploration](#root-exploration)), with the same `--root-noise-alpha`;
+- `--start-search-first-play-reduction r` (unset): a first-play reduction of the root's own.
+
+Noise and a reduction need PUCT on one thread, and the policy needs PUCT's net and neither. The
+settings name each only when it differs from its default, and `root_noise_alpha` with the start
+search's noise when full searches have none. Weights of 625, 150, 100, 100, and 25 with a start
+search at temperature 2, noise 0.25, and a root reduction of 0 spread `mcts6`'s games the most of
+those tried ([research log](research-log.md), 2026-12-17).
 
 ## Handicaps
 
@@ -107,7 +125,8 @@ when it is decided; the first move after the start plies counts as close. Only f
 game's result, so a game records some of its moves in order of ply, and the record format is
 unchanged. Before `--temperature-plies` a full search's move is drawn in proportion to its visits
 and a fast search's in proportion to visits^(1 / `--fast-temperature`) (1 by default; `mcts6` uses
-0.5, which plays the most visited moves more often); after it, both play the most visited.
+0.5, which plays the most visited moves more often); after it, both play the most visited, or draw
+at the [late temperature](#temperature).
 
 Assembly groups a capped corpus's records by game: each game's are in order of ply from its start
 ply, each holding the stones of the one before and its move, with one handicap and a result its
@@ -129,7 +148,8 @@ settings name it only when it is on:
   The recorded visits are then pruned: each move other than the most visited whose mean is below
   the most visited's keeps only the visits PUCT would have given it with the net's priors before
   its value fell below the best move's, rounded up, and a move left with one visit or none keeps
-  none. A full search's move before `--temperature-plies` is drawn from the pruned visits.
+  none. A full search's move before `--temperature-plies` is drawn from the pruned visits, unless
+  `--move-visits raw` ([Temperature](#temperature)).
 - `--root-first-play-reduction r` gives the root's unvisited moves a first-play reduction of r in
   place of the search's, so that a search with `--first-play-reduction 0.2` can try every root
   move at once at r = 0 (KataGo's split first-play urgency).
@@ -137,6 +157,26 @@ settings name it only when it is on:
 An explored search starts a new graph and keeps the net's priors in it: the noise is an overlay of
 the root's selection, never written to a node or an edge, so the graph a later search reads holds
 what the net gave. A fast search never explores.
+
+## Temperature
+
+Without the two settings below, every move after `--temperature-plies` is the most visited of a
+search that gives a position the same result in every game, so two games that meet stay together
+to the end. They are off by default, and the settings name each only when it is on.
+
+- `--move-visits raw` draws a full search's moves from all of its visits, forced and noisy ones
+  included, instead of the pruned ones its record keeps (`target`, the default). Without forced
+  playouts the two are the same.
+- `--late-temperature t` draws every move from `--temperature-plies` on in proportion to
+  visits^(1 / t) instead of playing the most visited. With `--late-temperature-halflife h` (0, the
+  default, holds it at t), the temperature starts at 1 and halves its distance to t every h plies:
+  t + (1 - t) * 2^(-(ply + 1 - temperature plies) / h). At t = 0.25 a move with 9 times another's
+  visits is drawn 6,561 times as often, and one with 1.2 times about twice as often.
+
+`mcts6` had neither, and only 26% of its recorded positions were distinct. With both (raw visits,
+a late temperature of 0.25 with a half-life of 3 plies) and the start mix above, 87% of the
+positions of its first 20,000 games were distinct, as many as `mcts5`'s ([research
+log](research-log.md), 2026-12-17).
 
 ## Merging and splits
 
