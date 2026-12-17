@@ -4,6 +4,28 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: can `mcts5` (`mcts-v3`) climb to `g001` from its own self-play?
+
+Yes — the first MCTS `g001` to pass a gate (`accept_alt`). `mcts5/g001` (`2e46de62f5db`) beat
+`mcts5/g000` (`b10503d9bb13`) at **51.4%** in **696 games** (`257–237–202`, **`+35.6 nElo`**,
+95% betting confidence sequence `49.9%–53.2%`, `LLR +3.036` vs `+2.944`, `accept_alt`; 348 pairs:
+`0–16–298–32–2`, `34` won pairs vs `16` lost, zero `0–2` losses) on `holdout-v3` at 7 points and
+100 ms/move (one thread each). Earlier `g001` attempts collapsed (`mcts2/g001`: `43.2%`, `-60 nElo`)
+or stalled (`mcts4/g001`: `51.1%`, `+18.3 nElo`, `continue` at 2,000 games).
+
+`mcts5/g000`'s `20,000` self-play games (`4,000` simulations, `start_plies = 16`, `4–10` pt
+handicaps, no self-play FPU reduction) produced **699,674** unique positions (`559,212` train /
+`70,052` val / `70,410` test — nearly no diversity drop from `g000`'s `713,008`), giving
+`1,129,250` train records in the `window = 3` pool (`g000 + g001`). The entire generation finished
+in `28m 42s` (`6.9` min self-play, `12.3` min training, `9.3` min build/gate): policy L-BFGS picked
+`l2 = 1e-6` (`test CE 1.5315`, `top-1 82.1%`), and the GPU NNUE value fit
+(`value_weight_decay = [1e-3, 1e-2, 3e-2]`, `value_epochs = 40`) picked the middle value `1e-2`
+(`best_epoch = 37/40`, `train LL 0.0878`, `val LL 0.0871`, `0` clipped weights; sealed test
+`value LL 0.0907`, `Brier 0.0178`, `ECE 0.0031`).
+
+Conclusion: `mcts-v3` + `start_plies = 16` + `window = 3` removes both the diversity collapse and
+the value ceiling that blocked `mcts2` and `mcts4` at `g001`, enabling genuine self-play climbing.
+
 ## 2026-12-17: how strong is `mcts5/g000` (`mcts-v3`) against `mcts4/g000` (`mcts-v2`)?
 
 Much stronger: `mcts5/g000` (`b10503d9bb13`) cleared its gate in just **226 games** at **56.2%**
