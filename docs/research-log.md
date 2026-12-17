@@ -4,6 +4,61 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: does `mcts7` (`mcts6` without the duplicates) climb past `mcts5/g002`?
+
+No, but it tied. `mcts7/g000` (`dc32a78be3f4`) scored **49.7%** against its parent `mcts5/g002`
+(`27d65796ad15`) in 1,052 games (`369–375–308`, `−6.9 nElo`, 95% betting confidence sequence
+`48.3%–51.0%`, `LLR −2.946` vs `−2.944`, **`accept_null`**; 526 pairs: `5–31–455–35–0`, 35 won
+pairs vs 36 lost) on `holdout-v3` at 7 points and 100 ms/move. `mcts6/g000` had scored 44.4%. The
+run took `41m 06s`.
+
+Its self-play (`mcts7.toml`) was `mcts6`'s with these changes:
+- full searches' moves drawn from raw visits;
+- fast moves at temperature 1;
+- a late temperature decaying from 1 to 0.25 with a half-life of 3 plies;
+- 62.5% of start plies drawn from `mcts5/g002`'s policy at temperature 1.4, 15% from minimax,
+  10% from `pattern-gain`, 10% from playouts, and 2.5% random;
+- full searches for 20% of decided moves.
+
+It recorded 1,207,766 positions, **878,052** of them distinct, against `mcts6`'s 283,640. `g000`
+trained on 702,136 of them, with `l2 = 1e-6` and `value_weight_decay = 1e-3` (`test CE 1.2296`,
+`top-1 69.7%`, `LL 0.3453`, `ECE 0.0083`). `mcts5/g002` had trained on 1,689,475 positions over
+three generations.
+
+The test splits are the same positions in every corpus, so each net was scored on others' test
+splits too (`build/mcts7-analysis/`). The most telling is `mcts5/g003`'s corpus, `mcts5/g002`'s
+own games at 4,000 simulations, the closest to how the gate plays. A record is close when its
+root value lies within 0.15 to 0.85:
+
+| Net | All: CE / top-1 / value LL | Close (13%) | Decided (87%) |
+|---|---|---|---|
+| `mcts5/g000` | 1.474 / 79.5% / 0.118 | 1.333 / 61.4% / 0.676 | 1.495 / 82.3% / 0.033 |
+| `mcts5/g001` | 1.436 / 83.1% / 0.108 | 1.271 / 62.7% / 0.640 | 1.461 / 86.2% / 0.027 |
+| `mcts5/g002` | 1.420 / 84.6% / 0.104 | 1.241 / 63.0% / 0.628 | 1.447 / 87.8% / 0.025 |
+| `mcts7/g000` | 1.441 / 77.1% / 0.116 | **1.129 / 63.6% / 0.627** | 1.488 / 79.2% / 0.039 |
+
+- **Close positions:** `mcts7/g000` equals `mcts5/g002`, the stronger net there, in value and
+  top move, and its policy is better. Decided positions rarely change a result (`mcts5/g003`'s
+  at 0.85 to 0.95 scored 0.992 for the side ahead), so that fits the tie.
+- **Decided positions:** it is worse, for two reasons.
+  - Its value targets there are noisier. Positions whose search gave the side to move 0.85 to 0.95
+    scored 0.964 for that side in `mcts7`'s games, against 0.992 in `mcts5/g003`'s, because the
+    late temperature lets the side ahead throw games away.
+  - Top-move agreement on a net's own games favors that net. Where every move wins, PUCT's visits
+    follow the priors, so `mcts5/g002`'s searches pick `mcts5/g002`'s top prior. The same effect
+    shows on `mcts7`'s corpus, which `mcts5/g002` played: there it agrees with the top move more
+    often than `mcts7/g000` does (71.2% against 69.7%).
+- **A sharper policy:** trained on pruned visits (target entropy 0.83, against 1.27 for
+  `mcts5`'s raw visits), `mcts7/g000`'s policy averages 1.19 nats of entropy on `mcts5/g002`'s
+  games against 1.47. In close positions its top move has a prior of 0.57 against 0.47. The gate
+  searched both with the PUCT constant 1.0 and first-play reduction 0.2 chosen for `mcts5`'s
+  flatter nets.
+
+Conclusion: removing the duplicates turned a −105 nElo loss into a tie from one generation of
+data. Three things are left that a next run could change: the value targets made noisier by the
+late temperature, the 2.4 times smaller training set, and a policy sharp enough that the search
+constants tuned for `mcts5` may no longer suit it. None of the three has been tested on its own.
+
 ## 2026-12-17: which self-play settings undo `mcts6`'s duplicate positions?
 
 Chunks of `mcts6`'s self-play were played with each change and compared by the share of recorded
