@@ -4,6 +4,68 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: what do 16 and 32 units of the policy residual cost as exact integers?
+
+Almost nothing in accuracy, and 18% and 28% of a leaf evaluation in time (`build/mcts-v4-probe/`).
+
+**The models.** The residual of the next entry was retrained (`d = 16`/16 units and `d = 32`/32
+units, the same window, 10 epochs, one seed) on the integer `a1` of an `mcts-v3` value net
+quantized as the trainer quantizes one. Its first layer is linear in the line embeddings, so it
+folds into the table:
+- `E'[c] = W1 E[c]` is one row of H values per marked pattern.
+- A square's pre-activation is then the sum of four rows, plus a base for its phase and square
+  class, plus `Wg a1 >> 8` once a position, plus its two gains times a weight each.
+- The folded logits differed from the trained ones by at most 2.6e-6 nats.
+
+**The integer scheme.** Every table is int16 at 2^10. Then `c = clamp(pre >> 2, 0, 255)`,
+`a = c² >> 8`, and the logit gains `(a · w2 + 128) >> 8`, with `w2` at 2^10. The int8 variant
+stores `E'` at 2^5 and widens and shifts its rows. Policy cross-entropy on the test splits:
+
+| Scheme | 16 units, `g003`: all / close | `mcts7`: close | 32 units, `g003`: all / close | `mcts7`: close |
+|---|---|---|---|---|
+| floating point | 1.3569 / 1.0530 | 1.0215 | 1.3526 / 1.0315 | 0.9942 |
+| int16 | 1.3569 / 1.0526 | 1.0211 | 1.3526 / 1.0316 | 0.9946 |
+| int8 rows of `E'` | 1.3578 / 1.0569 | 1.0271 | 1.3531 / 1.0317 | 0.9927 |
+
+The linear policy, trained on as well, scored 1.401 / 1.184 and 1.154.
+
+- **int16 is safe on the data but not yet provably.** At 2^12 the 32-unit pre-activations reach
+  34,960 and overflow int16. At 2^10 the largest on the test splits was 8,737. With gains up to
+  255 and every context term at its worst, the bound is 80,829. An engine version would need a
+  clamped context, clamped gain inputs, or limits on the tables to prove int16 safe, as
+  `mcts-v3`'s value proves its sums.
+- **C++ matched the simulation exactly.** A copy of `engines/mcts/src/net.cpp` added the residual
+  to `evaluate_leaf_v3` with AVX2, built with the release build's compiler and flags. Its logits
+  equaled the Python simulation's on all 1,442,251 legal squares of `g003`'s 69,358 test
+  positions, for both sizes, both table layouts, and int8 rows.
+- **Time.** These are leaf evaluations with priors, the median of 9 passes over the 69,358
+  positions, on a quiet machine with warm caches:
+
+| Leaf | ns | vs `mcts-v3` | Net file |
+|---|---:|---:|---:|
+| `mcts-v3` | 546 | – | 128.5 KB |
+| 16 units, int16 rows | 644 | +18% | 247 KB |
+| 16 units, int8 rows | 647 | +18% | 190 KB |
+| 32 units, int16 rows | 701 | +28% | 366 KB |
+| 32 units, int8 rows | 697 | +28% | 252 KB |
+
+- **Table layout.** Rows indexed by raw pattern and place (22,932 per phase-free table) were no
+  faster than rows indexed by class (3,574 rows behind a 22,932-entry class index), at 4 to 8
+  times the memory.
+- **Not measured:**
+  - a search, where the tree competes for the caches;
+  - 128-bit vectors, which SSE4.1 builds and the browser package use, and where 32 units take
+    twice the registers of 16;
+  - play.
+
+  At `mcts5/g000`'s 683k simulations a second (1,464 ns each), 98 ns more a leaf would be about 6%
+  fewer simulations, and 151 ns about 9%.
+
+Conclusion: the fold is exact, and int16 costs nothing. int8 rows halve the table at no cost in
+speed, and lose 0.004 on close positions with 16 units and nothing measurable with 32. 32 units
+cost 8% more a leaf than 16, about 3% of a simulation, for 0.004 less policy loss overall and 0.02
+to 0.03 less on close positions. With int8 rows the 32-unit net is 252 KB.
+
 ## 2026-12-17: can a small nonlinear policy take the conv net's lead in close positions?
 
 Yes, when it reads the value net's hidden units. `mcts-v3`'s linear policy was started at
