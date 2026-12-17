@@ -4,6 +4,53 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: does an `mcts-v4` net beat `mcts5/g002` on the same data?
+
+Yes: 52.8% after 354 games, `accept_alt`, where `mcts5/g003`, an `mcts-v3` net trained on the same
+data, scored 50.4% over 2,000 games with no decision (`build/mcts-v4/g003w/`).
+
+**The net.** `mcts-v4` ([mcts.md](mcts.md#mcts-v4)) is `mcts-v3` plus the 32-unit policy residual
+of the previous entry, with int8 rows. One net, `mcts-v4-probe/g003w` (`c4fbbc12cc75`), was
+trained by hand on `mcts5/g003`'s window (the train splits of `g003`, `g002`, and `g001`, 1,674,441
+records) with `g003`'s settings and the residual's defaults (10 epochs, best at the 10th). No
+self-play and no recipe; the net is not archived.
+- Test split of `g003` (69,358 positions), against `mcts5/g003`: policy cross-entropy 1.3534
+  against 1.4017, top move 0.827 against 0.828, value log loss 0.0982 against 0.0961.
+- The value is a new draw of `mcts-v3`'s value fit: the same settings, but the GPU's sums made
+  its epochs end differently (best epochs 37, 29, and 38 against 37, 37, and 37). So the value
+  is a little worse, and the policy gained 0.048.
+- The candidate check passed: the engine's outputs equaled the training package's on 2,048 test
+  positions and every turn and mirror of them.
+
+**The match.** It was played against `mcts5/g002` with the settings of an `mcts-training-gate`:
+shuffled `holdout-v3` at 7 points, 100 ms a move, alternative 20 normalized Elo, up to 2,000 games,
+6 workers. It was kept out of the ledger.
+
+| New net | Games | Score | Normalized Elo | 95% sequence | Pairs 0 / ¼ / ½ / ¾ / 1 | Decision |
+|---|---:|---:|---:|---|---|---|
+| `mcts-v4-probe/g003w` | 354 | 52.8% (`143-123-88`) | +70 | 50.5% to 55.2% | 0 / 5 / 147 / 25 / 0 | `accept_alt` |
+| `mcts5/g003` (gate) | 2,000 | 50.4% | +10 | 49.5% to 51.3% | | none |
+| `mcts7/g000` (gate) | 1,052 | 49.7% | −7 | 48.3% to 51.0% | | `accept_null` |
+
+A sequential test that stops early tends to overstate the effect, so +70 is likely high. The lower
+end of the sequence, 50.5%, is about +12.
+
+**Speed in play.**
+- In 100 ms searches from 41 `development-v3` openings, it ran as many simulations as
+  `mcts5/g002`: 3.24M to 3.25M in all, against 3.25M.
+- Its leaf costs more. In one 400,000-simulation search, the leaf took 1.41G cycles against
+  1.10G, about 700 ns against 550 as the previous entry measured. That search took 12.6% more
+  cycles.
+- Other positions make that up: the two nets grow different trees, and not every simulation
+  evaluates a new position.
+
+Conclusion: the policy residual is worth its leaf cost in play. On `mcts5`'s own data it gives the
+first net since `mcts5/g002` that beats it at gate settings. Its value fit was a little worse than
+`mcts5/g003`'s, so the policy is what won. Still untested:
+- the match against minimax that follows MCTS gates;
+- a match with `mcts5/g003` (the same data, `mcts-v3`), which would isolate the design;
+- self-play by an `mcts-v4` net.
+
 ## 2026-12-17: what do 16 and 32 units of the policy residual cost as exact integers?
 
 Almost nothing in accuracy, and 18% and 28% of a leaf evaluation in time (`build/mcts-v4-probe/`).
