@@ -1,0 +1,86 @@
+schema_version = 1
+
+# MCTS's sixth run: design mcts-v3 from mcts5/g002, with self-play that records fewer decided
+# positions (docs/mcts-data.md). mcts5's games were 88% decided past 90% by the positions they
+# recorded, from uniform handicaps of 4 to 10 points and mostly random or greedy start plies, and
+# g003 regressed once its window lost g000's broader games. Here handicaps favor the 6 to 8 points
+# around the game's 7, engines play the start plies, playout caps record full searches mostly in
+# close positions, and full searches explore their root with noise and forced playouts, whose
+# visits policy target pruning takes back out of the recorded policy.
+[run]
+engine = "mcts"
+name = "mcts6"
+output_dir = "build/training-runs/mcts6"
+build_preset = "release"
+
+[models]
+mcts5-g002 = "candidate-sha256-27d65796ad1525c7c9c2e3d2d02bbfce7298c8fef062e925933d69809fa166e5"
+
+[defaults.selfplay]
+games = 100000
+chunk_games = 5000
+workers = 6
+tree_mb = 64
+temperature_plies = 12
+start_plies = 12
+start_mix = "engines"
+handicap_min_half_points = 8
+handicap_max_half_points = 20
+handicap_core_min_half_points = 12
+handicap_core_max_half_points = 16
+handicap_core_percent = 80
+# Full searches; fast ones play the other moves and are not recorded.
+simulations = 6000
+fast_simulations = 500
+full_search_percent_close = 50
+full_search_percent_decided = 10
+decided_root_value = 0.15
+fast_temperature = 0.5
+root_noise_weight = 0.25
+root_noise_alpha = 10.83
+forced_playouts = 2.0
+root_first_play_reduction = 0.0
+
+# The engine's first-play reduction inside every search, and at the root of fast ones.
+[defaults.search]
+selection = "puct"
+puct = 1.0
+first_play_reduction = 0.2
+
+[defaults.training]
+design = "mcts-v3"
+window = 3
+l2 = [1e-6, 1e-5, 1e-4]
+max_iterations = 500
+threads = 8
+value_epochs = 40
+value_batch_size = 4096
+value_lr = 3e-3
+value_weight_decay = [1e-3, 1e-2, 3e-2]
+
+[defaults.candidate_validation]
+opening_book = "eval/openings/development-v3.txt"
+
+[defaults.engine_gate]
+opening_book = "eval/openings/holdout-v3.txt"
+handicap_half_points = 14
+games = 2000
+workers = 6
+timeout_ms = 1000
+go_movetime_ms = 100
+sequential_alt = 20.0
+
+[[generations]]
+name = "g000"
+parent = "mcts5-g002"
+seed = 1
+
+[[generations]]
+name = "g001"
+parent = "g000"
+seed = 2
+
+[[generations]]
+name = "g002"
+parent = "g001"
+seed = 3
