@@ -45,6 +45,14 @@ void print_usage(std::ostream& output) {
          << "self-play options: --corpus-id <id> --seed <n> --games <n> --simulations <n>\n"
          << "                   --temperature-plies <n> [--start-plies <n>]\n"
          << "                   [--handicap-min-half-points <n> --handicap-max-half-points <n>]\n"
+         << "                   [--handicap-core-min-half-points <n>\n"
+         << "                    --handicap-core-max-half-points <n> --handicap-core-percent <n>]\n"
+         << "                   [--start-mix position-sources|engines]\n"
+         << "                   [--fast-simulations <n> [--full-search-percent-close <n>]\n"
+         << "                    [--full-search-percent-decided <n>] [--decided-root-value <x>]\n"
+         << "                    [--fast-temperature <x>]]\n"
+         << "                   [--root-noise-weight <x> [--root-noise-alpha <x>]]\n"
+         << "                   [--forced-playouts <x>] [--root-first-play-reduction <x>]\n"
          << "engine options: as poe2_mcts takes them (--selection, --net, --value, ...)\n";
 }
 
@@ -56,6 +64,21 @@ void print_usage(std::ostream& output) {
                                 std::string{text}};
   }
   return value;
+}
+
+[[nodiscard]] double parse_double(std::string_view name, std::string_view text) {
+  double value = 0.0;
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (error != std::errc{} || end != text.data() + text.size()) {
+    throw std::invalid_argument{"invalid value for " + std::string{name} + ": " +
+                                std::string{text}};
+  }
+  return value;
+}
+
+// Larger values become one that validation refuses.
+[[nodiscard]] std::uint32_t percent(std::string_view name, std::string_view text) {
+  return static_cast<std::uint32_t>(std::min<std::uint64_t>(parse_u64(name, text), 101));
 }
 
 // Larger values become one that validation refuses.
@@ -110,6 +133,38 @@ void print_usage(std::ostream& output) {
       options.selfplay.handicap_min_half_points = handicap(argument, value);
     } else if (argument == "--handicap-max-half-points") {
       options.selfplay.handicap_max_half_points = handicap(argument, value);
+    } else if (argument == "--handicap-core-min-half-points") {
+      options.selfplay.handicap_core_min_half_points = handicap(argument, value);
+    } else if (argument == "--handicap-core-max-half-points") {
+      options.selfplay.handicap_core_max_half_points = handicap(argument, value);
+    } else if (argument == "--handicap-core-percent") {
+      options.selfplay.handicap_core_percent = percent(argument, value);
+    } else if (argument == "--start-mix") {
+      if (value == "engines") {
+        options.selfplay.start_mix = selfplay::StartMix::kEngines;
+      } else if (value == "position-sources") {
+        options.selfplay.start_mix = selfplay::StartMix::kPositionSources;
+      } else {
+        throw std::invalid_argument{"--start-mix is position-sources or engines"};
+      }
+    } else if (argument == "--fast-simulations") {
+      options.selfplay.fast_simulations = parse_u64(argument, value);
+    } else if (argument == "--full-search-percent-close") {
+      options.selfplay.full_search_percent_close = percent(argument, value);
+    } else if (argument == "--full-search-percent-decided") {
+      options.selfplay.full_search_percent_decided = percent(argument, value);
+    } else if (argument == "--decided-root-value") {
+      options.selfplay.decided_root_value = parse_double(argument, value);
+    } else if (argument == "--fast-temperature") {
+      options.selfplay.fast_temperature = parse_double(argument, value);
+    } else if (argument == "--root-noise-weight") {
+      options.selfplay.root_noise_weight = parse_double(argument, value);
+    } else if (argument == "--root-noise-alpha") {
+      options.selfplay.root_noise_alpha = parse_double(argument, value);
+    } else if (argument == "--forced-playouts") {
+      options.selfplay.forced_playouts = parse_double(argument, value);
+    } else if (argument == "--root-first-play-reduction") {
+      options.selfplay.root_first_play_reduction = parse_double(argument, value);
     } else if (argument == "--workers") {
       options.selfplay.workers = parse_u64(argument, value);
     } else if (argument == "--game-begin") {

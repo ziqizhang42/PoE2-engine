@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -39,22 +40,83 @@ enum class Split : std::uint8_t {
 inline constexpr int kSelfPlayHandicapHalfPoints = kReferenceHandicapHalfPoints;
 inline constexpr int kLargestSelfPlayHandicapHalfPoints = 100;
 
+// Who plays a game's start plies (docs/mcts-data.md, Games).
+enum class StartMix : std::uint8_t {
+  // Minimax's position sources: random moves, two greedy players, and the noisy search.
+  kPositionSources,
+  // Engines: fast searches of the self-play net, minimax, the pattern-gain evaluator, random
+  // playouts, and random moves.
+  kEngines,
+};
+
+[[nodiscard]] std::string_view start_mix_name(StartMix mix) noexcept;
+
+// The player of one game's start plies with StartMix::kEngines.
+enum class StartSource : std::uint8_t {
+  kFastSearch,
+  kMinimax,
+  kPatternGain,
+  kPlayouts,
+  kRandom,
+};
+
+// What a game with StartMix::kEngines asks of each source, and their weights in 1,000.
+inline constexpr std::uint64_t kStartSearchSimulations = 200;
+inline constexpr std::uint64_t kStartPlayoutSimulations = 400;
+inline constexpr double kStartSearchTemperature = 1.2;
+inline constexpr std::uint64_t kStartMinimaxNodes = 3000;
+inline constexpr int kStartMinimaxLines = 5;
+inline constexpr std::size_t kStartMinimaxHashBytes = std::size_t{1} << 20U;
+// Softmax temperatures, in half-points of the side to move's score.
+inline constexpr double kStartMinimaxTemperature = 2.0;
+inline constexpr double kStartPatternGainTemperature = 2.0;
+inline constexpr std::array<std::uint32_t, 5> kStartSourceWeights{800, 75, 50, 50, 25};
+
+// Root noise's Dirichlet concentration is the alpha setting over the legal moves, within these.
+inline constexpr double kSmallestNoiseConcentration = 0.15;
+inline constexpr double kLargestNoiseConcentration = 2.0;
+
 struct SelfplayOptions {
   std::string corpus_id;
   std::uint64_t seed = 0;
   std::uint64_t games = 0;
+  // The simulations of a full search, which every move is without fast_simulations.
   std::uint64_t simulations = 0;
   // Moves before this ply are drawn in proportion to the root's visits; later ones are the most
   // visited.
   std::uint32_t temperature_plies = 0;
   // A game's first moves, a number drawn uniformly from 0 through this, are played by a player
-  // drawn for the game from a fixed mix and are not recorded; the search plays the rest. With 0
+  // drawn for the game from start_mix and are not recorded; the search plays the rest. With 0
   // every game starts from the empty board.
   std::uint32_t start_plies = 0;
+  StartMix start_mix = StartMix::kPositionSources;
   // Each game's handicap, drawn uniformly from this range of half-points for the game; its
   // searches, margins, and results use it.
   int handicap_min_half_points = kSelfPlayHandicapHalfPoints;
   int handicap_max_half_points = kSelfPlayHandicapHalfPoints;
+  // With a percent above 0, that share of games draws its handicap uniformly from the core, a
+  // range within the one above, and the others uniformly from the range's handicaps outside it.
+  int handicap_core_min_half_points = 0;
+  int handicap_core_max_half_points = 0;
+  std::uint32_t handicap_core_percent = 0;
+  // Playout cap randomization (Wu, 2019): with fast_simulations above 0, each move after the start
+  // plies is a full search with the chance below and otherwise a fast search of these simulations,
+  // which plays its move and is not recorded. A position is close while the root value of the
+  // search before it, 0.5 before the first, is within [decided_root_value, 1 - decided_root_value].
+  std::uint64_t fast_simulations = 0;
+  std::uint32_t full_search_percent_close = 50;
+  std::uint32_t full_search_percent_decided = 10;
+  double decided_root_value = 0.15;
+  // Before temperature_plies, a fast search's move is drawn in proportion to visits^(1 / this).
+  double fast_temperature = 1.0;
+  // Root exploration of full searches (RootExploration, docs/mcts-data.md): Dirichlet noise of this
+  // weight and concentration root_noise_alpha / legal moves, forced playouts with this factor, and
+  // a first-play reduction of the root's own. Each is off at 0, or without a value. Forced
+  // playouts also prune the policy target (pruned_visits()).
+  double root_noise_weight = 0.0;
+  double root_noise_alpha = 10.83;
+  double forced_playouts = 0.0;
+  std::optional<double> root_first_play_reduction;
   std::size_t workers = 1;
   // The search that plays both sides, without a time limit. A search's result depends only on the
   // position and these options, so a position is searched alike in every game.
@@ -65,7 +127,8 @@ struct SelfplayOptions {
 using Progress = std::function<void(std::uint64_t)>;
 
 // One move of one game, from the point of view of the side to move. A game's records run from
-// its first recorded position, the empty board unless it has start plies, to the full board.
+// its first recorded position, the empty board unless it has start plies, to the full board; with
+// playout caps, only its full searches are recorded, in order of ply.
 struct GameRecord {
   Bitboard player_one = 0;
   Bitboard player_two = 0;
@@ -142,6 +205,21 @@ void validate(const SelfplayOptions& options);
 [[nodiscard]] std::vector<GameRecord> play_game(const SelfplayOptions& options, std::uint64_t game);
 // The handicap a game is played to, from the seed and the game alone.
 [[nodiscard]] int game_handicap(const SelfplayOptions& options, std::uint64_t game) noexcept;
+// Who plays a game's start plies with StartMix::kEngines, from the seed and the game alone.
+[[nodiscard]] StartSource start_source(const SelfplayOptions& options, std::uint64_t game) noexcept;
+
+// A square drawn in proportion to visits^(1 / temperature) with the random numbers of `seed`; at
+// temperature 1, in proportion to the visits, as self-play has always drawn. Requires a visit.
+[[nodiscard]] int draw_square(const std::array<std::uint32_t, kCellCount>& visits,
+                              double temperature, std::uint64_t seed);
+
+// KataGo's policy target pruning (Wu, 2019) of a full search's visits, by square, with the net's
+// priors by square and the search's PUCT constant: each move other than the most visited whose
+// mean is below the most visited's keeps the visits PUCT would have given it with these priors
+// before its value fell below the most visited move's, rounded up, and a move left with one visit
+// or none keeps none.
+[[nodiscard]] std::array<std::uint32_t, kCellCount> pruned_visits(
+    const SearchResult& result, const std::array<double, kCellCount>& priors, double puct);
 
 // Merges the copies of each position and assigns its split. The chunks must cover every game
 // once and come from one build; the result does not depend on how the games were chunked.

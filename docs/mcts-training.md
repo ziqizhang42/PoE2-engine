@@ -94,7 +94,15 @@ tables of the same names override them key by key:
 | | `chunk_games` | 1000 | games of one chunk, the unit a stopped run resumes from |
 | | `tree_mb` | 64 | the search's tree memory |
 | | `handicap_min_half_points`, `handicap_max_half_points` | 11, 11 | the range each game's handicap is drawn from ([mcts-data.md](mcts-data.md#handicaps)) |
-| | `start_plies` | 0 | each game first plays unrecorded moves, as many as a draw from 0 through this gives, by minimax's position-source mix ([mcts-data.md](mcts-data.md#games)) |
+| | `start_plies` | 0 | each game first plays unrecorded moves, as many as a draw from 0 through this gives, by the start mix ([mcts-data.md](mcts-data.md#games)) |
+| | `start_mix` | `position-sources` | who plays the start plies: minimax's position sources, or `engines` (fast MCTS, minimax, `pattern-gain`, random playouts, random moves), which needs `start_plies` |
+| | `handicap_core_percent`, `handicap_core_min_half_points`, `handicap_core_max_half_points` | 0, 0, 0 | the share of games whose handicap is drawn from a core within the range; the others draw from outside it ([mcts-data.md](mcts-data.md#handicaps)) |
+| | `fast_simulations` | 0 | playout caps: with a value, moves that are not drawn to be full searches are unrecorded searches of these simulations ([mcts-data.md](mcts-data.md#playout-caps)) |
+| | `full_search_percent_close`, `full_search_percent_decided`, `decided_root_value` | 50, 10, 0.15 | the chances of a full search after a close and a decided root value, and where decided begins |
+| | `fast_temperature` | 1.0 | a fast search's move is drawn in proportion to visits^(1 / this) before `temperature_plies` |
+| | `root_noise_weight`, `root_noise_alpha` | 0, 10.83 | Dirichlet noise at full searches' roots ([mcts-data.md](mcts-data.md#root-exploration)) |
+| | `forced_playouts` | 0 | forced playouts at full searches' roots, with policy target pruning |
+| | `root_first_play_reduction` | unset | the first-play reduction of full searches' roots, in place of `[search]`'s |
 | `search` | `selection` | `puct` | how a net searches, in self-play and in gates: `puct` with its priors and values, or `ucb1` with its values ([mcts.md](mcts.md#search)) |
 | | `puct` | 1.0 | PUCT's constant |
 | | `first_play_reduction` | 0 | PUCT's first-play reduction. 0 is not passed to the tools, so self-play (`poe2_mcts_data`) searches with none and a candidate's searches and its gate (`poe2_mcts`) with the engine's default, 0.2 after 0.21.0 ([mcts.md](mcts.md#puct)) |
@@ -121,7 +129,12 @@ settings `value_epochs`, `value_batch_size`, `value_lr`, `value_weight_decay`, `
 `device`, the gate's `handicap_half_points`, self-play's handicap range, which enters both as a
 pair, and `start_plies`) enter fingerprints and records only when they differ from their defaults,
 so `mcts1` through `mcts4` keep their own; `window` enters as the generations it adds
-([Window](#window)).
+([Window](#window)). The self-play settings from `start_mix` on come in groups, each turned on by
+its first setting (`start_mix` other than `position-sources`, a `handicap_core_percent` or
+`fast_simulations` above 0, `root_noise_weight` or `forced_playouts` above 0, or a
+`root_first_play_reduction`); a group that is off enters no fingerprint, command, or corpus, and a
+recipe that sets another setting of a group that is off is refused. Root exploration needs a parent
+with a net and `selection = "puct"`.
 
 For `mcts-v1` and `mcts-v2`, training standardizes the 19 gain summaries by their count-weighted mean and
 spread over the train split, so that one L2 strength suits summaries of every range, and turns

@@ -5,18 +5,23 @@
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <numeric>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "poe2/mcts/net.hpp"
 #include "poe2/mcts/selfplay.hpp"
+#include "poe2/minimax/net.hpp"
 #include "poe2/symmetry.hpp"
 
 namespace fs = std::filesystem;
@@ -61,6 +66,52 @@ class TemporaryDirectory final {
   return poe2::mcts::load_any_net_file(fs::path{POE2_SOURCE_DIR} / "tests" / "fixtures" /
                                        "mcts-nets" / "mcts-v0" / "reference.poe2net")
       .mcts;
+}
+
+[[nodiscard]] selfplay::SelfplayOptions puct_options(std::uint64_t games) {
+  selfplay::SelfplayOptions options = playout_options(games);
+  options.simulations = 60;
+  options.search = poe2::mcts::SearchOptions{.value = poe2::mcts::Value::kNet,
+                                             .selection = poe2::mcts::Selection::kPuct,
+                                             .mcts_net = reference_net(),
+                                             .tree_bytes = poe2::mcts::kMebibyte};
+  return options;
+}
+
+// Every setting of mcts6's self-play, at a test's size.
+[[nodiscard]] selfplay::SelfplayOptions explored_options(std::uint64_t games) {
+  selfplay::SelfplayOptions options = puct_options(games);
+  options.start_plies = 12;
+  options.start_mix = selfplay::StartMix::kEngines;
+  options.handicap_min_half_points = 8;
+  options.handicap_max_half_points = 20;
+  options.handicap_core_min_half_points = 12;
+  options.handicap_core_max_half_points = 16;
+  options.handicap_core_percent = 80;
+  options.fast_simulations = 20;
+  options.fast_temperature = 0.5;
+  options.root_noise_weight = 0.25;
+  options.forced_playouts = 2.0;
+  options.root_first_play_reduction = 0.0;
+  options.search.first_play_reduction = 0.2;
+  return options;
+}
+
+// Each game's records, in order of game.
+[[nodiscard]] std::vector<std::span<const selfplay::GameRecord>> games_of(
+    std::span<const selfplay::GameRecord> records, std::uint64_t games) {
+  std::vector<std::span<const selfplay::GameRecord>> result;
+  std::size_t begin = 0;
+  for (std::uint64_t game = 0; game < games; ++game) {
+    std::size_t end = begin;
+    while (end < records.size() && records[end].game == game) {
+      ++end;
+    }
+    result.push_back(records.subspan(begin, end - begin));
+    begin = end;
+  }
+  REQUIRE(begin == records.size());
+  return result;
 }
 
 [[nodiscard]] Bitboard turned(Symmetry symmetry, Bitboard bits) {
@@ -166,12 +217,7 @@ TEST_CASE("temperature draws differ between games and seeds", "[mcts][selfplay]"
 }
 
 TEST_CASE("PUCT self-play with an MCTS net is reproducible", "[mcts][selfplay][puct]") {
-  selfplay::SelfplayOptions options = playout_options(3);
-  options.simulations = 60;
-  options.search = poe2::mcts::SearchOptions{.value = poe2::mcts::Value::kNet,
-                                             .selection = poe2::mcts::Selection::kPuct,
-                                             .mcts_net = reference_net(),
-                                             .tree_bytes = poe2::mcts::kMebibyte};
+  selfplay::SelfplayOptions options = puct_options(3);
   const selfplay::Chunk serial = selfplay::play_chunk(options, 0, 3);
   options.workers = 3;
   CHECK(selfplay::play_chunk(options, 0, 3).records == serial.records);
@@ -561,4 +607,349 @@ TEST_CASE("self-play options are checked", "[mcts][selfplay]") {
   CHECK_THROWS_AS(selfplay::validate(options), std::invalid_argument);
   options = playout_options(2);
   CHECK_THROWS_AS(selfplay::play_chunk(options, 1, 3), std::invalid_argument);
+}
+
+TEST_CASE("a handicap core takes its share of games and the tails the rest",
+          "[mcts][selfplay][handicap]") {
+  selfplay::SelfplayOptions options = playout_options(6);
+  options.handicap_min_half_points = 8;
+  options.handicap_max_half_points = 20;
+  options.handicap_core_min_half_points = 12;
+  options.handicap_core_max_half_points = 16;
+  const selfplay::SelfplayOptions uniform = options;
+  for (std::uint64_t game = 0; game < 200; ++game) {
+    REQUIRE(selfplay::game_handicap(options, game) == selfplay::game_handicap(uniform, game));
+  }
+  CHECK(selfplay::settings_text(options).find("handicap_core") == std::string::npos);
+
+  options.handicap_core_percent = 80;
+  constexpr std::uint64_t kGames = 20000;
+  std::array<std::uint64_t, 21> drawn{};
+  for (std::uint64_t game = 0; game < kGames; ++game) {
+    const int handicap = selfplay::game_handicap(options, game);
+    REQUIRE(handicap >= 8);
+    REQUIRE(handicap <= 20);
+    ++drawn[static_cast<std::size_t>(handicap)];
+  }
+  // Each count within about five standard deviations of its expectation.
+  for (int handicap = 8; handicap <= 20; ++handicap) {
+    const bool core = handicap >= 12 && handicap <= 16;
+    const double expected = static_cast<double>(kGames) * (core ? 0.8 / 5 : 0.2 / 8);
+    CHECK(std::abs(static_cast<double>(drawn[static_cast<std::size_t>(handicap)]) - expected) <
+          5.0 * std::sqrt(expected));
+  }
+
+  const selfplay::Chunk serial = selfplay::play_chunk(options, 0, options.games);
+  for (const selfplay::GameRecord& record : serial.records) {
+    REQUIRE(record.handicap_half_points == selfplay::game_handicap(options, record.game));
+  }
+  const std::array whole{serial};
+  CHECK(selfplay::assemble(options, whole).game_records == serial.records.size());
+  CHECK(selfplay::settings_text(options).find(
+            "\nhandicap_min_half_points=8\nhandicap_max_half_points=20\n"
+            "handicap_core_min_half_points=12\nhandicap_core_max_half_points=16\n"
+            "handicap_core_percent=80\n") != std::string::npos);
+
+  CHECK_NOTHROW(selfplay::validate(options));
+  for (const auto& [low, high, percent] :
+       {std::array{7, 16, 80}, std::array{12, 21, 80}, std::array{17, 16, 80},
+        std::array{8, 20, 80}, std::array{12, 16, 101}}) {
+    selfplay::SelfplayOptions wrong = options;
+    wrong.handicap_core_min_half_points = low;
+    wrong.handicap_core_max_half_points = high;
+    wrong.handicap_core_percent = static_cast<std::uint32_t>(percent);
+    CHECK_THROWS_AS(selfplay::validate(wrong), std::invalid_argument);
+  }
+  options.handicap_core_min_half_points = 8;
+  options.handicap_core_max_half_points = 20;
+  options.handicap_core_percent = 100;
+  CHECK_NOTHROW(selfplay::validate(options));
+}
+
+TEST_CASE("the engines' start mix draws a player for each game's start plies",
+          "[mcts][selfplay][start]") {
+  selfplay::SelfplayOptions options = puct_options(4);
+  options.start_plies = 12;
+  options.start_mix = selfplay::StartMix::kEngines;
+  constexpr std::uint64_t kGames = 40000;
+  std::array<std::uint64_t, selfplay::kStartSourceWeights.size()> drawn{};
+  for (std::uint64_t game = 0; game < kGames; ++game) {
+    ++drawn[static_cast<std::size_t>(selfplay::start_source(options, game))];
+  }
+  for (std::size_t source = 0; source < drawn.size(); ++source) {
+    const double expected =
+        static_cast<double>(kGames * selfplay::kStartSourceWeights[source]) / 1000.0;
+    CHECK(std::abs(static_cast<double>(drawn[source]) - expected) < 5.0 * std::sqrt(expected));
+  }
+
+  // A game from each source, started at least six plies in.
+  std::array<bool, selfplay::kStartSourceWeights.size()> played{};
+  for (std::uint64_t game = 0; std::ranges::count(played, false) > 0; ++game) {
+    REQUIRE(game < 400);
+    const auto source = static_cast<std::size_t>(selfplay::start_source(options, game));
+    if (played[source]) {
+      continue;
+    }
+    const std::vector<selfplay::GameRecord> records = selfplay::play_game(options, game);
+    REQUIRE_FALSE(records.empty());
+    const int start = records.front().ply;
+    CHECK(start <= 12);
+    CHECK(records.size() == static_cast<std::size_t>(kCellCount - start));
+    if (start < 6) {
+      continue;
+    }
+    played[source] = true;
+    CHECK(selfplay::play_game(options, game) == records);
+  }
+
+  const selfplay::Chunk serial = selfplay::play_chunk(options, 0, options.games);
+  options.workers = 3;
+  CHECK(selfplay::play_chunk(options, 0, options.games).records == serial.records);
+
+  CHECK(selfplay::settings_text(options).find("\nstart_mix=engines\nstart_net=" +
+                                              std::string{poe2::minimax::default_net()->sha256()} +
+                                              "\n") != std::string::npos);
+  options.start_mix = selfplay::StartMix::kPositionSources;
+  CHECK(selfplay::settings_text(options).find("start_mix") == std::string::npos);
+  options.start_mix = selfplay::StartMix::kEngines;
+  options.start_plies = 0;
+  CHECK_THROWS_AS(selfplay::validate(options), std::invalid_argument);
+}
+
+TEST_CASE("with playout caps, a game records its full searches alone", "[mcts][selfplay][caps]") {
+  selfplay::SelfplayOptions options = puct_options(8);
+  options.fast_simulations = 20;
+  // Every move after a decided search is a full one, and none after a close one: not the first,
+  // which counts as close, nor the many in the middle of a game, so most games are partial.
+  options.full_search_percent_close = 0;
+  options.full_search_percent_decided = 100;
+  options.decided_root_value = 0.4;
+  const selfplay::Chunk serial = selfplay::play_chunk(options, 0, options.games);
+  int followed = 0;
+  int unfollowed = 0;
+  int ended = 0;
+  for (const std::span<const selfplay::GameRecord> game : games_of(serial.records, options.games)) {
+    REQUIRE_FALSE(game.empty());
+    CHECK(game.front().ply > 0);
+    for (std::size_t index = 0; index < game.size(); ++index) {
+      const selfplay::GameRecord& record = game[index];
+      CHECK(record.visits[record.move] > 0);
+      CHECK(visit_total(record.visits) == options.simulations - 1);
+      if (record.ply == kCellCount - 1) {
+        ++ended;
+        continue;
+      }
+      const bool next_recorded = index + 1 < game.size() && game[index + 1].ply == record.ply + 1;
+      const bool close = record.root_value >= 0.4 && record.root_value <= 0.6;
+      CHECK(next_recorded == !close);
+      ++(next_recorded ? followed : unfollowed);
+    }
+  }
+  CHECK(followed > 0);
+  CHECK(unfollowed > 0);
+  REQUIRE(ended > 0);
+  CHECK(serial.records.size() < options.games * static_cast<std::uint64_t>(kCellCount));
+
+  selfplay::SelfplayOptions parallel = options;
+  parallel.workers = 3;
+  CHECK(selfplay::play_chunk(parallel, 0, options.games).records == serial.records);
+  const std::array whole{serial};
+  const std::array pieces{selfplay::play_chunk(options, 5, 8), selfplay::play_chunk(options, 0, 3),
+                          selfplay::play_chunk(options, 3, 5)};
+  const selfplay::Corpus corpus = selfplay::assemble(options, whole);
+  CHECK(corpus.game_records == serial.records.size());
+  CHECK(selfplay::assemble(options, pieces).positions == corpus.positions);
+  selfplay::SelfplayOptions uncapped = options;
+  uncapped.fast_simulations = 0;
+  CHECK_THROWS_AS(selfplay::assemble(uncapped, whole), std::runtime_error);
+
+  const std::vector<std::span<const selfplay::GameRecord>> games =
+      games_of(serial.records, options.games);
+  const auto offset_of = [&](std::span<const selfplay::GameRecord> game) {
+    return static_cast<std::size_t>(game.data() - serial.records.data());
+  };
+  const auto refused = [&](std::vector<selfplay::GameRecord> records) {
+    const std::array chunks{chunk_of(0, options.games, std::move(records))};
+    return selfplay::assemble(options, chunks);
+  };
+  const auto followed_at = std::ranges::find_if(serial.records, [&](const auto& record) {
+    const std::size_t index = static_cast<std::size_t>(&record - serial.records.data());
+    return index + 1 < serial.records.size() && serial.records[index + 1].game == record.game &&
+           serial.records[index + 1].ply == record.ply + 1;
+  });
+  REQUIRE(followed_at != serial.records.end());
+  const auto followed_index = static_cast<std::size_t>(followed_at - serial.records.begin());
+
+  std::vector<selfplay::GameRecord> swapped = serial.records;
+  std::swap(swapped[followed_index], swapped[followed_index + 1]);
+  CHECK_THROWS_WITH(refused(swapped), ContainsSubstring("inconsistent"));
+
+  std::vector<selfplay::GameRecord> other_handicap = serial.records;
+  other_handicap[followed_index].handicap_half_points += 2;
+  CHECK_THROWS_WITH(refused(other_handicap), ContainsSubstring("inconsistent"));
+
+  // The record after a move without that move's stone, which another stone of the mover replaces.
+  std::vector<selfplay::GameRecord> moved_stone = serial.records;
+  selfplay::GameRecord& after = moved_stone[followed_index + 1];
+  const Bitboard played = Bitboard{1} << serial.records[followed_index].move;
+  Bitboard& mover = (after.player_one & played) != 0 ? after.player_one : after.player_two;
+  const Bitboard empty = ~(after.player_one | after.player_two | (Bitboard{1} << after.move)) &
+                         ((Bitboard{1} << kCellCount) - 1);
+  REQUIRE(empty != 0);
+  mover = (mover & ~played) | (Bitboard{1} << std::countr_zero(empty));
+  CHECK_THROWS_WITH(refused(moved_stone), ContainsSubstring("inconsistent"));
+
+  // A game recorded to its last move whose every record claims the other result.
+  const auto finished = std::ranges::find_if(
+      games, [](const auto& game) { return game.back().ply == kCellCount - 1; });
+  REQUIRE(finished != games.end());
+  std::vector<selfplay::GameRecord> lying = serial.records;
+  for (std::size_t index = offset_of(*finished); index < offset_of(*finished) + finished->size();
+       ++index) {
+    lying[index].final_margin = -lying[index].final_margin;
+    lying[index].result = static_cast<std::uint8_t>(2 - lying[index].result);
+  }
+  CHECK_THROWS_WITH(refused(lying),
+                    ContainsSubstring("records a result that its moves do not give"));
+
+  std::vector<selfplay::GameRecord> reordered = serial.records;
+  std::rotate(reordered.begin(), reordered.begin() + static_cast<std::ptrdiff_t>(games[0].size()),
+              reordered.begin() + static_cast<std::ptrdiff_t>(games[0].size() + games[1].size()));
+  CHECK_THROWS_AS(refused(reordered), std::runtime_error);
+
+  CHECK(selfplay::settings_text(options).find(
+            "\nfast_simulations=20\nfull_search_percent_close=0\nfull_search_percent_decided=100\n"
+            "decided_root_value=0.4\nfast_temperature=1\n") != std::string::npos);
+  CHECK(selfplay::settings_text(uncapped).find("fast_") == std::string::npos);
+}
+
+TEST_CASE("a move is drawn in proportion to its visits at a temperature", "[mcts][selfplay]") {
+  std::array<std::uint32_t, kCellCount> visits{};
+  visits[3] = 1;
+  visits[10] = 3;
+  constexpr std::uint64_t kDraws = 20000;
+  for (const auto& [temperature, share] :
+       {std::array{1.0, 0.75}, std::array{0.5, 0.9},
+        std::array{2.0, std::sqrt(3.0) / (1.0 + std::sqrt(3.0))}}) {
+    std::uint64_t tens = 0;
+    for (std::uint64_t seed = 0; seed < kDraws; ++seed) {
+      const int square = selfplay::draw_square(visits, temperature, seed);
+      REQUIRE((square == 3 || square == 10));
+      tens += square == 10 ? 1 : 0;
+    }
+    CHECK(std::abs((static_cast<double>(tens) / kDraws) - share) < 0.015);
+  }
+  CHECK(selfplay::draw_square(visits, 0.5, 7) == selfplay::draw_square(visits, 0.5, 7));
+  const std::array<std::uint32_t, kCellCount> none{};
+  CHECK_THROWS_AS(selfplay::draw_square(none, 1.0, 1), std::invalid_argument);
+  CHECK_THROWS_AS(selfplay::draw_square(none, 0.5, 1), std::invalid_argument);
+}
+
+TEST_CASE("policy target pruning takes back the visits that forced playouts added",
+          "[mcts][selfplay][prune]") {
+  const auto root_move = [](int square, std::uint64_t visits, double win_rate) {
+    return poe2::mcts::RootMove{.move = poe2::Move{poe2::square_from_index(square)},
+                                .visits = visits,
+                                .win_rate = win_rate};
+  };
+  // sqrt(64 + 36) = 10 with PUCT's constant 1, so the best move's value is 0.6 + 10 * 0.5 / 61.
+  const poe2::mcts::SearchResult result{
+      .root_moves = {root_move(24, 60, 0.6), root_move(10, 30, 0.5), root_move(11, 5, 0.65),
+                     root_move(15, 3, 0.58), root_move(12, 2, 0.1), root_move(14, 2, 0.55),
+                     root_move(13, 1, 0.7)},
+      .simulations = 64,
+      .reused_visits = 36,
+  };
+  std::array<double, kCellCount> priors{};
+  priors[24] = 0.5;
+  priors[10] = 0.3;
+  priors[11] = 0.05;
+  priors[15] = 0.2;
+  priors[12] = 0.1;
+  priors[14] = 0.01;
+  priors[13] = 0.04;
+  std::array<std::uint32_t, kCellCount> expected{};
+  expected[24] = 60;
+  // 10 * 0.3 / (0.6 + 5 / 61 - 0.5) - 1 = 15.49, rounded up.
+  expected[10] = 16;
+  // A better mean than the best move's keeps every visit.
+  expected[11] = 5;
+  // Fewer visits than PUCT would give it keep them all.
+  expected[15] = 3;
+  // 0.72 visits rounds up to 1, which is pruned; the others are below 0 or have one visit.
+  CHECK(selfplay::pruned_visits(result, priors, 1.0) == expected);
+
+  const poe2::mcts::SearchResult lone{.root_moves = {root_move(5, 1, 0.3)}, .simulations = 2};
+  std::array<std::uint32_t, kCellCount> kept{};
+  kept[5] = 1;
+  CHECK(selfplay::pruned_visits(lone, priors, 1.0) == kept);
+}
+
+TEST_CASE("explored self-play plays the same games whatever the workers and chunks",
+          "[mcts][selfplay][workers][explore]") {
+  selfplay::SelfplayOptions options = explored_options(6);
+  const selfplay::Chunk serial = selfplay::play_chunk(options, 0, options.games);
+  for (const std::span<const selfplay::GameRecord> game : games_of(serial.records, options.games)) {
+    for (const selfplay::GameRecord& record : game) {
+      CHECK(record.visits[record.move] > 0);
+      CHECK(visit_total(record.visits) <= options.simulations - 1);
+      CHECK(record.handicap_half_points == selfplay::game_handicap(options, record.game));
+    }
+  }
+  const std::array pieces{selfplay::play_chunk(options, 4, 6), selfplay::play_chunk(options, 0, 2),
+                          selfplay::play_chunk(options, 2, 4)};
+  const std::vector<selfplay::GameRecord> alone = selfplay::play_game(options, 3);
+  CHECK(std::ranges::equal(alone, games_of(serial.records, options.games)[3]));
+  const std::array whole{serial};
+  const selfplay::Corpus corpus = selfplay::assemble(options, whole);
+  CHECK(selfplay::assemble(options, pieces).positions == corpus.positions);
+  options.workers = 3;
+  CHECK(selfplay::play_chunk(options, 0, options.games).records == serial.records);
+
+  CHECK(selfplay::settings_text(options).find(
+            "\nroot_noise_weight=0.25\nroot_noise_alpha=10.83\nforced_playouts=2\n"
+            "root_first_play_reduction=0\n") != std::string::npos);
+  options.root_noise_weight = 0.0;
+  options.forced_playouts = 0.0;
+  options.root_first_play_reduction.reset();
+  CHECK(selfplay::settings_text(options).find("\nroot_") == std::string::npos);
+  CHECK(selfplay::settings_text(options).find("forced") == std::string::npos);
+}
+
+TEST_CASE("the new self-play settings are checked and off by default", "[mcts][selfplay]") {
+  const std::string plain = selfplay::settings_text(playout_options(1));
+  for (const std::string_view key :
+       {"handicap_core", "start_mix", "fast_", "full_search", "decided", "\nroot_", "forced"}) {
+    CHECK(plain.find(key) == std::string::npos);
+  }
+  CHECK_NOTHROW(selfplay::validate(explored_options(1)));
+  const auto refused = [](auto change) {
+    selfplay::SelfplayOptions options = explored_options(1);
+    change(options);
+    try {
+      selfplay::validate(options);
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  CHECK(refused([](auto& options) { options.fast_temperature = 0.0; }));
+  CHECK(refused([](auto& options) { options.full_search_percent_close = 101; }));
+  CHECK(refused([](auto& options) { options.full_search_percent_decided = 101; }));
+  CHECK(refused([](auto& options) { options.decided_root_value = 0.6; }));
+  CHECK(refused([](auto& options) {
+    options.fast_simulations = std::uint64_t{std::numeric_limits<std::uint32_t>::max()} + 1;
+  }));
+  CHECK(refused([](auto& options) { options.root_noise_weight = 1.5; }));
+  CHECK(refused([](auto& options) { options.root_noise_alpha = 0.0; }));
+  CHECK(refused([](auto& options) { options.forced_playouts = -1.0; }));
+  CHECK(refused([](auto& options) { options.root_first_play_reduction = 1.5; }));
+  CHECK(refused([](auto& options) { options.search.threads = 2; }));
+  CHECK(refused([](auto& options) { options.search = playout_options(1).search; }));
+  CHECK_FALSE(refused([](auto& options) {
+    options.search = playout_options(1).search;
+    options.root_noise_weight = 0.0;
+    options.forced_playouts = 0.0;
+    options.root_first_play_reduction.reset();
+  }));
 }

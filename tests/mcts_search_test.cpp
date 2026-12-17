@@ -1548,3 +1548,165 @@ TEST_CASE("mcts stopped before it starts names the first legal move", "[mcts][se
   REQUIRE(result.root_moves.empty());
   REQUIRE(result.best_move == poe2::Move{.square = poe2::square_from_index(0)});
 }
+
+namespace {
+
+[[nodiscard]] std::array<std::uint64_t, poe2::kCellCount> visits_by_square(
+    const SearchResult& result) {
+  std::array<std::uint64_t, poe2::kCellCount> visits{};
+  for (const poe2::mcts::RootMove& move : result.root_moves) {
+    visits[static_cast<std::size_t>(poe2::square_index(move.move.square))] = move.visits;
+  }
+  return visits;
+}
+
+[[nodiscard]] std::array<double, poe2::kCellCount> net_priors(const poe2::mcts::MctsNet& net,
+                                                              const Position& position,
+                                                              int handicap_half_points) {
+  poe2::mcts::LeafEvaluation evaluation{};
+  net.evaluate_leaf(position.board().bits(poe2::Player::kOne),
+                    position.board().bits(poe2::Player::kTwo), position.side_to_move(),
+                    position.ply(), handicap_half_points, true, evaluation);
+  std::array<double, poe2::kCellCount> priors{};
+  for (std::size_t index = 0; index < evaluation.move_count; ++index) {
+    priors[evaluation.moves[index]] = static_cast<double>(evaluation.priors[index]);
+  }
+  return priors;
+}
+
+}  // namespace
+
+TEST_CASE("an explored search that explores nothing searches as search() does",
+          "[mcts][search][puct][explore]") {
+  constexpr std::uint64_t kSimulations = 600;
+  constexpr int kHandicap = 14;
+  for (const double first_play_reduction : {0.0, 0.2}) {
+    SearchOptions options = puct();
+    options.first_play_reduction = first_play_reduction;
+    Search plain{options};
+    Search explored{options};
+    for (const Position& position : {Position{}, position_after({"d4", "c3"}),
+                                     random_position(7, 30), random_position(8, 46)}) {
+      const SearchResult expected =
+          plain.search(position, EngineLimits{.nodes = kSimulations}, kHandicap);
+      const poe2::mcts::ExploredSearchResult result = explored.search_explored(
+          position, kSimulations, kHandicap,
+          poe2::mcts::RootExploration{.first_play_reduction = first_play_reduction});
+      CHECK(result.result == expected);
+      CHECK(result.priors == net_priors(*options.mcts_net, position, kHandicap));
+      CHECK(explored.check_graph().failure.empty());
+    }
+  }
+}
+
+TEST_CASE("root noise steers an explored search and leaves the net's priors in the graph",
+          "[mcts][search][puct][explore]") {
+  constexpr std::uint64_t kSimulations = 800;
+  constexpr int kHandicap = 14;
+  const Position position = position_after({"d4", "c3"});
+  const SearchOptions options = puct();
+  const std::array<double, poe2::kCellCount> priors =
+      net_priors(*options.mcts_net, position, kHandicap);
+  // All the noise on the legal move the net likes least.
+  int least = -1;
+  for (int square = 0; square < poe2::kCellCount; ++square) {
+    if ((position.legal_moves() & (Bitboard{1} << square)) != 0 &&
+        (least < 0 ||
+         priors[static_cast<std::size_t>(square)] < priors[static_cast<std::size_t>(least)])) {
+      least = square;
+    }
+  }
+  REQUIRE(least >= 0);
+  poe2::mcts::RootExploration exploration{.noise_weight = 0.25};
+  exploration.noise[static_cast<std::size_t>(least)] = 1.0;
+
+  Search search{options};
+  const SearchResult plain =
+      search.search(position, EngineLimits{.nodes = kSimulations}, kHandicap);
+  const poe2::mcts::ExploredSearchResult noisy =
+      search.search_explored(position, kSimulations, kHandicap, exploration);
+  CHECK(noisy.result.simulations == kSimulations);
+  CHECK(visits_by_square(noisy.result)[static_cast<std::size_t>(least)] >
+        10 * std::max<std::uint64_t>(visits_by_square(plain)[static_cast<std::size_t>(least)], 1));
+  CHECK(noisy.priors == priors);
+  const PuctGraphReport report = search.check_graph();
+  CHECK(report.failure.empty());
+  CHECK(report.largest_win_error < 1e-9);
+  CHECK(search.search_explored(position, kSimulations, kHandicap, exploration) == noisy);
+}
+
+TEST_CASE("forced playouts visit each root move by its prior", "[mcts][search][puct][explore]") {
+  constexpr std::uint64_t kSimulations = 600;
+  constexpr int kHandicap = 14;
+  // The reference net's priors are nearly even, so a factor this large is needed to force a move
+  // that the search would not have visited as often anyway.
+  constexpr double kForced = 8.0;
+  constexpr double kFirstPlayReduction = 0.2;
+  SearchOptions options = puct();
+  options.first_play_reduction = kFirstPlayReduction;
+  for (const Position& position : {Position{}, random_position(7, 30)}) {
+    Search search{options};
+    const poe2::mcts::ExploredSearchResult free = search.search_explored(
+        position, kSimulations, kHandicap,
+        poe2::mcts::RootExploration{.first_play_reduction = kFirstPlayReduction});
+    const poe2::mcts::ExploredSearchResult forced = search.search_explored(
+        position, kSimulations, kHandicap,
+        poe2::mcts::RootExploration{.forced_playouts = kForced,
+                                    .first_play_reduction = kFirstPlayReduction});
+    const std::array<std::uint64_t, poe2::kCellCount> visits = visits_by_square(forced.result);
+    const std::array<std::uint64_t, poe2::kCellCount> free_visits = visits_by_square(free.result);
+    int raised = 0;
+    for (int square = 0; square < poe2::kCellCount; ++square) {
+      const auto index = static_cast<std::size_t>(square);
+      if ((position.legal_moves() & (Bitboard{1} << square)) == 0) {
+        CHECK(visits[index] == 0);
+        continue;
+      }
+      // Forcing is decided before each simulation, from the root moves' visits so far, the last
+      // decided with kSimulations - 2 of them.
+      const auto floor = static_cast<std::uint64_t>(std::floor(
+          std::sqrt(kForced * forced.priors[index] * static_cast<double>(kSimulations - 2))));
+      CHECK(visits[index] >= floor);
+      raised += visits[index] > free_visits[index] ? 1 : 0;
+    }
+    CHECK(raised > 0);
+    CHECK(forced.priors == free.priors);
+  }
+}
+
+TEST_CASE("an explored search's root has a first-play reduction of its own",
+          "[mcts][search][puct][explore]") {
+  constexpr std::uint64_t kSimulations = 400;
+  constexpr int kHandicap = 14;
+  SearchOptions options = puct();
+  options.first_play_reduction = 0.2;
+  Search search{options};
+  const Position position = random_position(7, 30);
+  const SearchResult reduced =
+      search.search(position, EngineLimits{.nodes = kSimulations}, kHandicap);
+  const poe2::mcts::ExploredSearchResult root_unreduced = search.search_explored(
+      position, kSimulations, kHandicap, poe2::mcts::RootExploration{.first_play_reduction = 0.0});
+  CHECK(root_unreduced.result.root_moves.size() > reduced.root_moves.size());
+  CHECK(search.check_graph().failure.empty());
+
+  // Below the root, nodes keep the options' reduction.
+  options.first_play_reduction = 0.0;
+  Search unreduced{options};
+  CHECK(unreduced.search(position, EngineLimits{.nodes = kSimulations}, kHandicap) !=
+        root_unreduced.result);
+}
+
+TEST_CASE("an explored search needs PUCT on one thread, simulations, and a move",
+          "[mcts][search][puct][explore]") {
+  Search ucb1{small_tree()};
+  CHECK_THROWS_AS(ucb1.search_explored(Position{}, 10, 14, {}), std::invalid_argument);
+  SearchOptions threaded = puct();
+  threaded.threads = 2;
+  Search two{threaded};
+  CHECK_THROWS_AS(two.search_explored(Position{}, 10, 14, {}), std::invalid_argument);
+  Search search{puct()};
+  CHECK_THROWS_AS(search.search_explored(Position{}, 0, 14, {}), std::invalid_argument);
+  CHECK_THROWS_AS(search.search_explored(random_position(3, poe2::kCellCount), 10, 14, {}),
+                  std::invalid_argument);
+  CHECK_NOTHROW(search.search_explored(Position{}, 10, 14, {}));
+}

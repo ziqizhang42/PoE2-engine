@@ -464,7 +464,24 @@ class PuctSearch final {
 
   [[nodiscard]] std::uint64_t depth_sum() const noexcept { return depth_sum_; }
 
-  // Returns whether the simulation made another move the most visited at the root.
+  // Explores the root as `exploration` says in the simulations of run_simulation<true>().
+  void explore_root(const RootExploration& exploration) noexcept { exploration_ = &exploration; }
+
+  // The net's prior of each move of the root, by square.
+  void root_priors(std::array<double, kCellCount>& priors) const noexcept {
+    const PuctNodeShape& root = shape(graph_.root);
+    if (root.first_edge == kNoNode) {
+      return;
+    }
+    for (std::uint32_t index = root.first_edge; index < root.first_edge + root.edge_count();
+         ++index) {
+      priors[edges_[index].move] = static_cast<double>(edges_[index].prior);
+    }
+  }
+
+  // Returns whether the simulation made another move the most visited at the root. With Explore,
+  // the root's moves are selected as explore_root() set.
+  template <bool Explore = false>
 #ifdef __EMSCRIPTEN__
   // Kept out of line in WebAssembly so browser JITs tier up the hot simulation function by call
   // count within a millisecond rather than waiting for on-stack replacement.
@@ -492,7 +509,8 @@ class PuctSearch final {
         judgement = judge_and_expand(node, bits, mover, ply);
         break;
       }
-      const std::uint32_t edge_index = select_edge(node);
+      const std::uint32_t edge_index =
+          Explore && depth == 0 ? select_explored_root_edge() : select_edge(node);
       PuctEdge& edge = edges_[edge_index];
       std::uint32_t child = edge.child;
       const Bitboard stone = Bitboard{1} << edge.move;
@@ -1285,6 +1303,54 @@ class PuctSearch final {
         });
   }
 
+  // As select_edge() at the root of a new graph, whose edges no other node shares, with the priors,
+  // forced playouts, and first-play reduction of explore_root(). Scans every edge with
+  // select_edge()'s values, so that an exploration that changes nothing selects as select_edge()
+  // does.
+  [[nodiscard]] std::uint32_t select_explored_root_edge() noexcept {
+    const PuctNodeShape& node = shape(graph_.root);
+    const PuctNodeStats& parent = stats(graph_.root);
+    const std::uint32_t first = node.first_edge;
+    const std::uint32_t end = first + node.edge_count();
+    if (!explored_priors_ready_) {
+      const double weight = exploration_->noise_weight;
+      for (std::uint32_t index = first; index < end; ++index) {
+        const PuctEdge& edge = edges_[index];
+        explored_priors_[edge.move] = ((1.0 - weight) * static_cast<double>(edge.prior)) +
+                                      (weight * exploration_->noise[edge.move]);
+      }
+      explored_priors_ready_ = true;
+    }
+    const double parent_visits = as_double(parent.visits);
+    const double exploration = options_.puct * std::sqrt(parent_visits) * kWinScaleDouble;
+    const double first_play = ((1.0 - exploration_->first_play_reduction) * kWinScaleDouble) -
+                              (static_cast<double>(parent.win_sum) / parent_visits);
+    // The root's own evaluation is one of its visits.
+    const double forcing = exploration_->forced_playouts * as_double(parent.visits - 1);
+    std::uint32_t best = first;
+    int best_move = kCellCount;
+    double best_value = -std::numeric_limits<double>::infinity();
+    for (std::uint32_t index = first; index < end; ++index) {
+      const PuctEdge& edge = edges_[index];
+      const double prior = explored_priors_[edge.move];
+      const double count = as_double(edge.visits);
+      double value = 0.0;
+      if (forcing > 0.0 && prior > 0.0 && count < std::floor(std::sqrt(forcing * prior))) {
+        value = std::numeric_limits<double>::infinity();
+      } else if (edge.visits == 0) {
+        value = first_play + (exploration * prior);
+      } else {
+        value = (static_cast<double>(edge.win_sum) / count) + (exploration * prior / (1.0 + count));
+      }
+      if (value > best_value || (value == best_value && edge.move < best_move)) {
+        best = index;
+        best_value = value;
+        best_move = edge.move;
+      }
+    }
+    return best;
+  }
+
   // As select_edge(), with the simulations in flight on each edge counted as losses until they
   // finish. kNoNode while another thread sorts the edges, when the caller judges the node as a
   // leaf. An edge's prior and move never change once its place is final: the first edge's from the
@@ -1844,6 +1910,10 @@ class PuctSearch final {
   std::uint64_t prunings_ = 0;
   bool can_make_room_ = true;
   std::atomic<bool> full_{false};
+  const RootExploration* exploration_ = nullptr;
+  // The root's priors with the exploration's noise, by square, once the root has edges.
+  std::array<double, kCellCount> explored_priors_{};
+  bool explored_priors_ready_ = false;
 };
 
 }  // namespace
@@ -1873,6 +1943,20 @@ PuctGraph::~PuctGraph() { free_tree_memory(memory, layout.storage_bytes()); }
     return run_on_threads(search, budget, progress, options.threads, options.seed ^ root.hash());
   }
   return run_search(search, budget, progress);
+}
+
+ExploredSearchResult search_puct_explored(PuctGraph& graph, const SearchOptions& options,
+                                          const Position& root, int handicap_half_points,
+                                          std::uint64_t simulations,
+                                          const RootExploration& exploration) {
+  PuctSearch search{graph, options, root, handicap_half_points, std::nullopt};
+  search.explore_root(exploration);
+  while (search.simulations() < simulations) {
+    static_cast<void>(search.run_simulation<true>());
+  }
+  ExploredSearchResult explored{.result = search.result()};
+  search.root_priors(explored.priors);
+  return explored;
 }
 
 PuctGraphReport check_puct_graph(const PuctGraph& graph) {

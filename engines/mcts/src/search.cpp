@@ -1216,6 +1216,26 @@ PuctGraphReport Search::check_graph() const {
   return run_search(tree, budget, progress);
 }
 
+ExploredSearchResult Search::search_explored(const Position& position, std::uint64_t simulations,
+                                             int handicap_half_points,
+                                             const RootExploration& exploration) {
+  if (options_.selection != Selection::kPuct || options_.threads != 1) {
+    throw std::invalid_argument{"a root is explored by PUCT on one thread"};
+  }
+  if (simulations == 0 || position.legal_moves() == 0) {
+    throw std::invalid_argument{"an explored search needs simulations and a move to make"};
+  }
+  if (std::abs(handicap_half_points) > kLargestNetHandicapHalfPoints) {
+    throw std::invalid_argument{"an MCTS net searches with a handicap of at most " +
+                                std::to_string(kLargestNetHandicapHalfPoints) +
+                                " half-points either way"};
+  }
+  tree_root_ = position;
+  tree_handicap_half_points_ = handicap_half_points;
+  return detail::search_puct_explored(*graph_, options_, position, handicap_half_points,
+                                      simulations, exploration);
+}
+
 void Search::new_game() noexcept { tree_root_.reset(); }
 
 }  // namespace poe2::mcts

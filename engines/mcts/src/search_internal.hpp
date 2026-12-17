@@ -620,6 +620,11 @@ struct PuctGraph {
                                        const std::optional<Position>& previous_root,
                                        const Budget& budget, const ProgressSink& progress);
 
+// Search::search_explored(): PUCT on one thread from a new graph, with the root explored.
+[[nodiscard]] ExploredSearchResult search_puct_explored(
+    PuctGraph& graph, const SearchOptions& options, const Position& root, int handicap_half_points,
+    std::uint64_t simulations, const RootExploration& exploration);
+
 // Search::check_graph() for PUCT.
 [[nodiscard]] PuctGraphReport check_puct_graph(const PuctGraph& graph);
 

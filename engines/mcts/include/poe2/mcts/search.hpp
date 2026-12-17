@@ -1,6 +1,7 @@
 #ifndef POE2_MCTS_SEARCH_HPP
 #define POE2_MCTS_SEARCH_HPP
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -318,6 +319,30 @@ struct SearchResult {
   friend bool operator==(const SearchResult&, const SearchResult&) = default;
 };
 
+// How self-play explores the root of a full search (docs/mcts-data.md, Root exploration). The net's
+// priors stay in the graph as the net gave them; the root's moves are selected with
+// prior' = (1 - noise_weight) * prior + noise_weight * noise[square] in their place (Silver et
+// al., 2017, "Mastering the game of Go without human knowledge").
+struct RootExploration {
+  double noise_weight = 0.0;
+  // By square, summing to 1 over the legal moves.
+  std::array<double, kCellCount> noise{};
+  // KataGo's forced playouts (Wu, 2019, "Accelerating Self-Play Learning in Go"): a root move with
+  // prior' > 0 and fewer visits than floor(sqrt(forced_playouts * prior' * the visits of the
+  // root's moves so far)) is selected before any other, the lower square first. 0 forces none.
+  double forced_playouts = 0.0;
+  // The first-play reduction of the root's unvisited moves, in place of the options'.
+  double first_play_reduction = 0.0;
+};
+
+struct ExploredSearchResult {
+  SearchResult result;
+  // The net's prior of each root move, by square, as the graph keeps it after the search.
+  std::array<double, kCellCount> priors{};
+
+  friend bool operator==(const ExploredSearchResult&, const ExploredSearchResult&) = default;
+};
+
 // How often a search with a progress sink reports at least, as long as it runs.
 inline constexpr std::chrono::milliseconds kProgressInterval{500};
 
@@ -356,6 +381,14 @@ class Search final {
   [[nodiscard]] SearchResult search(const Position& position, const engine::EngineLimits& limits,
                                     int handicap_half_points = kStandardHandicapHalfPoints,
                                     const ProgressSink& progress = {});
+
+  // Searches for `simulations` simulations from a new graph, as search() does except at the root,
+  // which `exploration` explores. Throws std::invalid_argument without PUCT on one thread, for no
+  // simulations, or for a position without a move.
+  [[nodiscard]] ExploredSearchResult search_explored(const Position& position,
+                                                     std::uint64_t simulations,
+                                                     int handicap_half_points,
+                                                     const RootExploration& exploration);
 
   // Forgets the tree, so that the next search starts a new one, as a new Search's does.
   void new_game() noexcept;

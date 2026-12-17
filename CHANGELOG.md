@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### MCTS self-play
+
+- `poe2_mcts_data` gains KataGo-style self-play settings, each off by default and named in a
+  corpus's settings only when on, so corpora, commands, and the fingerprints of the earlier recipes
+  are unchanged and a game stays the same for any workers and chunking
+  ([docs/mcts-data.md](docs/mcts-data.md)):
+  - a handicap core: a share of games draws its handicap from a range within the handicaps, the
+    rest from outside it (`--handicap-core-percent`, `--handicap-core-min-half-points`,
+    `--handicap-core-max-half-points`);
+  - an engines' start mix (`--start-mix engines`): a game's start plies are played by fast
+    searches of the self-play net (80%), minimax with its built-in net (7.5%), its `pattern-gain`
+    evaluation (5%), UCB1 with random playouts (5%), or random moves (2.5%);
+  - playout caps (`--fast-simulations` and its chances): only full searches are recorded, mostly
+    in close positions, and a fast search's move has its own temperature (`--fast-temperature`);
+  - root exploration of full searches with PUCT: Dirichlet noise (`--root-noise-weight`,
+    `--root-noise-alpha`), forced playouts with policy target pruning (`--forced-playouts`), and a
+    first-play reduction of the root's own (`--root-first-play-reduction`). The noise never
+    changes the priors the graph keeps.
+- MCTS recipes take the same settings under `[defaults.selfplay]`
+  ([docs/mcts-training.md](docs/mcts-training.md#recipes)), and `mcts6` uses them all: three
+  generations from `mcts5/g002`, 100,000 games each, full searches of 6,000 simulations and fast
+  ones of 500.
+- Normal play by `poe2_mcts`, `poe2_minimax`, and the browser package is unchanged.
+
 ## 0.22.0 - 2026-12-17 · net run2/g000 · mcts net mcts5/g002
 
 PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`) now defaults to a first-play reduction of 0.2 and ships `mcts5/g002` (`27d65796ad15`), the first built-in net of the new `mcts-v3` exact-integer NNUE value design. In its 2,000-game release comparison against 0.21.0 on shuffled `holdout-v3` at 7 points and 100 ms a move (one thread each), it scored **61.5%** (`968-508-524`, 95% confidence sequence 59.8% to 63.4%, normalized Elo **+162**, `accept_alt`; 1,000 pairs: `104` W–W, `268` W–D, `612` split/draw, `16` L–D, `0` L–L). On `development-v3` (200 games, 7 points, 100 ms a move), it scored **67.8%** (`117-46-37`, +232 normalized Elo, `53-0` in pairs) against minimax with `run2/g000` (where 0.21.0 scored 62.0%) and **83.5%** (+417 normalized Elo) against UCB1 with random playouts. Minimax and MCTS with random playouts are unchanged, return 0.21.0's results, and search as fast natively and in Chromium 151 (Chromium minimax 0.988 to 1.000, random playouts 1.000); default PUCT with `mcts5/g002` and 0.2 reduction searches 1.05 to 1.27 times 0.21.0's simulations a second on one thread natively (1.08 to 1.15 in Chromium 151) and 1.03 to 1.13 on four threads natively (1.06 to 1.10 in Chromium 151) ([research log](docs/research-log.md), 2026-12-16 and 2026-12-17).

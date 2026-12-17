@@ -5,13 +5,16 @@
 #include <atomic>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -24,6 +27,9 @@
 #include "poe2/mcts/net.hpp"
 #include "poe2/mcts/selfplay_build.hpp"
 #include "poe2/minimax/durable_file.hpp"
+#include "poe2/minimax/evaluation.hpp"
+#include "poe2/minimax/net.hpp"
+#include "poe2/minimax/search.hpp"
 #include "poe2/minimax/sha256.hpp"
 #include "poe2/symmetry.hpp"
 #include "search_internal.hpp"
@@ -445,6 +451,64 @@ void check_game(std::span<const GameRecord> records, std::uint64_t game, std::ui
   }
 }
 
+// One game's records when only its full searches are recorded: none, or positions of one game in
+// order of ply from its start ply on, each holding the stones of the one before and its move, with
+// the visits of a search and the game's result for the side to move. The result is checked against
+// the moves only when the last record is the game's last move; otherwise only that it is one
+// result, which a handicap of its parity can give.
+void check_recorded_moves(std::span<const GameRecord> records, std::uint64_t game,
+                          std::uint32_t start_at, int handicap_half_points) {
+  if (records.empty()) {
+    return;
+  }
+  const GameRecord& first_record = records.front();
+  const std::int32_t player_one_margin =
+      first_record.ply % 2 == 0 ? first_record.final_margin : -first_record.final_margin;
+  if ((player_one_margin + handicap_half_points) % 2 != 0) {
+    throw std::runtime_error{"self-play game " + std::to_string(game) +
+                             " records a result that its moves do not give"};
+  }
+  Bitboard player_one = 0;
+  Bitboard player_two = 0;
+  int previous_ply = static_cast<int>(start_at) - 1;
+  for (const GameRecord& record : records) {
+    const int ply = record.ply;
+    const bool first = ply % 2 == 0;
+    const std::int32_t expected_margin = first ? player_one_margin : -player_one_margin;
+    std::uint8_t expected_result = kDraw;
+    if (expected_margin != 0) {
+      expected_result = expected_margin > 0 ? kWin : kLoss;
+    }
+    const Bitboard move = Bitboard{1} << (record.move % kCellCount);
+    std::uint64_t total = 0;
+    for (const std::uint32_t visits : record.visits) {
+      total += visits;
+    }
+    if (record.game != game || ply <= previous_ply || ply >= kCellCount ||
+        std::popcount(record.player_one) != (ply + 1) / 2 ||
+        std::popcount(record.player_two) != ply / 2 ||
+        (record.player_one & record.player_two) != 0 ||
+        ((record.player_one | record.player_two) >> kCellCount) != 0 ||
+        (player_one & ~record.player_one) != 0 || (player_two & ~record.player_two) != 0 ||
+        record.move >= kCellCount || ((record.player_one | record.player_two) & move) != 0 ||
+        record.handicap_half_points != handicap_half_points ||
+        record.final_margin != expected_margin || record.result != expected_result || total == 0 ||
+        !(record.root_value >= 0.0 && record.root_value <= 1.0)) {
+      throw std::runtime_error{"self-play game " + std::to_string(game) +
+                               " is inconsistent at ply " + std::to_string(ply)};
+    }
+    player_one = record.player_one | (first ? move : Bitboard{0});
+    player_two = record.player_two | (first ? Bitboard{0} : move);
+    previous_ply = ply;
+  }
+  if (previous_ply == kCellCount - 1 &&
+      detail::final_margin(position_of_stones(player_one, player_two), handicap_half_points) !=
+          player_one_margin) {
+    throw std::runtime_error{"self-play game " + std::to_string(game) +
+                             " records a result that its moves do not give"};
+  }
+}
+
 [[nodiscard]] int random_move(const Position& position, Random& random) {
   Bitboard moves = position.legal_moves();
   for (std::uint32_t skipped = random.below(static_cast<std::uint32_t>(std::popcount(moves)));
@@ -532,38 +596,305 @@ template <typename Key>
   return square_index(result.best_move->square);
 }
 
-[[nodiscard]] std::vector<GameRecord> play_with(Search& search, const SelfplayOptions& options,
+// A uniform double in [0, 1) from the top 53 bits of the next number.
+[[nodiscard]] double uniform(Random& random) noexcept {
+  constexpr double kUnit = 0x1.0p-53;
+  return static_cast<double>(random.next() >> 11U) * kUnit;
+}
+
+// A standard normal deviate by Marsaglia's polar method (1964).
+[[nodiscard]] double normal(Random& random) noexcept {
+  while (true) {
+    const double u = (2.0 * uniform(random)) - 1.0;
+    const double v = (2.0 * uniform(random)) - 1.0;
+    const double s = (u * u) + (v * v);
+    if (s > 0.0 && s < 1.0) {
+      return u * std::sqrt(-2.0 * std::log(s) / s);
+    }
+  }
+}
+
+// A Gamma(shape, 1) deviate by Marsaglia and Tsang's method ("A Simple Method for Generating Gamma
+// Variables", 2000), with their boost U^(1 / shape) for shapes below 1.
+[[nodiscard]] double gamma_deviate(double shape, Random& random) noexcept {
+  if (shape < 1.0) {
+    const double deviate = gamma_deviate(shape + 1.0, random);
+    return deviate * std::pow(1.0 - uniform(random), 1.0 / shape);
+  }
+  constexpr double kSqueeze = 0.0331;
+  const double d = shape - (1.0 / 3.0);
+  const double c = 1.0 / std::sqrt(9.0 * d);
+  while (true) {
+    double x = 0.0;
+    double v = 0.0;
+    do {
+      x = normal(random);
+      v = 1.0 + (c * x);
+    } while (v <= 0.0);
+    v = v * v * v;
+    const double u = uniform(random);
+    if (u < 1.0 - (kSqueeze * x * x * x * x) ||
+        std::log(u) < (0.5 * x * x) + (d * (1.0 - v + std::log(v)))) {
+      return d * v;
+    }
+  }
+}
+
+// Dirichlet noise over the legal moves, by square, as normalized Gamma deviates drawn in square
+// order, of concentration `alpha` over the number of legal moves within the bounds.
+[[nodiscard]] std::array<double, kCellCount> root_noise(const Position& position, double alpha,
+                                                        Random& random) {
+  const Bitboard moves = position.legal_moves();
+  const int count = std::popcount(moves);
+  const double concentration = std::clamp(alpha / static_cast<double>(count),
+                                          kSmallestNoiseConcentration, kLargestNoiseConcentration);
+  std::array<double, kCellCount> noise{};
+  double sum = 0.0;
+  for (Bitboard left = moves; left != 0; left &= left - 1) {
+    const auto square = static_cast<std::size_t>(std::countr_zero(left));
+    noise[square] = gamma_deviate(concentration, random);
+    sum += noise[square];
+  }
+  for (Bitboard left = moves; left != 0; left &= left - 1) {
+    const auto square = static_cast<std::size_t>(std::countr_zero(left));
+    noise[square] = sum > 0.0 ? noise[square] / sum : 1.0 / static_cast<double>(count);
+  }
+  return noise;
+}
+
+// One of the scores' indices drawn in proportion to exp(score / temperature).
+[[nodiscard]] std::size_t draw_softmax(std::span<const double> scores, double temperature,
+                                       Random& random) {
+  const double highest = *std::ranges::max_element(scores);
+  std::array<double, kCellCount> weights{};
+  double sum = 0.0;
+  for (std::size_t index = 0; index < scores.size(); ++index) {
+    weights[index] = std::exp((scores[index] - highest) / temperature);
+    sum += weights[index];
+  }
+  double target = uniform(random) * sum;
+  for (std::size_t index = 0; index + 1 < scores.size(); ++index) {
+    if (target < weights[index]) {
+      return index;
+    }
+    target -= weights[index];
+  }
+  return scores.size() - 1;
+}
+
+[[nodiscard]] StartSource draw_start_source(Random& random) noexcept {
+  std::uint32_t draw = random.below(
+      std::reduce(kStartSourceWeights.begin(), kStartSourceWeights.end(), std::uint32_t{0}));
+  for (std::size_t index = 0; index + 1 < kStartSourceWeights.size(); ++index) {
+    if (draw < kStartSourceWeights[index]) {
+      return static_cast<StartSource>(index);
+    }
+    draw -= kStartSourceWeights[index];
+  }
+  return static_cast<StartSource>(kStartSourceWeights.size() - 1);
+}
+
+constexpr std::size_t kStartPlayoutTreeBytes = std::size_t{4} << 20U;
+
+// Each position is searched from a new tree, as before trees were reused, so that a corpus does
+// not depend on the searches before it and stays what it was.
+[[nodiscard]] SearchOptions without_tree_reuse(SearchOptions options) {
+  options.tree_reuse = false;
+  return options;
+}
+
+// The searches one worker plays its games with: the self-play search, and with the engines' start
+// mix, minimax and random playouts.
+struct Players {
+  explicit Players(const SelfplayOptions& options) : search{without_tree_reuse(options.search)} {
+    if (options.start_mix == StartMix::kEngines && options.start_plies > 0) {
+      minimax = std::make_unique<minimax::Search>(
+          minimax::SearchOptions{.hash_bytes = kStartMinimaxHashBytes});
+      playouts = std::make_unique<Search>(
+          SearchOptions{.tree_bytes = kStartPlayoutTreeBytes, .tree_reuse = false});
+    }
+  }
+
+  Search search;
+  std::unique_ptr<minimax::Search> minimax;
+  std::unique_ptr<Search> playouts;
+};
+
+[[nodiscard]] std::array<std::uint32_t, kCellCount> visits_by_square(const SearchResult& result) {
+  std::array<std::uint32_t, kCellCount> visits{};
+  for (const RootMove& root_move : result.root_moves) {
+    visits[static_cast<std::size_t>(square_index(root_move.move.square))] =
+        static_cast<std::uint32_t>(root_move.visits);
+  }
+  return visits;
+}
+
+[[nodiscard]] int searched_start_move(Search& search, const Position& position,
+                                      std::uint64_t simulations, int handicap_half_points,
+                                      Random& random) {
+  const SearchResult result =
+      search.search(position, engine::EngineLimits{.nodes = simulations}, handicap_half_points);
+  if (result.root_moves.empty()) {
+    throw std::runtime_error{"a self-play start search visited no move"};
+  }
+  return draw_square(visits_by_square(result), kStartSearchTemperature, random.next());
+}
+
+// Minimax's best lines from an empty table, so that a search does not depend on those before it;
+// a line drawn by its score, and one of its equivalent moves uniformly.
+[[nodiscard]] int minimax_start_move(minimax::Search& search, const Position& position,
+                                     Random& random) {
+  search.new_game();
+  const minimax::AnalysisResult analysis = search.analyze(
+      position, engine::EngineLimits{.nodes = kStartMinimaxNodes}, kStartMinimaxLines);
+  if (analysis.lines.empty()) {
+    throw std::runtime_error{"a self-play start minimax search found no line"};
+  }
+  std::vector<double> scores;
+  scores.reserve(analysis.lines.size());
+  for (const minimax::AnalysisLine& line : analysis.lines) {
+    scores.push_back(static_cast<double>(line.score));
+  }
+  const minimax::AnalysisLine& line =
+      analysis.lines[draw_softmax(scores, kStartMinimaxTemperature, random)];
+  if (line.equivalent_moves.empty()) {
+    return square_index(line.move.square);
+  }
+  const std::uint32_t pick = random.below(static_cast<std::uint32_t>(line.equivalent_moves.size()));
+  return square_index(line.equivalent_moves[pick].square);
+}
+
+// A legal move drawn by the side to move's pattern-gain score after it, with minimax's built-in
+// net.
+[[nodiscard]] int pattern_gain_start_move(const Position& position, Random& random) {
+  const minimax::PatternGainTables& tables = minimax::default_net()->pattern_gain();
+  std::array<int, kCellCount> squares{};
+  std::array<double, kCellCount> scores{};
+  std::size_t count = 0;
+  for (Bitboard moves = position.legal_moves(); moves != 0; moves &= moves - 1) {
+    const int square = std::countr_zero(moves);
+    Position next = position;
+    if (!next.play(square_from_index(square))) {
+      throw std::logic_error{"a legal move could not be played"};
+    }
+    squares[count] = square;
+    scores[count] = -static_cast<double>(minimax::evaluate_pattern_gain_fixed(next, tables)) /
+                    minimax::kPatternGainScale;
+    ++count;
+  }
+  return squares[draw_softmax(std::span{scores}.first(count), kStartPatternGainTemperature,
+                              random)];
+}
+
+[[nodiscard]] int engine_start_move(StartSource source, const Position& position, Players& players,
+                                    Random& random, int handicap_half_points) {
+  switch (source) {
+    case StartSource::kFastSearch:
+      return searched_start_move(players.search, position, kStartSearchSimulations,
+                                 handicap_half_points, random);
+    case StartSource::kMinimax:
+      return minimax_start_move(*players.minimax, position, random);
+    case StartSource::kPatternGain:
+      return pattern_gain_start_move(position, random);
+    case StartSource::kPlayouts:
+      return searched_start_move(*players.playouts, position, kStartPlayoutSimulations,
+                                 handicap_half_points, random);
+    case StartSource::kRandom:
+      break;
+  }
+  return random_move(position, random);
+}
+
+[[nodiscard]] bool explores_root(const SelfplayOptions& options) noexcept {
+  return options.root_noise_weight > 0.0 || options.forced_playouts > 0.0 ||
+         options.root_first_play_reduction.has_value();
+}
+
+// Whether the next move is a full search, from the root value of the search before it.
+[[nodiscard]] bool draw_full_search(const SelfplayOptions& options, double previous_root_value,
+                                    Random& random) {
+  if (options.fast_simulations == 0) {
+    return true;
+  }
+  const bool decided = previous_root_value < options.decided_root_value ||
+                       previous_root_value > 1.0 - options.decided_root_value;
+  return random.below(100) <
+         (decided ? options.full_search_percent_decided : options.full_search_percent_close);
+}
+
+struct MoveSearch {
+  SearchResult result;
+  // The visits a record keeps, the policy target.
+  std::array<std::uint32_t, kCellCount> target{};
+};
+
+[[nodiscard]] MoveSearch search_move(Search& search, const SelfplayOptions& options,
+                                     const Position& position, int handicap_half_points, bool full,
+                                     Random& random) {
+  MoveSearch searched;
+  if (!full) {
+    searched.result = search.search(
+        position, engine::EngineLimits{.nodes = options.fast_simulations}, handicap_half_points);
+  } else if (explores_root(options)) {
+    RootExploration exploration{.noise_weight = options.root_noise_weight,
+                                .forced_playouts = options.forced_playouts,
+                                .first_play_reduction = options.root_first_play_reduction.value_or(
+                                    options.search.first_play_reduction)};
+    if (options.root_noise_weight > 0.0) {
+      exploration.noise = root_noise(position, options.root_noise_alpha, random);
+    }
+    ExploredSearchResult explored =
+        search.search_explored(position, options.simulations, handicap_half_points, exploration);
+    searched.result = std::move(explored.result);
+    if (options.forced_playouts > 0.0) {
+      searched.target = pruned_visits(searched.result, explored.priors, options.search.puct);
+      return searched;
+    }
+  } else {
+    searched.result = search.search(position, engine::EngineLimits{.nodes = options.simulations},
+                                    handicap_half_points);
+  }
+  searched.target = visits_by_square(searched.result);
+  return searched;
+}
+
+[[nodiscard]] std::vector<GameRecord> play_with(Players& players, const SelfplayOptions& options,
                                                 std::uint64_t game) {
+  Search& search = players.search;
   Random random = game_random(options, game);
   const engine::EngineLimits limits{.nodes = options.simulations};
   const int handicap = game_handicap(options, game);
   Position position;
   if (options.start_plies > 0) {
     const std::uint32_t start = random.below(options.start_plies + 1);
-    const StartPlayer player = draw_start_player(random);
-    while (std::cmp_less(position.ply(), start)) {
-      if (!position.play(
-              square_from_index(start_move(position, player, random, search, limits, handicap)))) {
-        throw std::logic_error{"a self-play start player chose an illegal move"};
+    if (options.start_mix == StartMix::kEngines) {
+      const StartSource source = draw_start_source(random);
+      while (std::cmp_less(position.ply(), start)) {
+        if (!position.play(square_from_index(
+                engine_start_move(source, position, players, random, handicap)))) {
+          throw std::logic_error{"a self-play start source chose an illegal move"};
+        }
+      }
+    } else {
+      const StartPlayer player = draw_start_player(random);
+      while (std::cmp_less(position.ply(), start)) {
+        if (!position.play(square_from_index(
+                start_move(position, player, random, search, limits, handicap)))) {
+          throw std::logic_error{"a self-play start player chose an illegal move"};
+        }
       }
     }
   }
   std::vector<GameRecord> records;
   records.reserve(static_cast<std::size_t>(kCellCount - position.ply()));
+  double previous_root_value = 0.5;
   while (!position.is_full()) {
-    const SearchResult result = search.search(position, limits, handicap);
-    GameRecord record{
-        .player_one = position.board().bits(Player::kOne),
-        .player_two = position.board().bits(Player::kTwo),
-        .game = game,
-        .ply = static_cast<std::uint8_t>(position.ply()),
-        .handicap_half_points = handicap,
-    };
+    const bool full = draw_full_search(options, previous_root_value, random);
+    const MoveSearch searched = search_move(search, options, position, handicap, full, random);
+    const SearchResult& result = searched.result;
     std::uint64_t total = 0;
     double value_sum = 0.0;
     for (const RootMove& root_move : result.root_moves) {
-      const auto square = static_cast<std::size_t>(square_index(root_move.move.square));
-      record.visits[square] = static_cast<std::uint32_t>(root_move.visits);
       total += root_move.visits;
       value_sum += static_cast<double>(root_move.visits) * root_move.win_rate;
     }
@@ -572,19 +903,22 @@ template <typename Key>
     }
     int move = square_index(result.best_move->square);
     if (std::cmp_less(position.ply(), options.temperature_plies)) {
-      std::uint32_t draw = Random{random.next()}.below(static_cast<std::uint32_t>(total));
-      for (int square = 0; square < kCellCount; ++square) {
-        const std::uint32_t visits = record.visits[static_cast<std::size_t>(square)];
-        if (draw < visits) {
-          move = square;
-          break;
-        }
-        draw -= visits;
-      }
+      move = full ? draw_square(searched.target, 1.0, random.next())
+                  : draw_square(searched.target, options.fast_temperature, random.next());
     }
-    record.move = static_cast<std::uint8_t>(move);
-    record.root_value = value_sum / static_cast<double>(total);
-    records.push_back(record);
+    previous_root_value = value_sum / static_cast<double>(total);
+    if (full) {
+      records.push_back(GameRecord{
+          .player_one = position.board().bits(Player::kOne),
+          .player_two = position.board().bits(Player::kTwo),
+          .game = game,
+          .ply = static_cast<std::uint8_t>(position.ply()),
+          .move = static_cast<std::uint8_t>(move),
+          .handicap_half_points = handicap,
+          .root_value = previous_root_value,
+          .visits = searched.target,
+      });
+    }
     if (!position.play(square_from_index(move))) {
       throw std::logic_error{"a self-play search chose an illegal move"};
     }
@@ -776,6 +1110,46 @@ void validate(const SelfplayOptions& options) {
   if (options.workers == 0) {
     throw std::invalid_argument{"self-play needs at least one worker"};
   }
+  if (options.handicap_core_percent > 0 &&
+      (options.handicap_core_percent > 100 ||
+       options.handicap_core_min_half_points < options.handicap_min_half_points ||
+       options.handicap_core_min_half_points > options.handicap_core_max_half_points ||
+       options.handicap_core_max_half_points > options.handicap_max_half_points ||
+       (options.handicap_core_percent < 100 &&
+        options.handicap_core_max_half_points - options.handicap_core_min_half_points ==
+            options.handicap_max_half_points - options.handicap_min_half_points))) {
+    throw std::invalid_argument{
+        "a handicap core is a range within the handicaps, drawn for 1 to 100 percent of games, "
+        "with handicaps outside it for the rest"};
+  }
+  if (options.start_mix == StartMix::kEngines && options.start_plies == 0) {
+    throw std::invalid_argument{"the engines' start mix needs start plies"};
+  }
+  if (options.fast_simulations > std::numeric_limits<std::uint32_t>::max() ||
+      options.full_search_percent_close > 100 || options.full_search_percent_decided > 100 ||
+      !(options.decided_root_value >= 0.0 && options.decided_root_value <= 0.5) ||
+      !(options.fast_temperature > 0.0 && std::isfinite(options.fast_temperature))) {
+    throw std::invalid_argument{
+        "fast searches take 0 to 4294967295 simulations, full-search chances 0 to 100 percent, a "
+        "decided root value from 0 to 0.5, and a positive temperature"};
+  }
+  if (!(options.root_noise_weight >= 0.0 && options.root_noise_weight <= 1.0) ||
+      !(options.root_noise_alpha > 0.0 && std::isfinite(options.root_noise_alpha)) ||
+      !(options.forced_playouts >= 0.0 && std::isfinite(options.forced_playouts)) ||
+      (options.root_first_play_reduction.has_value() &&
+       !(*options.root_first_play_reduction >= 0.0 && *options.root_first_play_reduction <= 1.0))) {
+    throw std::invalid_argument{
+        "root noise weighs 0 to 1 with a positive alpha, forced playouts take a factor of 0 or "
+        "more, and the root's first-play reduction is 0 to 1"};
+  }
+  if (explores_root(options) &&
+      (options.search.selection != Selection::kPuct || options.search.threads != 1)) {
+    throw std::invalid_argument{"self-play explores the root of PUCT on one thread only"};
+  }
+}
+
+std::string_view start_mix_name(StartMix mix) noexcept {
+  return mix == StartMix::kEngines ? "engines" : "position-sources";
 }
 
 std::string settings_text(const SelfplayOptions& options) {
@@ -793,6 +1167,35 @@ std::string settings_text(const SelfplayOptions& options) {
       options.handicap_max_half_points != kSelfPlayHandicapHalfPoints) {
     text += "handicap_min_half_points=" + std::to_string(options.handicap_min_half_points) +
             "\nhandicap_max_half_points=" + std::to_string(options.handicap_max_half_points) + "\n";
+  }
+  // Each of the settings below is absent while it is off, so that corpora made before it existed
+  // keep their settings.
+  if (options.handicap_core_percent > 0) {
+    text +=
+        "handicap_core_min_half_points=" + std::to_string(options.handicap_core_min_half_points) +
+        "\nhandicap_core_max_half_points=" + std::to_string(options.handicap_core_max_half_points) +
+        "\nhandicap_core_percent=" + std::to_string(options.handicap_core_percent) + "\n";
+  }
+  if (options.start_mix != StartMix::kPositionSources) {
+    text += "start_mix=" + std::string{start_mix_name(options.start_mix)} +
+            "\nstart_net=" + std::string{minimax::default_net()->sha256()} + "\n";
+  }
+  if (options.fast_simulations > 0) {
+    text += "fast_simulations=" + std::to_string(options.fast_simulations) +
+            "\nfull_search_percent_close=" + std::to_string(options.full_search_percent_close) +
+            "\nfull_search_percent_decided=" + std::to_string(options.full_search_percent_decided) +
+            "\ndecided_root_value=" + decimal(options.decided_root_value) +
+            "\nfast_temperature=" + decimal(options.fast_temperature) + "\n";
+  }
+  if (options.root_noise_weight > 0.0) {
+    text += "root_noise_weight=" + decimal(options.root_noise_weight) +
+            "\nroot_noise_alpha=" + decimal(options.root_noise_alpha) + "\n";
+  }
+  if (options.forced_playouts > 0.0) {
+    text += "forced_playouts=" + decimal(options.forced_playouts) + "\n";
+  }
+  if (options.root_first_play_reduction.has_value()) {
+    text += "root_first_play_reduction=" + decimal(*options.root_first_play_reduction) + "\n";
   }
   text += "selection=" + std::string{selection_name(search.selection)} +
           "\nobjective=" + std::string{objective_name(search.objective)} +
@@ -816,17 +1219,6 @@ std::string settings_text(const SelfplayOptions& options) {
   return text + "tree_bytes=" + std::to_string(search.tree_bytes) + "\n";
 }
 
-namespace {
-
-// Each position is searched from a new tree, as before trees were reused, so that a corpus does
-// not depend on the searches before it and stays what it was.
-[[nodiscard]] SearchOptions without_tree_reuse(SearchOptions options) {
-  options.tree_reuse = false;
-  return options;
-}
-
-}  // namespace
-
 int game_handicap(const SelfplayOptions& options, std::uint64_t game) noexcept {
   const int span = options.handicap_max_half_points - options.handicap_min_half_points;
   if (span <= 0) {
@@ -835,14 +1227,111 @@ int game_handicap(const SelfplayOptions& options, std::uint64_t game) noexcept {
   // From a stream of its own, so that the game's other random numbers are those of a corpus played
   // to one handicap.
   Random random{mix(options.seed ^ mix(game ^ kHandicapSalt))};
-  return options.handicap_min_half_points +
-         static_cast<int>(random.below(static_cast<std::uint32_t>(span + 1)));
+  if (options.handicap_core_percent == 0) {
+    return options.handicap_min_half_points +
+           static_cast<int>(random.below(static_cast<std::uint32_t>(span + 1)));
+  }
+  const int core =
+      options.handicap_core_max_half_points - options.handicap_core_min_half_points + 1;
+  const int tails = span + 1 - core;
+  if (tails == 0 || random.below(100) < options.handicap_core_percent) {
+    return options.handicap_core_min_half_points +
+           static_cast<int>(random.below(static_cast<std::uint32_t>(core)));
+  }
+  const int draw = static_cast<int>(random.below(static_cast<std::uint32_t>(tails)));
+  const int below_core = options.handicap_core_min_half_points - options.handicap_min_half_points;
+  return draw < below_core ? options.handicap_min_half_points + draw
+                           : options.handicap_core_max_half_points + 1 + (draw - below_core);
+}
+
+StartSource start_source(const SelfplayOptions& options, std::uint64_t game) noexcept {
+  Random random = game_random(options, game);
+  static_cast<void>(random.below(options.start_plies + 1));
+  return draw_start_source(random);
+}
+
+int draw_square(const std::array<std::uint32_t, kCellCount>& visits, double temperature,
+                std::uint64_t seed) {
+  Random random{seed};
+  if (temperature == 1.0) {
+    const std::uint64_t total = std::reduce(visits.begin(), visits.end(), std::uint64_t{0});
+    if (total == 0 || total > std::numeric_limits<std::uint32_t>::max()) {
+      throw std::invalid_argument{"a square is drawn from 1 to 4294967295 visits"};
+    }
+    std::uint32_t draw = random.below(static_cast<std::uint32_t>(total));
+    for (int square = 0; square < kCellCount; ++square) {
+      const std::uint32_t count = visits[static_cast<std::size_t>(square)];
+      if (draw < count) {
+        return square;
+      }
+      draw -= count;
+    }
+  }
+  std::array<double, kCellCount> weights{};
+  double sum = 0.0;
+  int last = -1;
+  for (int square = 0; square < kCellCount; ++square) {
+    const std::uint32_t count = visits[static_cast<std::size_t>(square)];
+    if (count > 0) {
+      weights[static_cast<std::size_t>(square)] =
+          std::pow(static_cast<double>(count), 1.0 / temperature);
+      sum += weights[static_cast<std::size_t>(square)];
+      last = square;
+    }
+  }
+  if (last < 0) {
+    throw std::invalid_argument{"a square is drawn from 1 to 4294967295 visits"};
+  }
+  double target = uniform(random) * sum;
+  for (int square = 0; square < last; ++square) {
+    const double weight = weights[static_cast<std::size_t>(square)];
+    if (weight > 0.0 && target < weight) {
+      return square;
+    }
+    target -= weight;
+  }
+  return last;
+}
+
+std::array<std::uint32_t, kCellCount> pruned_visits(const SearchResult& result,
+                                                    const std::array<double, kCellCount>& priors,
+                                                    double puct) {
+  std::array<std::uint32_t, kCellCount> visits{};
+  if (result.root_moves.empty()) {
+    return visits;
+  }
+  const RootMove& best = result.root_moves.front();
+  const auto prior_of = [&priors](const RootMove& move) {
+    return priors[static_cast<std::size_t>(square_index(move.move.square))];
+  };
+  const double exploration =
+      puct * std::sqrt(static_cast<double>(result.simulations + result.reused_visits));
+  const double best_value =
+      best.win_rate + (exploration * prior_of(best) / (1.0 + static_cast<double>(best.visits)));
+  for (const RootMove& move : result.root_moves) {
+    std::uint64_t kept = move.visits;
+    if (&move != &best) {
+      if (move.win_rate < best.win_rate) {
+        // PUCT's value with w visits, mean + exploration * prior / (1 + w), equals the best's at:
+        const double wanted = (exploration * prior_of(move) / (best_value - move.win_rate)) - 1.0;
+        if (wanted < static_cast<double>(kept)) {
+          kept = wanted <= 0.0 ? 0 : static_cast<std::uint64_t>(std::ceil(wanted));
+        }
+      }
+      if (kept <= 1) {
+        kept = 0;
+      }
+    }
+    visits[static_cast<std::size_t>(square_index(move.move.square))] =
+        static_cast<std::uint32_t>(kept);
+  }
+  return visits;
 }
 
 std::vector<GameRecord> play_game(const SelfplayOptions& options, std::uint64_t game) {
   validate(options);
-  Search search{without_tree_reuse(options.search)};
-  return play_with(search, options, game);
+  Players players{options};
+  return play_with(players, options, game);
 }
 
 Chunk play_chunk(const SelfplayOptions& options, std::uint64_t game_begin, std::uint64_t game_end,
@@ -859,9 +1348,9 @@ Chunk play_chunk(const SelfplayOptions& options, std::uint64_t game_begin, std::
   std::exception_ptr failure;
   const auto work = [&] {
     try {
-      Search search{without_tree_reuse(options.search)};
+      Players players{options};
       for (std::uint64_t index = next++; index < count; index = next++) {
-        games[static_cast<std::size_t>(index)] = play_with(search, options, game_begin + index);
+        games[static_cast<std::size_t>(index)] = play_with(players, options, game_begin + index);
         const std::scoped_lock lock{mutex};
         ++finished;
         if (progress) {
@@ -923,6 +1412,16 @@ Corpus assemble(const SelfplayOptions& options, std::span<const Chunk> chunks) {
     std::size_t begin = 0;
     for (std::uint64_t game = chunk->game_begin; game < chunk->game_end; ++game) {
       const std::uint32_t start_at = start_ply(options, game);
+      if (options.fast_simulations > 0) {
+        std::size_t end = begin;
+        while (end < records.size() && records[end].game == game) {
+          ++end;
+        }
+        check_recorded_moves(records.subspan(begin, end - begin), game, start_at,
+                             game_handicap(options, game));
+        begin = end;
+        continue;
+      }
       const std::size_t length = static_cast<std::size_t>(kCellCount) - start_at;
       if (length > records.size() - begin) {
         throw std::runtime_error{"a self-play chunk does not hold its games"};

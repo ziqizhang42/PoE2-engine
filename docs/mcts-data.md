@@ -29,7 +29,8 @@ Every game ends with the board full, and is recorded from the empty board unless
 plies (below). Games are played and judged to Player 2's handicap of 5.5 points by default, the
 game's through 0.17 and the one every MCTS net so far learned from, not to the game's 7 points;
 [Handicaps](#handicaps) draws each game's handicap from a range instead. Each recorded move is a search of `--simulations` simulations. Before ply `--temperature-plies` the move is drawn in proportion to
-the root's visits; from then on it is the most visited. Game `g` draws its moves from SplitMix64
+the root's visits; from then on it is the most visited. With [playout caps](#playout-caps), only
+some moves are such searches and recorded. Game `g` draws its moves from SplitMix64
 seeded with a mix of the corpus seed and `g`, and a search's result depends only on its position
 and settings ([mcts.md](mcts.md#limits)), so a game is the same whatever thread plays it and
 whatever chunk it is in. The data of a corpus is the same byte for byte for any number of workers
@@ -47,6 +48,23 @@ does not reach, each labeled by what the search makes of it. Assembly checks tha
 records begin at its start ply. The settings name `start_plies` only when it is not 0, so a
 corpus made before it existed keeps its settings.
 
+With `--start-mix engines` (`position-sources`, the mix above, is the default), the player of the
+start plies is drawn from engines instead, by these weights in 1,000:
+
+| Weight | Player | Each move |
+|---|---|---|
+| 800 | the self-play search, 200 simulations | drawn in proportion to visits^(1 / 1.2) |
+| 75 | minimax with its built-in net, 3,000 nodes, the best 5 lines, from an empty 1 MiB table | a line drawn by softmax of its score at temperature 2 half-points, then one of its equivalent moves uniformly |
+| 50 | minimax's `pattern-gain` evaluation of the position after each move, with its built-in net | drawn by softmax of the side to move's score at temperature 2 half-points |
+| 50 | UCB1 with random playouts, 400 simulations, a 4 MiB tree | drawn in proportion to visits^(1 / 1.2) |
+| 25 | uniformly random | |
+
+The source is the second number the game's random numbers give, after the start ply, and every
+move it makes draws from the game's numbers too, so the games stay the same for any workers and
+chunking. The settings then name `start_mix=engines` and `start_net`, the SHA-256 of the minimax
+net the build has built in, so a corpus records which minimax played its starts. The engines' mix
+needs start plies.
+
 ## Handicaps
 
 With `--handicap-min-half-points a --handicap-max-half-points b` (0 to 100, `a` no larger than `b`;
@@ -62,11 +80,63 @@ shows it how the value moves with the margin. The settings name the range only w
 through 11, so a corpus made before it existed keeps its settings.
 
 A range of 8 through 20 half-points, 4 to 10 points, covers 3 points either side of the game's 7
-([research log](research-log.md), 2026-12-14). No net has learned from such a corpus yet.
+([research log](research-log.md), 2026-12-14).
+
+With `--handicap-core-percent p` (0, the default, draws uniformly from the whole range), a share of
+p percent of games draws its handicap uniformly from a core, `--handicap-core-min-half-points`
+through `--handicap-core-max-half-points`, within the range, and the others uniformly from the
+range's handicaps outside the core. `mcts6` draws 80% of games from 12 through 16, 6 to 8 points,
+and 2.5% from each of 8 through 11 and 17 through 20. The draw comes from the handicap's own
+stream, and the settings name the core only when p is above 0.
 
 A chunk records its build (commit and whether the tree had changes) and the settings, and
 assembly refuses chunks from more than one build or with other settings, chunks that do not
 cover each game once, and games whose moves, positions, or results do not agree.
+
+## Playout caps
+
+KataGo's playout cap randomization (Wu, 2019, "Accelerating Self-Play Learning in Go") spends
+full searches on the positions a net learns its policy from and plays the rest of a game quickly.
+With `--fast-simulations f` (0, the default, makes every move a full search), each move after the
+start plies is a full search of `--simulations` with a chance drawn from the game's random
+numbers, and otherwise a fast search of f simulations. The chance is
+`--full-search-percent-close` (50 by default) when the position is close, the root value of the
+search before the move (the mean chance of a win over its root's visits) lying from
+`--decided-root-value` (0.15) through 1 less it (0.85), and `--full-search-percent-decided` (10)
+when it is decided; the first move after the start plies counts as close. Only full searches are recorded, each with the
+game's result, so a game records some of its moves in order of ply, and the record format is
+unchanged. Before `--temperature-plies` a full search's move is drawn in proportion to its visits
+and a fast search's in proportion to visits^(1 / `--fast-temperature`) (1 by default; `mcts6` uses
+0.5, which plays the most visited moves more often); after it, both play the most visited.
+
+Assembly groups a capped corpus's records by game: each game's are in order of ply from its start
+ply, each holding the stones of the one before and its move, with one handicap and a result its
+margin's parity can give; a game recorded to its last move must have the result its moves give.
+A game may record nothing. The settings name the cap only when f is above 0.
+
+## Root exploration
+
+Full searches can explore their root as AlphaZero and KataGo do, so that a policy learns about
+moves its net does not yet like. Each is off by default, it needs PUCT on one thread, and the
+settings name it only when it is on:
+
+- `--root-noise-weight w` mixes Dirichlet noise into the root's priors, `(1 - w) * prior + w *
+  noise` (Silver et al., 2017), with concentration `--root-noise-alpha` (10.83) over the number of
+  legal moves, held within 0.15 and 2. The noise is drawn from the game's random numbers, as
+  Gamma deviates in square order (Marsaglia and Tsang, 2000).
+- `--forced-playouts k` selects a root move with prior p (after noise) and fewer than
+  floor(sqrt(k * p * N)) visits before any other, N being the root's visits so far (Wu, 2019).
+  The recorded visits are then pruned: each move other than the most visited whose mean is below
+  the most visited's keeps only the visits PUCT would have given it with the net's priors before
+  its value fell below the best move's, rounded up, and a move left with one visit or none keeps
+  none. A full search's move before `--temperature-plies` is drawn from the pruned visits.
+- `--root-first-play-reduction r` gives the root's unvisited moves a first-play reduction of r in
+  place of the search's, so that a search with `--first-play-reduction 0.2` can try every root
+  move at once at r = 0 (KataGo's split first-play urgency).
+
+An explored search starts a new graph and keeps the net's priors in it: the noise is an overlay of
+the root's selection, never written to a node or an edge, so the graph a later search reads holds
+what the net gave. A fast search never explores.
 
 ## Merging and splits
 
@@ -87,7 +157,7 @@ followed by game records; a corpus's `records.bin` holds position records ordere
 stones, then player two's, then the handicap; a features artifact's `features.bin` holds feature records in the
 corpus's order.
 
-Game record, 236 bytes, one per move of a game:
+Game record, 236 bytes, one per recorded move of a game:
 
 | Offset | Field | Type |
 |---|---|---|

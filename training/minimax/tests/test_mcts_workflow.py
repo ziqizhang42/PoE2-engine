@@ -55,6 +55,25 @@ CHAIN = """
 """
 
 
+# Every self-play setting of mcts6 for g001, whose parent has a net.
+EXPLORED_SELFPLAY = """
+    [generations.selfplay]
+    start_plies = 12
+    start_mix = "engines"
+    handicap_min_half_points = 8
+    handicap_max_half_points = 20
+    handicap_core_min_half_points = 12
+    handicap_core_max_half_points = 16
+    handicap_core_percent = 80
+    fast_simulations = 50
+    fast_temperature = 0.5
+    root_noise_weight = 0.25
+    forced_playouts = 2.0
+    root_first_play_reduction = 0.0
+"""
+RUN2_G000_SHA256 = "167376a49b9fd585f6bc5211b118aefac0a321eb6f7f7663af7d73a14d5a91f6"
+
+
 class MctsRecipeFixture(unittest.TestCase):
     def setUp(self) -> None:
         self._temporary = repository_temporary_directory()
@@ -262,6 +281,123 @@ class MctsRecipeTest(MctsRecipeFixture):
                                                  None)["positions"], 1)
             with self.assertRaisesRegex(MctsWorkflowError, "settings differ from the recipe"):
                 authenticate_corpus(refused, refused.generation("g000"), None)
+
+    def test_later_self_play_settings_at_their_defaults_keep_fingerprints(self) -> None:
+        plain = self.chain()
+        named = self.chain(CHAIN.replace("chunk_games = 20", "chunk_games = 20\n" + textwrap.dedent("""\
+            start_mix = "position-sources"
+            handicap_core_min_half_points = 0
+            handicap_core_max_half_points = 0
+            handicap_core_percent = 0
+            fast_simulations = 0
+            full_search_percent_close = 50
+            full_search_percent_decided = 10
+            decided_root_value = 0.15
+            fast_temperature = 1.0
+            root_noise_weight = 0.0
+            root_noise_alpha = 10.83
+            forced_playouts = 0.0""")))
+        self.assertEqual(stage_fingerprints(named), stage_fingerprints(plain))
+        self.assertEqual(mcts_workflow.selfplay_arguments(named, named.generation("g001")),
+                         mcts_workflow.selfplay_arguments(plain, plain.generation("g001")))
+        self.assertEqual(self.plan(named), self.plan(plain))
+
+    def test_explored_self_play_moves_only_its_generations_self_play_stages(self) -> None:
+        before = stage_fingerprints(self.chain())
+        config = self.chain(CHAIN + EXPLORED_SELFPLAY)
+        after = stage_fingerprints(config)
+        self.assertEqual({stage for stage in before if before[stage] != after[stage]},
+                         {stage for stage in before if stage.startswith("selfplay:g001:") and
+                          not stage.endswith(":features")})
+        arguments = mcts_workflow.selfplay_arguments(config, config.generation("g001"))
+        self.assertEqual(arguments[arguments.index("--start-plies"):], [
+            "--start-plies", "12", "--handicap-min-half-points", "8",
+            "--handicap-max-half-points", "20", "--start-mix", "engines",
+            "--handicap-core-percent", "80", "--handicap-core-min-half-points", "12",
+            "--handicap-core-max-half-points", "16", "--fast-simulations", "50",
+            "--full-search-percent-close", "50", "--full-search-percent-decided", "10",
+            "--decided-root-value", "0.15", "--fast-temperature", "0.5",
+            "--root-noise-weight", "0.25", "--root-noise-alpha", "10.83",
+            "--forced-playouts", "2.0", "--root-first-play-reduction", "0.0"])
+        self.assertNotIn("--start-mix", mcts_workflow.selfplay_arguments(
+            config, config.generation("g000")))
+        plan = self.plan(config)
+        for line in (
+                "  self-play handicap core: 12 to 16 half-points for 80% of games",
+                "  self-play starts: 0 to 12 unrecorded plies, drawn for each game, by the "
+                "engines' mix (80% fast MCTS, 7.5% minimax, 5% pattern-gain, 5% random "
+                "playouts, 2.5% random moves)",
+                "  self-play playout cap: a recorded full search for 50% of close and 10% of "
+                "decided moves (root value within 0.15 of a result), otherwise an unrecorded "
+                "search of 50 simulations at temperature 0.5",
+                "  self-play root exploration: Dirichlet noise 0.25 (alpha 10.83 over the moves), "
+                "forced playouts 2.0 with policy target pruning, first-play reduction 0.0"):
+            with self.subTest(line=line):
+                self.assertEqual(plan.count(line), 1)
+
+    def test_later_self_play_setting_errors_are_refused(self) -> None:
+        def selfplay(body: str) -> str:
+            return CHAIN.replace("chunk_games = 20", f"chunk_games = 20\n{body}")
+
+        cases = {
+            "sets full_search_percent_close without fast_simulations":
+                selfplay("full_search_percent_close = 40"),
+            "sets handicap_core_min_half_points, handicap_core_max_half_points without "
+            "handicap_core_percent":
+                selfplay("handicap_min_half_points = 8\nhandicap_max_half_points = 20\n"
+                         "handicap_core_min_half_points = 12\nhandicap_core_max_half_points = 16"),
+            "sets root_noise_alpha without root_noise_weight": selfplay("root_noise_alpha = 3.0"),
+            "start_mix must be one of": selfplay('start_plies = 12\nstart_mix = "greedy"'),
+            "start_mix engines needs start_plies": selfplay('start_mix = "engines"'),
+            "handicap core must be a range within the handicaps":
+                selfplay("handicap_min_half_points = 8\nhandicap_max_half_points = 20\n"
+                         "handicap_core_min_half_points = 7\nhandicap_core_max_half_points = 16\n"
+                         "handicap_core_percent = 80"),
+            "playout cap settings are out of range":
+                selfplay("fast_simulations = 50\nfast_temperature = 0.0"),
+            "root exploration settings are out of range":
+                CHAIN + EXPLORED_SELFPLAY.replace("root_noise_weight = 0.25",
+                                                  "root_noise_weight = 1.5"),
+            "must be a non-negative number": selfplay("root_first_play_reduction = -1.0"),
+            "explores the root, which only PUCT with a net does": selfplay("forced_playouts = 2.0"),
+        }
+        for message, body in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(
+                    (MctsWorkflowError, WorkflowConfigError), message):
+                self.chain(body)
+
+    def test_a_corpus_must_have_the_recipes_later_self_play_settings(self) -> None:
+        settings = textwrap.dedent("""\
+            start_plies = 12
+            start_mix = "engines"
+            handicap_min_half_points = 8
+            handicap_max_half_points = 20
+            handicap_core_min_half_points = 12
+            handicap_core_max_half_points = 16
+            handicap_core_percent = 80
+            fast_simulations = 50
+            fast_temperature = 0.5""")
+        capped = self.chain(CHAIN.replace("chunk_games = 20", f"chunk_games = 20\n{settings}"))
+        written = {
+            "start_plies": "12", "start_mix": "engines", "start_net": RUN2_G000_SHA256,
+            "handicap_min_half_points": "8", "handicap_max_half_points": "20",
+            "handicap_core_min_half_points": "12", "handicap_core_max_half_points": "16",
+            "handicap_core_percent": "80", "fast_simulations": "50",
+            "full_search_percent_close": "50", "full_search_percent_decided": "10",
+            "decided_root_value": "0.15", "fast_temperature": "0.5"}
+        self.write_corpus(capped, **written)
+        self.assertEqual(authenticate_corpus(capped, capped.generation("g000"), None)["positions"],
+                         1)
+        for key in ("handicap_core_percent", "fast_temperature"):
+            with self.subTest(key=key):
+                self.write_corpus(capped, **{**written, key: "1"})
+                with self.assertRaisesRegex(MctsWorkflowError, "settings differ from the recipe"):
+                    authenticate_corpus(capped, capped.generation("g000"), None)
+        uncapped = self.chain(CHAIN.replace(
+            "chunk_games = 20", f"chunk_games = 20\n{settings.split(chr(10) + 'fast_')[0]}"))
+        self.write_corpus(capped, **written)
+        with self.assertRaisesRegex(MctsWorkflowError, "settings differ from the recipe"):
+            authenticate_corpus(uncapped, uncapped.generation("g000"), None)
 
     def test_the_design_moves_only_the_training_stages(self) -> None:
         before = stage_fingerprints(self.chain())

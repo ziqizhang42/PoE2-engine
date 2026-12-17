@@ -135,6 +135,15 @@ def _require(condition: bool, message: str) -> None:
         raise MctsWorkflowError(message)
 
 
+# Who plays self-play's start plies: minimax's position-source mix, the default, or engines.
+START_MIXES = ("position-sources", "engines")
+_START_MIX_DESCRIPTIONS = {
+    "position-sources": "minimax's position-source mix",
+    "engines": "the engines' mix (80% fast MCTS, 7.5% minimax, 5% pattern-gain, 5% random "
+               "playouts, 2.5% random moves)",
+}
+
+
 @dataclass(frozen=True)
 class SelfplaySettings:
     games: int = 10000
@@ -147,8 +156,29 @@ class SelfplaySettings:
     handicap_min_half_points: int = PLAYER_TWO_HANDICAP_HALF_POINTS
     handicap_max_half_points: int = PLAYER_TWO_HANDICAP_HALF_POINTS
     # Each game first plays unrecorded moves, as many as a draw from 0 through this gives, by a
-    # player of minimax's position-source mix (docs/mcts-data.md, Games).
+    # player of the start mix (docs/mcts-data.md, Games).
     start_plies: int = 0
+    # Who plays the start plies: minimax's position sources, or engines.
+    start_mix: str = START_MIXES[0]
+    # With a percent above 0, that share of games draws its handicap from the core, a range within
+    # the one above, and the rest from the handicaps outside it.
+    handicap_core_min_half_points: int = 0
+    handicap_core_max_half_points: int = 0
+    handicap_core_percent: int = 0
+    # Playout cap randomization: with fast_simulations above 0, a move is a recorded full search of
+    # `simulations` with the chance for a close or a decided position, and otherwise an unrecorded
+    # fast search (docs/mcts-data.md, Playout caps).
+    fast_simulations: int = 0
+    full_search_percent_close: int = 50
+    full_search_percent_decided: int = 10
+    decided_root_value: float = 0.15
+    fast_temperature: float = 1.0
+    # Root exploration of full searches (docs/mcts-data.md, Root exploration); each off at 0, or
+    # unset.
+    root_noise_weight: float = 0.0
+    root_noise_alpha: float = 10.83
+    forced_playouts: float = 0.0
+    root_first_play_reduction: float | None = None
 
     @property
     def draws_handicaps(self) -> bool:
@@ -156,6 +186,27 @@ class SelfplaySettings:
         before self-play drew handicaps."""
         return (self.handicap_min_half_points, self.handicap_max_half_points) != (
             PLAYER_TWO_HANDICAP_HALF_POINTS, PLAYER_TWO_HANDICAP_HALF_POINTS)
+
+    def optional_groups(self) -> tuple[tuple[tuple[str, ...], bool], ...]:
+        """Return the settings added after start plies, in groups led by the setting that turns
+        the group on, each with whether it is on. A group that is off is absent from records,
+        fingerprints, commands, and corpora."""
+        return (
+            (("start_mix",), self.start_mix != START_MIXES[0]),
+            (("handicap_core_percent", "handicap_core_min_half_points",
+              "handicap_core_max_half_points"), self.handicap_core_percent > 0),
+            (("fast_simulations", "full_search_percent_close", "full_search_percent_decided",
+              "decided_root_value", "fast_temperature"), self.fast_simulations > 0),
+            (("root_noise_weight", "root_noise_alpha"), self.root_noise_weight > 0.0),
+            (("forced_playouts",), self.forced_playouts > 0.0),
+            (("root_first_play_reduction",), self.root_first_play_reduction is not None),
+        )
+
+    @property
+    def explores_root(self) -> bool:
+        """Whether full searches explore their root."""
+        return (self.root_noise_weight > 0.0 or self.forced_playouts > 0.0 or
+                self.root_first_play_reduction is not None)
 
 
 @dataclass(frozen=True)
@@ -209,6 +260,10 @@ def selfplay_record(selfplay: SelfplaySettings) -> dict[str, Any]:
         del record["handicap_min_half_points"], record["handicap_max_half_points"]
     if not selfplay.start_plies:
         del record["start_plies"]
+    for keys, enabled in selfplay.optional_groups():
+        if not enabled:
+            for key in keys:
+                del record[key]
     return record
 
 
@@ -376,8 +431,40 @@ def _settings(cls: type, table: dict[str, Any], field_name: str) -> Any:
         elif isinstance(default, Path):
             _require(isinstance(value, str) and bool(value), f"{label} must be a path")
             value = Path(value)
+        elif default is None:
+            _require(isinstance(value, (int, float)) and not isinstance(value, bool) and
+                     math.isfinite(float(value)) and float(value) >= 0.0,
+                     f"{label} must be a non-negative number")
+            value = float(value)
         values[name] = value
     return replace(defaults, **values)
+
+
+def _check_optional_selfplay(selfplay: SelfplaySettings, label: str) -> None:
+    defaults = SelfplaySettings()
+    for keys, enabled in selfplay.optional_groups():
+        unused = [key for key in keys if getattr(selfplay, key) != getattr(defaults, key)]
+        _require(enabled or not unused, f"{label} sets {', '.join(unused)} without {keys[0]}")
+    _require(selfplay.start_mix in START_MIXES,
+             f"{label}.start_mix must be one of {', '.join(START_MIXES)}")
+    _require(selfplay.start_mix == START_MIXES[0] or selfplay.start_plies > 0,
+             f"{label}.start_mix {selfplay.start_mix} needs start_plies")
+    if selfplay.handicap_core_percent:
+        core = (selfplay.handicap_core_min_half_points, selfplay.handicap_core_max_half_points)
+        whole = (selfplay.handicap_min_half_points, selfplay.handicap_max_half_points)
+        _require(selfplay.handicap_core_percent <= 100 and
+                 whole[0] <= core[0] <= core[1] <= whole[1] and
+                 (selfplay.handicap_core_percent == 100 or core != whole),
+                 f"{label} handicap core must be a range within the handicaps, drawn for 1 to 100 "
+                 "percent of games, with handicaps outside it for the rest")
+    _require(selfplay.full_search_percent_close <= 100 and
+             selfplay.full_search_percent_decided <= 100 and
+             selfplay.decided_root_value <= 0.5 and selfplay.fast_temperature > 0.0 and
+             selfplay.fast_simulations < 1 << 32,
+             f"{label} playout cap settings are out of range")
+    _require(selfplay.root_noise_weight <= 1.0 and selfplay.root_noise_alpha > 0.0 and
+             (selfplay.root_first_play_reduction or 0.0) <= 1.0,
+             f"{label} root exploration settings are out of range")
 
 
 def _merged(defaults: dict[str, Any], generation: dict[str, Any], name: str) -> dict[str, Any]:
@@ -525,6 +612,7 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  "than the largest")
         _require(selfplay.start_plies < CELL_COUNT,
                  f"{label}.selfplay.start_plies must be 0 to {CELL_COUNT - 1}")
+        _check_optional_selfplay(selfplay, f"{label}.selfplay")
         search = _settings(SearchSettings, _merged(defaults, table, "search"), f"{label}.search")
         _require(search.puct > 0.0 and search.first_play_reduction <= 1.0 and
                  search.exploration >= 0.0, f"{label}.search is out of range")
@@ -535,6 +623,8 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
         _require(all(getattr(search, key) == getattr(SearchSettings(), key) for key in unused),
                  f"{label}.search sets {' and '.join(unused)}, which selection "
                  f"{search.selection} does not use")
+        _require(not selfplay.explores_root or (parent != PLAYOUTS and search.selection == "puct"),
+                 f"{label}.selfplay explores the root, which only PUCT with a net does")
         training = _settings(TrainingSettings, _merged(defaults, table, "training"),
                              f"{label}.training")
         _require(training.max_iterations > 0 and training.threads > 0 and training.window > 0,
@@ -728,6 +818,12 @@ def selfplay_arguments(config: MctsConfig, generation: Generation) -> list[str]:
     if settings.draws_handicaps:
         arguments += ["--handicap-min-half-points", str(settings.handicap_min_half_points),
                       "--handicap-max-half-points", str(settings.handicap_max_half_points)]
+    for keys, enabled in settings.optional_groups():
+        if enabled:
+            for key in keys:
+                value = getattr(settings, key)
+                arguments += [f"--{key.replace('_', '-')}",
+                              repr(value) if isinstance(value, float) else str(value)]
     return arguments
 
 
@@ -768,6 +864,27 @@ def _manifest(directory: Path, artifact_type: str) -> tuple[dict[str, Any], str]
     return json.loads(manifest_path.read_bytes()), digest
 
 
+def _optional_settings_match(settings: dict[str, Any], selfplay: SelfplaySettings) -> bool:
+    """Whether a corpus names the recipe's settings added after start plies, and no others."""
+    record = selfplay_record(selfplay)
+    for keys, _enabled in selfplay.optional_groups():
+        for key in keys:
+            text = settings.get(key)
+            if key not in record:
+                if text is not None:
+                    return False
+                continue
+            value = record[key]
+            try:
+                matches = (float(text) == value if isinstance(value, float) else
+                           text == str(value))
+            except (TypeError, ValueError):
+                matches = False
+            if not matches:
+                return False
+    return True
+
+
 def authenticate_corpus(config: MctsConfig, generation: Generation,
                         teacher_sha256: str | None) -> dict[str, Any]:
     manifest, digest = _manifest(generation.corpus_directory, CORPUS_TYPE)
@@ -785,7 +902,8 @@ def authenticate_corpus(config: MctsConfig, generation: Generation,
              str(generation.selfplay.handicap_min_half_points) and
              settings.get("handicap_max_half_points", str(PLAYER_TWO_HANDICAP_HALF_POINTS)) ==
              str(generation.selfplay.handicap_max_half_points) and
-             settings.get("tree_bytes") == str(generation.selfplay.tree_mb << 20),
+             settings.get("tree_bytes") == str(generation.selfplay.tree_mb << 20) and
+             _optional_settings_match(settings, generation.selfplay),
              "self-play corpus settings differ from the recipe")
     if teacher_sha256 is None:
         _require(settings.get("selection") == "ucb1" and settings.get("value") == "playout",
@@ -1298,9 +1416,31 @@ def print_plan(config: MctsConfig) -> None:
         if settings.draws_handicaps:
             print(f"  self-play handicaps: {settings.handicap_min_half_points} to "
                   f"{settings.handicap_max_half_points} half-points, drawn for each game")
+        if settings.handicap_core_percent:
+            print(f"  self-play handicap core: {settings.handicap_core_min_half_points} to "
+                  f"{settings.handicap_core_max_half_points} half-points for "
+                  f"{settings.handicap_core_percent}% of games")
         if settings.start_plies:
             print(f"  self-play starts: 0 to {settings.start_plies} unrecorded plies, drawn for "
-                  "each game, by minimax's position-source mix")
+                  f"each game, by {_START_MIX_DESCRIPTIONS[settings.start_mix]}")
+        if settings.fast_simulations:
+            print(f"  self-play playout cap: a recorded full search for "
+                  f"{settings.full_search_percent_close}% of close and "
+                  f"{settings.full_search_percent_decided}% of decided moves (root value within "
+                  f"{settings.decided_root_value!r} of a result), otherwise an unrecorded search "
+                  f"of {settings.fast_simulations} simulations at temperature "
+                  f"{settings.fast_temperature!r}")
+        if settings.explores_root:
+            exploration = []
+            if settings.root_noise_weight:
+                exploration.append(f"Dirichlet noise {settings.root_noise_weight!r} "
+                                   f"(alpha {settings.root_noise_alpha!r} over the moves)")
+            if settings.forced_playouts:
+                exploration.append(f"forced playouts {settings.forced_playouts!r} with policy "
+                                   "target pruning")
+            if settings.root_first_play_reduction is not None:
+                exploration.append(f"first-play reduction {settings.root_first_play_reduction!r}")
+            print(f"  self-play root exploration: {', '.join(exploration)}")
         earlier = earlier_generations(config, generation)
         window = (f", with the train splits of {', '.join(item.name for item in earlier)}"
                   if earlier else "")
