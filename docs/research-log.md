@@ -4,6 +4,28 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: does `mcts5` (`mcts-v3`) keep climbing to `g002` on a full 3-generation window?
+
+Yes — a third straight gate win (`accept_alt`). `mcts5/g002` (`27d65796ad15`) beat `mcts5/g001`
+(`2e46de62f5db`) at **51.0%** in **1,014 games** (`361–340–313`, **`+28.2 nElo`**, 95% betting
+confidence sequence `49.8%–52.3%`, `LLR +2.988` vs `+2.944`, `accept_alt`; 507 pairs:
+`1–19–446–40–1`, `41` won pairs vs `20` lost) on `holdout-v3` at 7 points and 100 ms/move (one
+thread each), bringing `mcts5` to `~+165` cumulative `nElo` above `mcts4/g000`.
+
+`mcts5/g001`'s `20,000` self-play games (`4,000` simulations, `start_plies = 16`, `4–10` pt
+handicaps, no self-play FPU reduction) produced **701,124** unique positions (`560,225` train /
+`70,440` val / `70,459` test — zero diversity decay across all three generations), giving
+`1,689,475` train records across the full `window = 3` (`g000 + g001 + g002`). The generation took
+`38m 18s` (`7.0` min self-play, `18.2` min training, `12.9` min build/gate): policy L-BFGS picked
+`l2 = 1e-6` (`test CE 1.4673`, `top-1 83.5%`), and as the training window reached `1.69M` records,
+the GPU NNUE value fit (`value_weight_decay = [1e-3, 1e-2, 3e-2]`, `value_epochs = 40`) shifted
+lighter to `1e-3` (`best_epoch = 37/40`, `val LL 0.0858`, quantized `0.0857`, `0` clipped weights,
+val `ECE 0.0018`; sealed test `value LL 0.0962`, `Brier 0.0179`, `ECE 0.0026`).
+
+Conclusion: `mcts5` continues climbing cleanly at `+28 nElo` on its third generation with no
+diversity collapse, and optimal `value_weight_decay` scaled monotonically lighter with window size
+(`3e-2` → `1e-2` → `1e-3`), so `g003` returns to `[defaults.training]` (`[1e-4, 1e-3, 1e-2]`).
+
 ## 2026-12-17: can `mcts5` (`mcts-v3`) climb to `g001` from its own self-play?
 
 Yes — the first MCTS `g001` to pass a gate (`accept_alt`). `mcts5/g001` (`2e46de62f5db`) beat
