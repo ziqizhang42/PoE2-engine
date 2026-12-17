@@ -1026,7 +1026,11 @@ TEST_CASE("WASM adapter stops a 7x7 analysis once the stop word leaves its stopI
       const poe2::wasm::AnalysisSuccess stopped =
           require_success(analyzer.analyze(request, [&](const poe2::wasm::AnalysisSuccess& report) {
             reports.push_back(report);
-            analyzer.stop_word().store(6);
+            // MCTS reports after its first simulation, before a sharp policy necessarily visits a
+            // second root move; stop once both requested lines have been visited.
+            if (report.lines.size() == 2) {
+              analyzer.stop_word().store(6);
+            }
           }));
       REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds{10});
       REQUIRE(stopped.completed_depth >= 1);
