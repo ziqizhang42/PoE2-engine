@@ -62,7 +62,8 @@ void print_usage(std::ostream& output) {
       << "                   [--root-noise-weight <x> [--root-noise-alpha <x>]]\n"
       << "                   [--forced-playouts <x>] [--root-first-play-reduction <x>]\n"
       << "                   [--move-visits target|raw]\n"
-      << "                   [--late-temperature <x> [--late-temperature-halflife <x>]]\n"
+      << "                   [--late-temperature <x> [--late-temperature-halflife <x>]\n"
+      << "                    [--late-temperature-positions all|close]]\n"
       << "engine options: as poe2_mcts takes them (--selection, --net, --value, ...)\n";
 }
 
@@ -187,6 +188,14 @@ void print_usage(std::ostream& output) {
       options.selfplay.start_search_first_play_reduction = parse_double(argument, value);
     } else if (argument == "--late-temperature-halflife") {
       options.selfplay.late_temperature_halflife = parse_double(argument, value);
+    } else if (argument == "--late-temperature-positions") {
+      if (value == "all") {
+        options.selfplay.late_temperature_positions = selfplay::LateTemperaturePositions::kAll;
+      } else if (value == "close") {
+        options.selfplay.late_temperature_positions = selfplay::LateTemperaturePositions::kClose;
+      } else {
+        throw std::invalid_argument{"--late-temperature-positions is all or close"};
+      }
     } else if (argument == "--move-visits") {
       if (value == "raw") {
         options.selfplay.move_visits = selfplay::MoveVisits::kRaw;

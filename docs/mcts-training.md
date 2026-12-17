@@ -107,7 +107,7 @@ tables of the same names override them key by key:
 | | `start_search_simulations`, `start_search_temperature` | 200, 1.2 | the engines' start search: its simulations (0 draws from the net's policy) and temperature |
 | | `start_search_noise_weight`, `start_search_first_play_reduction` | 0, unset | Dirichlet noise at the start search's root, with `root_noise_alpha`, and its root's first-play reduction |
 | | `move_visits` | `target` | the visits a full search's move is drawn from: the recorded target, or `raw` ([mcts-data.md](mcts-data.md#temperature)) |
-| | `late_temperature`, `late_temperature_halflife` | 0, 0 | the temperature of moves from `temperature_plies` on, decaying to it from 1 with a half-life in plies; 0 plays the most visited |
+| | `late_temperature`, `late_temperature_halflife`, `late_temperature_positions` | 0, 0, `all` | the temperature of moves from `temperature_plies` on, decaying to it from 1 with a half-life in plies (`close` applies it only while the root value is close, playing the most visited in decided positions); 0 plays the most visited |
 | `search` | `selection` | `puct` | how a net searches, in self-play and in gates: `puct` with its priors and values, or `ucb1` with its values ([mcts.md](mcts.md#search)) |
 | | `puct` | 1.0 | PUCT's constant |
 | | `first_play_reduction` | 0 | PUCT's first-play reduction. 0 is not passed to the tools, so self-play (`poe2_mcts_data`) searches with none and a candidate's searches and its gate (`poe2_mcts`) with the engine's default, 0.2 after 0.21.0 ([mcts.md](mcts.md#puct)) |

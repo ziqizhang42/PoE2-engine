@@ -87,6 +87,18 @@ enum class MoveVisits : std::uint8_t {
 
 [[nodiscard]] std::string_view move_visits_name(MoveVisits visits) noexcept;
 
+// Which positions from temperature_plies on draw their move with late_temperature.
+enum class LateTemperaturePositions : std::uint8_t {
+  // Every position from temperature_plies on.
+  kAll,
+  // Only close positions (root value within [decided_root_value, 1 - decided_root_value]);
+  // decided positions play the most-visited move.
+  kClose,
+};
+
+[[nodiscard]] std::string_view late_temperature_positions_name(
+    LateTemperaturePositions positions) noexcept;
+
 // Root noise's Dirichlet concentration is the alpha setting over the legal moves, within these.
 inline constexpr double kSmallestNoiseConcentration = 0.15;
 inline constexpr double kLargestNoiseConcentration = 2.0;
@@ -142,6 +154,7 @@ struct SelfplayOptions {
   // late_temperature every this many plies: at ply p it is late_temperature + (1 -
   // late_temperature) * 2^(-(p + 1 - temperature_plies) / half-life).
   double late_temperature_halflife = 0.0;
+  LateTemperaturePositions late_temperature_positions = LateTemperaturePositions::kAll;
   // Root exploration of full searches (RootExploration, docs/mcts-data.md): Dirichlet noise of this
   // weight and concentration root_noise_alpha / legal moves, forced playouts with this factor, and
   // a first-play reduction of the root's own. Each is off at 0, or without a value. Forced

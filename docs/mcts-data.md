@@ -167,11 +167,15 @@ to the end. They are off by default, and the settings name each only when it is 
 - `--move-visits raw` draws a full search's moves from all of its visits, forced and noisy ones
   included, instead of the pruned ones its record keeps (`target`, the default). Without forced
   playouts the two are the same.
-- `--late-temperature t` draws every move from `--temperature-plies` on in proportion to
+- `--late-temperature t` draws moves from `--temperature-plies` on in proportion to
   visits^(1 / t) instead of playing the most visited. With `--late-temperature-halflife h` (0, the
   default, holds it at t), the temperature starts at 1 and halves its distance to t every h plies:
   t + (1 - t) * 2^(-(ply + 1 - temperature plies) / h). At t = 0.25 a move with 9 times another's
-  visits is drawn 6,561 times as often, and one with 1.2 times about twice as often.
+  visits is drawn 6,561 times as often, and one with 1.2 times about twice as often. With
+  `--late-temperature-positions close` (`all` is the default), the late temperature applies only
+  while the search's root value is within `[decided_root_value, 1 - decided_root_value]`, and
+  decided positions play the most visited move so winning games do not drop outcomes to random
+  moves.
 
 `mcts6` had neither, and only 26% of its recorded positions were distinct. With both (raw visits,
 a late temperature of 0.25 with a half-life of 3 plies) and the start mix above, 87% of the

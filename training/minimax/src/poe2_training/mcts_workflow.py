@@ -148,6 +148,8 @@ DEFAULT_START_SOURCE_WEIGHTS = (800, 75, 50, 50, 25)
 LARGEST_START_SOURCE_WEIGHT_SUM = 1_000_000
 # The visits a full search's move is drawn from: the recorded target, or all of them.
 MOVE_VISITS = ("target", "raw")
+# Which positions from temperature_plies on draw their move with late_temperature.
+LATE_TEMPERATURE_POSITIONS = ("all", "close")
 
 
 @dataclass(frozen=True)
@@ -198,6 +200,7 @@ class SelfplaySettings:
     move_visits: str = MOVE_VISITS[0]
     late_temperature: float = 0.0
     late_temperature_halflife: float = 0.0
+    late_temperature_positions: str = LATE_TEMPERATURE_POSITIONS[0]
 
     @property
     def draws_handicaps(self) -> bool:
@@ -214,8 +217,11 @@ class SelfplaySettings:
             (("start_mix",), self.start_mix != START_MIXES[0]),
             (("handicap_core_percent", "handicap_core_min_half_points",
               "handicap_core_max_half_points"), self.handicap_core_percent > 0),
-            (("fast_simulations", "full_search_percent_close", "full_search_percent_decided",
-              "decided_root_value", "fast_temperature"), self.fast_simulations > 0),
+            (("fast_simulations", "full_search_percent_close",
+              "full_search_percent_decided"), self.fast_simulations > 0),
+            (("decided_root_value",), self.fast_simulations > 0 or
+             self.late_temperature_positions != LATE_TEMPERATURE_POSITIONS[0]),
+            (("fast_temperature",), self.fast_simulations > 0),
             (("root_noise_weight",), self.root_noise_weight > 0.0),
             (("root_noise_alpha",), self.root_noise_weight > 0.0 or
              self.start_search_noise_weight > 0.0),
@@ -231,6 +237,8 @@ class SelfplaySettings:
             (("move_visits",), self.move_visits != MOVE_VISITS[0]),
             (("late_temperature",), self.late_temperature > 0.0),
             (("late_temperature_halflife",), self.late_temperature_halflife > 0.0),
+            (("late_temperature_positions",),
+             self.late_temperature_positions != LATE_TEMPERATURE_POSITIONS[0]),
         )
 
     @property
@@ -496,6 +504,11 @@ def _settings(cls: type, table: dict[str, Any], field_name: str) -> Any:
 
 def _check_optional_selfplay(selfplay: SelfplaySettings, label: str) -> None:
     defaults = SelfplaySettings()
+    _require(selfplay.decided_root_value == defaults.decided_root_value or
+             selfplay.fast_simulations > 0 or
+             selfplay.late_temperature_positions != LATE_TEMPERATURE_POSITIONS[0],
+             f"{label} sets decided_root_value without fast_simulations or "
+             "late_temperature_positions")
     _require(selfplay.root_noise_alpha == defaults.root_noise_alpha or
              selfplay.root_noise_weight > 0.0 or selfplay.start_search_noise_weight > 0.0,
              f"{label} sets root_noise_alpha without root_noise_weight or "
@@ -540,6 +553,12 @@ def _check_optional_selfplay(selfplay: SelfplaySettings, label: str) -> None:
              f"{label}.move_visits must be one of {', '.join(MOVE_VISITS)}")
     _require(selfplay.late_temperature_halflife == 0.0 or selfplay.late_temperature > 0.0,
              f"{label} sets late_temperature_halflife without late_temperature")
+    _require(selfplay.late_temperature_positions in LATE_TEMPERATURE_POSITIONS,
+             f"{label}.late_temperature_positions must be one of "
+             f"{', '.join(LATE_TEMPERATURE_POSITIONS)}")
+    _require(selfplay.late_temperature_positions == LATE_TEMPERATURE_POSITIONS[0] or
+             selfplay.late_temperature > 0.0,
+             f"{label} sets late_temperature_positions without late_temperature")
 
 
 def _merged(defaults: dict[str, Any], generation: dict[str, Any], name: str) -> dict[str, Any]:
@@ -1550,8 +1569,10 @@ def print_plan(config: MctsConfig) -> None:
             decay = (f", decaying from 1 with a half-life of "
                      f"{settings.late_temperature_halflife!r} plies"
                      if settings.late_temperature_halflife else "")
+            scope = (f" in close positions only (decided below {settings.decided_root_value!r})"
+                     if settings.late_temperature_positions != LATE_TEMPERATURE_POSITIONS[0] else "")
             print(f"  self-play late temperature: {settings.late_temperature!r} from ply "
-                  f"{settings.temperature_plies}{decay}")
+                  f"{settings.temperature_plies}{decay}{scope}")
         earlier = earlier_generations(config, generation)
         window = (f", with the train splits of {', '.join(item.name for item in earlier)}"
                   if earlier else "")

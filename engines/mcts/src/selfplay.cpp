@@ -955,8 +955,14 @@ struct MoveSearch {
       throw std::runtime_error{"a self-play search visited no move; give it more simulations"};
     }
     int move = square_index(result.best_move->square);
+    const double root_value = value_sum / static_cast<double>(total);
+    const bool decided =
+        root_value < options.decided_root_value || root_value > 1.0 - options.decided_root_value;
     const bool early = std::cmp_less(position.ply(), options.temperature_plies);
-    if (early || options.late_temperature > 0.0) {
+    const bool apply_late =
+        options.late_temperature > 0.0 &&
+        (options.late_temperature_positions == LateTemperaturePositions::kAll || !decided);
+    if (early || apply_late) {
       const std::array<std::uint32_t, kCellCount> visits =
           full && options.move_visits == MoveVisits::kRaw ? visits_by_square(result)
                                                           : searched.target;
@@ -964,7 +970,7 @@ struct MoveSearch {
                                         : (full ? 1.0 : options.fast_temperature);
       move = draw_square(visits, temperature, random.next());
     }
-    previous_root_value = value_sum / static_cast<double>(total);
+    previous_root_value = root_value;
     if (full) {
       records.push_back(GameRecord{
           .player_one = position.board().bits(Player::kOne),
@@ -1223,9 +1229,12 @@ void validate(const SelfplayOptions& options) {
   if (!(options.late_temperature >= 0.0 && std::isfinite(options.late_temperature)) ||
       !(options.late_temperature_halflife >= 0.0 &&
         std::isfinite(options.late_temperature_halflife)) ||
-      (options.late_temperature_halflife > 0.0 && options.late_temperature == 0.0)) {
+      (options.late_temperature_halflife > 0.0 && options.late_temperature == 0.0) ||
+      (options.late_temperature_positions != LateTemperaturePositions::kAll &&
+       options.late_temperature == 0.0)) {
     throw std::invalid_argument{
-        "the late temperature is 0 or more, and its half-life 0 or more with a late temperature"};
+        "the late temperature is 0 or more, and its half-life and positions require a late "
+        "temperature"};
   }
   if (options.fast_simulations > std::numeric_limits<std::uint32_t>::max() ||
       options.full_search_percent_close > 100 || options.full_search_percent_decided > 100 ||
@@ -1252,6 +1261,10 @@ void validate(const SelfplayOptions& options) {
 
 std::string_view move_visits_name(MoveVisits visits) noexcept {
   return visits == MoveVisits::kRaw ? "raw" : "target";
+}
+
+std::string_view late_temperature_positions_name(LateTemperaturePositions positions) noexcept {
+  return positions == LateTemperaturePositions::kClose ? "close" : "all";
 }
 
 std::string_view start_mix_name(StartMix mix) noexcept {
@@ -1337,6 +1350,13 @@ std::string settings_text(const SelfplayOptions& options) {
   if (options.late_temperature_halflife > 0.0) {
     text += "late_temperature_halflife=" + decimal(options.late_temperature_halflife) + "\n";
   }
+  if (options.late_temperature_positions != LateTemperaturePositions::kAll) {
+    text += "late_temperature_positions=" +
+            std::string{late_temperature_positions_name(options.late_temperature_positions)} + "\n";
+    if (options.fast_simulations == 0) {
+      text += "decided_root_value=" + decimal(options.decided_root_value) + "\n";
+    }
+  }
   text += "selection=" + std::string{selection_name(search.selection)} +
           "\nobjective=" + std::string{objective_name(search.objective)} +
           "\nvalue=" + std::string{value_name(search.value)} + "\n";
@@ -1419,10 +1439,12 @@ int draw_square(const std::array<std::uint32_t, kCellCount>& visits, double temp
   }
   std::array<double, kCellCount> weights{};
   double sum = 0.0;
+  std::uint32_t largest = 0;
   int last = -1;
   for (int square = 0; square < kCellCount; ++square) {
     const std::uint32_t count = visits[static_cast<std::size_t>(square)];
     if (count > 0) {
+      largest = std::max(largest, count);
       weights[static_cast<std::size_t>(square)] =
           std::pow(static_cast<double>(count), 1.0 / temperature);
       sum += weights[static_cast<std::size_t>(square)];
@@ -1431,6 +1453,18 @@ int draw_square(const std::array<std::uint32_t, kCellCount>& visits, double temp
   }
   if (last < 0) {
     throw std::invalid_argument{"a square is drawn from 1 to 4294967295 visits"};
+  }
+  if (!std::isfinite(sum)) {
+    sum = 0.0;
+    const double scale = static_cast<double>(largest);
+    for (int square = 0; square < kCellCount; ++square) {
+      const std::uint32_t count = visits[static_cast<std::size_t>(square)];
+      if (count > 0) {
+        weights[static_cast<std::size_t>(square)] =
+            std::pow(static_cast<double>(count) / scale, 1.0 / temperature);
+        sum += weights[static_cast<std::size_t>(square)];
+      }
+    }
   }
   double target = uniform(random) * sum;
   for (int square = 0; square < last; ++square) {

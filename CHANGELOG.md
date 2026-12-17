@@ -27,8 +27,9 @@
     `--start-search-first-play-reduction`);
   - full searches' moves drawn from their raw visits while the record keeps the pruned ones
     (`--move-visits raw`), and a temperature for the moves after `--temperature-plies`, decaying
-    to its floor with a half-life (`--late-temperature`, `--late-temperature-halflife`), so that
-    games that meet need not stay together.
+    to its floor with a half-life (`--late-temperature`, `--late-temperature-halflife`, and
+    `--late-temperature-positions close` to keep decided positions on their most-visited move), so
+    that games that meet need not stay together.
 - MCTS recipes take the same settings under `[defaults.selfplay]`
   ([docs/mcts-training.md](docs/mcts-training.md#recipes)); `mcts6` uses the first four.
 - Normal play by `poe2_mcts`, `poe2_minimax`, and the browser package is unchanged.

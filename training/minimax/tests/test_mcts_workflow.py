@@ -417,6 +417,10 @@ class MctsRecipeTest(MctsRecipeFixture):
             "move_visits must be one of": widened('move_visits = "raw"', 'move_visits = "all"'),
             "sets late_temperature_halflife without late_temperature":
                 widened("late_temperature = 0.25", "late_temperature = 0.0"),
+            "late_temperature_positions must be one of":
+                CHAIN + WIDENED_SELFPLAY + '\nlate_temperature_positions = "decided"',
+            "sets late_temperature_positions without late_temperature":
+                selfplay('late_temperature_positions = "close"'),
             "start search explores its root or reads the policy":
                 selfplay('start_plies = 12\nstart_mix = "engines"\n'
                          "start_search_noise_weight = 0.25"),
@@ -455,6 +459,18 @@ class MctsRecipeTest(MctsRecipeFixture):
         self.assertTrue(match(without_root, start_noise_only))
         self.assertFalse(match({key: text for key, text in without_root.items()
                                 if key != "root_noise_alpha"}, start_noise_only))
+
+        close_only = replace(selfplay, late_temperature_positions="close")
+        with_close = {**written, "late_temperature_positions": "close"}
+        self.assertTrue(match(with_close, close_only))
+        self.assertFalse(match(written, close_only))
+        self.assertFalse(match(with_close, selfplay))
+        close_recipe = self.chain(CHAIN + WIDENED_SELFPLAY +
+                                  '\nlate_temperature_positions = "close"')
+        args = mcts_workflow.selfplay_arguments(close_recipe, close_recipe.generation("g001"))
+        self.assertEqual(args[args.index("--late-temperature-positions"):][:2],
+                         ["--late-temperature-positions", "close"])
+        self.assertTrue(any("in close positions only" in line for line in self.plan(close_recipe)))
 
     def test_later_self_play_setting_errors_are_refused(self) -> None:
         def selfplay(body: str) -> str:

@@ -1176,6 +1176,11 @@ TEST_CASE("the start mix and move settings are checked and off by default", "[mc
   CHECK(refused([](auto& options) { options.late_temperature = -1.0; }));
   CHECK(refused([](auto& options) { options.late_temperature_halflife = -1.0; }));
   CHECK(refused([](auto& options) { options.late_temperature = 0.0; }));
+  CHECK(refused([](auto& options) {
+    options.late_temperature = 0.0;
+    options.late_temperature_halflife = 0.0;
+    options.late_temperature_positions = selfplay::LateTemperaturePositions::kClose;
+  }));
   CHECK_FALSE(refused([](auto& options) {
     options.late_temperature = 0.0;
     options.late_temperature_halflife = 0.0;
@@ -1196,4 +1201,48 @@ TEST_CASE("the start mix and move settings are checked and off by default", "[mc
     options.start_search_simulations = 0;
     options.search = playout_options(1).search;
   }));
+}
+
+TEST_CASE(
+    "late_temperature_positions=close plays argmax on decided positions and handles tiny "
+    "temperatures",
+    "[mcts][selfplay]") {
+  // Very small temperatures must not overflow pow(count, 1 / T) to infinity and return the last
+  // square.
+  std::array<std::uint32_t, poe2::kCellCount> visits{};
+  visits[3] = 6000;
+  visits[40] = 50;
+  for (std::uint64_t seed = 1; seed <= 20; ++seed) {
+    CHECK(selfplay::draw_square(visits, 0.001, seed) == 3);
+  }
+
+  selfplay::SelfplayOptions options = widened_options(6);
+  options.late_temperature_positions = selfplay::LateTemperaturePositions::kClose;
+  CHECK_THAT(selfplay::settings_text(options),
+             ContainsSubstring("\nlate_temperature_positions=close\n"));
+  CHECK(count_of(selfplay::settings_text(options), "decided_root_value=") == 1);
+
+  // Without fast_simulations, decided_root_value is still recorded for close-only late temperature.
+  selfplay::SelfplayOptions no_fast = options;
+  no_fast.fast_simulations = 0;
+  CHECK_THAT(selfplay::settings_text(no_fast),
+             ContainsSubstring("\nlate_temperature_positions=close\ndecided_root_value=0.15\n"));
+
+  // Every decided recorded move at or after temperature_plies plays the most-visited square (not
+  // a random suboptimal move).
+  const selfplay::Chunk close_only = selfplay::play_chunk(options, 0, options.games);
+  int checked_decided = 0;
+  for (const selfplay::GameRecord& record : close_only.records) {
+    const bool decided = record.root_value < options.decided_root_value ||
+                         record.root_value > 1.0 - options.decided_root_value;
+    if (record.ply >= options.temperature_plies && decided) {
+      const auto best = static_cast<std::uint8_t>(
+          std::distance(record.visits.begin(), std::ranges::max_element(record.visits)));
+      CHECK(record.visits[record.move] == record.visits[best]);
+      ++checked_decided;
+    }
+  }
+  CHECK(checked_decided > 0);
+  options.workers = 3;
+  CHECK(selfplay::play_chunk(options, 0, options.games).records == close_only.records);
 }
