@@ -57,3 +57,11 @@ sequential_alt = 20.0
 name = "g000"
 parent = "mcts4-g000"
 seed = 1
+
+[[generations]]
+name = "g001"
+parent = "g000"
+seed = 2
+
+[generations.training]
+value_weight_decay = [1e-3, 1e-2, 3e-2]
