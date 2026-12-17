@@ -4,6 +4,20 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: does 0.22.0 search as fast as 0.21.0?
+
+Yes — minimax and random playouts match 0.21.0, and default PUCT (`mcts5/g002` with `--first-play-reduction 0.2`) searches **faster** in simulations per second than 0.21.0 (`mcts4/g000` with no reduction), both natively and in Chromium 151. Even though a single `mcts-v3` evaluation takes ~309 ns natively against ~204 ns for `mcts-v2`, `mcts5/g002`'s sharper policy and the 0.2 first-play reduction concentrate visits onto deeper lines with more transposition hits, so fewer simulations expand a new leaf.
+
+Because 0.22.0 is the third release after 0.19.0 and did not change shared-table thread operations, it was timed natively (medians of 5 alternating 1 s searches on release builds of `8a7b7fe` vs `d0789f1`) and in Chromium 151 (`docs/releasing.md`, Speed; 9 rounds each with 0.21.0 timed first and then second, 1 s searches on new engines from the released 0.21.0 package and 0.22.0's built at `8a7b7fe`), after `d4 c3` and after 10 stones (`a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`):
+
+- **Minimax, one thread:** native 1.036 and 1.025 (`7.29M` and `7.53M`); Chromium 0.988 and 0.996, then 1.000 and 1.000 (`5.04M`–`5.08M`).
+- **Random playouts, one thread:** native 1.004 and 1.005 (`1.68M` and `1.86M`); Chromium 1.000 and 1.000, then 1.000 and 1.000 (`1.33M` and `1.40M`).
+- **PUCT with the built-in net (`mcts5/g002` + FPU 0.2 vs `mcts4/g000` + FPU 0), one thread:** native 1.048 and 1.270 (`0.62M` and `0.93M`); Chromium 1.146 and 1.082, then 1.146 and 1.082 (`0.47M` and `0.53M`).
+- **PUCT with the built-in net, four threads:** native 1.030 and 1.126 (`1.13M` and `1.58M`); Chromium 1.057 and 1.094, then 1.057 and 1.097 (`0.92M` and `1.13M`–`1.16M`, 2.0x–2.2x one thread).
+- **PUCT with a fixed earlier net, one thread (FPU 0.2 vs 0):** native with `mcts4/g000` 0.946 and 1.024 (`0.56M` and `0.75M`); Chromium with `mcts2/g000` 0.920 and 0.962, then 0.920 and 0.962 (`0.46M` and `0.50M`).
+
+In the package minimax returns what 0.21.0 returns (all four option sets of `build/release-0.21.0/same.mjs` agreed), random playouts return what 0.21.0 returns, PUCT with `mcts5/g002` and `mcts2/g000` matches native `poe2_mcts` at 20,000 simulations, and the browser checks (`check`, `mcts`, and `stop`, plain and isolated) passed in Chromium 151 (6 of 6). Native `make full-check` (419 debug and 419 release tests, format-check, 82 clang-tidy files), `make exact-stress` (1,500 games each on 1 and 4 threads, 0 failures), `make training-test` (263 OK), and `make release-package` (`wasm_smoke` and `wasm_engine_instructions`) all passed. Scripts and logs are in `build/release-0.22.0/`.
+
 ## 2026-12-17: where does `mcts5` (`mcts-v3`) plateau, and how strong is `mcts5/g002`?
 
 `mcts5/g003` (`14e81b60c074`) plateaued right behind `mcts5/g002` at **50.4%** (`725–710–565`,
