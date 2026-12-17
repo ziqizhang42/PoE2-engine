@@ -73,3 +73,8 @@ seed = 3
 
 [generations.training]
 value_weight_decay = [1e-3, 1e-2, 3e-2]
+
+[[generations]]
+name = "g003"
+parent = "g002"
+seed = 4
