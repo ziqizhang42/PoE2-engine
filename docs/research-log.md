@@ -4,6 +4,144 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: can a small nonlinear policy take the conv net's lead in close positions?
+
+Yes, when it reads the value net's hidden units. `mcts-v3`'s linear policy was started at
+`mcts5/g003`'s weights and trained on, with a residual added to each legal square's logit:
+
+```text
+e(s)     = sum, over the scoring lines through s, of E[marked pattern]   (d values)
+h(s)     = SCReLU(W1 [e(s), own gain, opponent gain, square class] + b[phase] + Wg h1)
+logit(s) = linear(s) + w2 · h(s)
+```
+
+- `E` has one row per marked pattern of `mcts-v2` (3,573), shared by all phases.
+- `h1` is the 64 hidden units of an `mcts-v3` value net fitted as the trainer fits one, frozen. A
+  search evaluates it at every node anyway.
+- Training was AdamW on the train splits of `mcts5`'s `g001` to `g003` (1,674,441 positions), 10
+  epochs, with the epoch chosen on `g003`'s validation split; one seed each
+  (`build/mcts-ceiling/policy_probe.py`).
+
+These are the test splits, policy cross-entropy with the KL in brackets:
+
+| Policy | `mcts5/g003`: all | close (13%) | decided (87%) | `mcts7/g000`: all | close (43%) | Added weights |
+|---|---|---|---|---|---|---:|
+| linear, trained on | 1.401 (0.175) | 1.184 (0.622) | 1.434 (0.108) | 1.265 | 1.154 | 0 |
+| conv net (previous entry) | 1.398 (0.172) | 1.048 (0.487) | 1.451 (0.125) | 1.177 | 0.993 | – |
+| `h1` only (`d = 0`, 16 units) | 1.386 (0.160) | 1.143 (0.582) | 1.423 (0.097) | 1.235 | 1.111 | 1,361 |
+| patterns only (`d = 16`, 16 units) | 1.397 (0.171) | 1.159 (0.598) | 1.433 (0.107) | 1.252 | 1.132 | 57,777 |
+| **patterns and `h1`** (`d = 16`, 16 units) | **1.359 (0.134)** | **1.061 (0.500)** | **1.405 (0.078)** | **1.184** | **1.035** | 58,801 |
+| patterns and `h1` (`d = 32`, 32 units) | 1.355 (0.129) | 1.039 (0.478) | 1.403 (0.076) | 1.167 | 1.003 | 118,113 |
+
+- **Overall:** with both inputs, the policy is 0.041 closer to its searches' visits than the linear
+  one. That is twice what the whole generation from `mcts5/g002` to `g003` gained (0.019). Its
+  validation loss was 1.3160, against the conv net's 1.3560.
+- **Close positions:** it takes 0.123 of the conv net's 0.136 lead there. Doubling its width takes
+  the rest and passes the conv net, so most of the gain is in the small version.
+- **The inputs need each other.** Each alone gives 0.02 to 0.04 on close positions, and together
+  0.12. The value net's hidden units tell the policy what the whole board is like; the patterns
+  tell it what each move does. The linear policy can only add the two.
+- **Not measured:** speed and play.
+  - The residual costs, per legal square, four embedding rows of 16 and a layer of 16 × 18, and per
+    position a layer of 16 × 64. An `mcts-v3` net reads a position in 309 ns.
+  - The models here are floating point. Like `mcts-v3`'s value, the residual would have to be
+    quantized to integers.
+
+Conclusion: a policy of `mcts-v3`'s line patterns and the value net's 64 hidden units, with one
+layer of 16 units, matches the 461k conv net on the positions that decide games and beats it
+elsewhere. It is the strongest offline candidate for `mcts-v4`. What it costs in simulations a
+second, and whether it wins games, needs an engine prototype.
+
+## 2026-12-17: does training `mcts-v3`'s value on the search's root value help?
+
+No. Blending the search's root value into the value target only makes the net less confident, which
+helps close positions and hurts decided ones. A final-margin head on the 32-unit layer, dropped at
+export, changed nothing (`build/mcts-ceiling/value_probe*.py`, `value_platt.py`).
+
+Each value net was trained as the trainer trains `mcts5/g003`'s: the same window, weight decay 1e-2,
+40 epochs, and the epoch chosen on `g003`'s validation split against results. Each fit took 25 s,
+and the outcome-only fit reproduced `mcts5/g003` (test log loss 0.0960 against 0.0961). The table is
+log loss on `g003`'s test split against the games' results:
+
+| Value target | Seeds | All | Close | Decided |
+|---|---:|---|---|---|
+| result | 4 | 0.0965 | 0.586 (0.582 to 0.593) | 0.0224 |
+| `0.75 result + 0.25 root value` | 1 | 0.0963 | 0.558 | 0.0264 |
+| `0.5 result + 0.5 root value` | 1 | 0.0998 | 0.552 | 0.0314 |
+| `0.25 result + 0.75 root value` | 1 | 0.1045 | 0.555 | 0.0364 |
+| `0.5` blend in close positions only | 3 | 0.0955 | 0.566 | 0.0244 |
+| `0.25 result + 0.75` calibrated root value | 3 | 0.0952 | 0.577 | 0.0223 |
+| result, with a final-margin head of weight 0.1 / 0.3 | 1 | 0.0961 / 0.0969 | 0.582 / 0.591 | 0.0226 / 0.0222 |
+
+- **The root value is underconfident.** On the training positions, a root value of 0.79 won 95%
+  and one of 0.21 won 5%. Fitted to results, the calibrated value is
+  `sigmoid(2.19 logit(root value) + 0.02)`.
+- **Calibrated blends:** they keep decided positions as they were, and gain about 0.01 on close
+  ones, which is within two standard deviations of the seeds.
+- **The raw blends' gain on close positions is only confidence.** Scale the logit of the
+  result-only net by 0.60, fitted on close validation positions. Its close test loss falls to
+  0.544, below every blend. Under the same fit, the 0.5 blend reaches 0.546 and the close-only blend
+  0.557. That run's result-only net scored 0.575 as trained; fits on the GPU differ from run to
+  run.
+  - The result-only net is overconfident in close positions, and the blends make it less so.
+  - One map fitted on all validation positions makes every variant equal within noise
+    (0.094 to 0.095 overall).
+- **The search remains far ahead:** 0.457 on close positions. A net trained toward it learns its
+  confidence, not what its lookahead knows.
+
+Conclusion: the value head gains nothing from root values or margins at this data. Its
+overconfidence in close positions is a question for the search: how strongly PUCT weighs a value
+against its prior. That is not a matter for the training target.
+
+## 2026-12-17: has `mcts5` reached the capacity of `mcts-v3`?
+
+Mostly not. The conv net of the 2026-12-15 capacity probe (6 residual blocks of 64 channels,
+461,111 weights, 7.5 times `mcts-v3`'s 61,001) was trained on exactly what `mcts5/g003` trained on:
+the train splits of `mcts5`'s `g001` to `g003`, 1,674,441 positions, for 12 epochs. It was still
+improving slightly at the last epoch. On the average position it does no better than `mcts5/g003`,
+and its value is worse. Its one clear lead is the policy in close positions
+(`build/mcts-ceiling/`).
+
+These are the test split of `mcts5/g003`'s corpus (`mcts5/g002`'s games). Cells give policy
+cross-entropy, its excess over the visits' own entropy (the KL, in brackets), and value log loss
+against the games' results. A record is close when its root value lies within 0.15 to 0.85:
+
+| Model | All | Close (13%) | Decided (87%) |
+|---|---|---|---|
+| conv net | **1.398** (0.172) / 0.115 | **1.048** (0.487) / 0.621 | 1.451 (0.125) / 0.038 |
+| `mcts5/g003` | 1.402 (0.176) / **0.096** | 1.186 (0.624) / **0.580** | **1.434** (0.108) / **0.023** |
+| `mcts5/g002` | 1.420 (0.195) / 0.104 | 1.241 (0.679) / 0.628 | 1.447 (0.121) / 0.025 |
+| the search's own root value | – / 0.083 | – / 0.457 | – / 0.026 |
+
+- **Overall:** the conv net is no better on the average position. Trained on `g003`'s corpus
+  alone (555,004 positions, 16 epochs), it scored 1.412 / 0.124 overall and 1.072 / 0.653 on close
+  positions. On `mcts3`'s games (2026-12-15) the same net was 0.19 ahead of a linear policy of line
+  patterns; on `mcts5`'s it is 0.004 ahead of `mcts-v3`'s.
+- **Close positions:** here the conv net is clearly ahead. Its policy is 0.138 better, which closes
+  22% of the KL that separates `mcts5/g003` from its search. It also carries further. On
+  `mcts7/g000`'s test split it scored 1.177 (close 0.993), against 1.266 (1.156) for `mcts5/g003`
+  and 1.230 (1.065) for `mcts7/g000`, which trained on those games.
+- **The linear policy is at the limit of its form:**
+  - every `mcts5` fit chose the grid's smallest L2 (1e-6);
+  - validation loss was never above train loss;
+  - Adam continued from `mcts5/g003`'s weights lowers the validation loss only from 1.3604 to
+    1.3598.
+- **Each generation learns only what a static net can:** `mcts5/g002`'s policy is 0.195 from its
+  own searches' visits. `mcts5/g003`, trained on them, is 0.176 from them, and the conv net 0.172.
+  On close positions 0.49 remains even for the conv net: what lookahead finds and the position alone
+  does not show.
+- **The value is short of data rather than capacity.** `mcts-v3` beats the conv net, and its train
+  loss lies below its validation loss (`mcts7/g000`: 0.316 against 0.333).
+- **Top-move agreement does not compare designs here.** The conv net matches the search's top move
+  less often (74.4% against 82.8%, counting a tie for the most visits as a match) at the same
+  cross-entropy. Where every move wins, the visits follow the guiding net's priors. In close
+  positions it agrees more often (66.8% against 63.8%).
+
+Conclusion: the slowing ladder (+101, +36, +28, +10 nElo) is mostly the self-play loop settling at
+what its searches can still teach a static net, not `mcts-v3` running out of room. The one limit of
+the design measured here is the linear policy in close positions. No net in this entry has played
+a game: offline losses bound what a design can learn, not how it plays.
+
 ## 2026-12-17: does `mcts7` (`mcts6` without the duplicates) climb past `mcts5/g002`?
 
 No, but it tied. `mcts7/g000` (`dc32a78be3f4`) scored **49.7%** against its parent `mcts5/g002`
