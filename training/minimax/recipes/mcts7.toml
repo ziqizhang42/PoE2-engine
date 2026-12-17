@@ -1,0 +1,83 @@
+schema_version = 1
+
+# MCTS's seventh run: mcts6's self-play with the causes of its duplicate positions removed
+# (docs/research-log.md, 2026-12-17). Full searches' moves come from their raw visits, fast moves
+# before ply 12 at temperature 1, and later moves at a temperature decaying to 0.25 instead of the
+# most visited. Fewer start plies come from the self-play net, and those are drawn from its policy
+# at temperature 1.4 instead of a search. A fifth of decided moves are full searches, which keep
+# mcts6's root noise, forced playouts, and policy target pruning.
+[run]
+engine = "mcts"
+name = "mcts7"
+output_dir = "build/training-runs/mcts7"
+build_preset = "release"
+
+[models]
+mcts5-g002 = "candidate-sha256-27d65796ad1525c7c9c2e3d2d02bbfce7298c8fef062e925933d69809fa166e5"
+
+[defaults.selfplay]
+games = 100000
+chunk_games = 5000
+workers = 6
+tree_mb = 64
+temperature_plies = 12
+start_plies = 12
+start_mix = "engines"
+# 62.5% the self-play net, 15% minimax, 10% pattern-gain, 10% random playouts, 2.5% random moves.
+start_source_weights = [625, 150, 100, 100, 25]
+# The net's moves are drawn from its policy, not searched.
+start_search_simulations = 0
+start_search_temperature = 1.4
+handicap_min_half_points = 8
+handicap_max_half_points = 20
+handicap_core_min_half_points = 12
+handicap_core_max_half_points = 16
+handicap_core_percent = 80
+# Full searches; fast ones play the other moves and are not recorded.
+simulations = 6000
+fast_simulations = 500
+full_search_percent_close = 50
+full_search_percent_decided = 20
+decided_root_value = 0.15
+fast_temperature = 1.0
+root_noise_weight = 0.25
+root_noise_alpha = 10.83
+forced_playouts = 2.0
+root_first_play_reduction = 0.0
+move_visits = "raw"
+late_temperature = 0.25
+late_temperature_halflife = 3.0
+
+# The engine's first-play reduction inside every search, and at the root of fast ones.
+[defaults.search]
+selection = "puct"
+puct = 1.0
+first_play_reduction = 0.2
+
+[defaults.training]
+design = "mcts-v3"
+window = 3
+l2 = [1e-6, 1e-5, 1e-4]
+max_iterations = 500
+threads = 8
+value_epochs = 40
+value_batch_size = 4096
+value_lr = 3e-3
+value_weight_decay = [1e-3, 1e-2, 3e-2]
+
+[defaults.candidate_validation]
+opening_book = "eval/openings/development-v3.txt"
+
+[defaults.engine_gate]
+opening_book = "eval/openings/holdout-v3.txt"
+handicap_half_points = 14
+games = 2000
+workers = 6
+timeout_ms = 1000
+go_movetime_ms = 100
+sequential_alt = 20.0
+
+[[generations]]
+name = "g000"
+parent = "mcts5-g002"
+seed = 1
