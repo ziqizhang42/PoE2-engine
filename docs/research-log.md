@@ -4,6 +4,38 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-17: where does `mcts5` (`mcts-v3`) plateau, and how strong is `mcts5/g002`?
+
+`mcts5/g003` (`14e81b60c074`) plateaued right behind `mcts5/g002` at **50.4%** (`725–710–565`,
+`+10.0 nElo`, 95% betting confidence sequence `49.5%–51.3%`, `LLR -0.024`, `continue` at 2,000
+games; 1,000 pairs: `1–57–869–72–1`, `73` won pairs vs `58` lost, `86.9%` tied `1–1`) on
+`holdout-v3` at 7 points and 100 ms/move. Its corpus (`20,000` games of `mcts5/g002`, `4,000`
+simulations, `start_plies = 16`) stayed diverse at **694,061** unique positions (`1,674,441` pure
+`mcts-v3` train records across `g001 + g002 + g003`, `49m 50s` total; `l2 = 1e-6`, `test CE 1.4017`,
+`top-1 82.8%`; `value_weight_decay = 1e-2`, `best_epoch = 37/40`, `0` clipped weights, `test LL`
+`0.0961`, `ECE 0.0043`).
+
+Across `mcts5`'s ladder (`+101.0` → `+35.6` → `+28.2` → `+10.0 nElo`), **`mcts5/g002`**
+(`27d65796ad15`) is the accepted peak. Head-to-head comparisons of `mcts5/g002` on shuffled
+`development-v3` (seed 1, 7 points, 100 ms/move, one thread each, `--no-ledger`,
+`build/mcts5-bench/`):
+
+| Opponent | Games | W–L–D | Score | 95% CS | `nElo` | Pairs (`W–W·W–D·1–1·L–D·L–L`) |
+|---|---:|---|---:|---|---:|---|
+| `mcts4/g000` (`mcts-v2`) | 400 | 188–121–91 | **58.4%** | 55.4%–62.3% | **+129.7** | `16·37·145·2·0` (`53–2`) |
+| `poe2_minimax` (`run2/g000`) | 200 | 117–46–37 | **67.8%** | 62.2%–73.9% | **+231.8** | `18·35·47·0·0` (`53–0`) |
+| `mcts3/g000` (`mcts-v1`) | 200 | 111–44–45 | **66.8%** | 60.9%–73.6% | **+199.4** | `22·24·53·1·0` (`46–1`) |
+| `mcts2/g000` (`mcts-v0`) | 200 | 115–45–40 | **67.5%** | 62.0%–73.7% | **+227.8** | `18·34·48·0·0` (`52–0`) |
+| UCB1 random playouts | 200 | 154–20–26 | **83.5%** | 77.0%–89.4% | **+416.5** | `54·26·20·0·0` (`80–0`) |
+
+On the exact same `development-v3` openings, `mcts4/g000` with `first_play_reduction = 0.2` had
+scored `63.5%` (`+142 nElo`) against `poe2_minimax` (`run2/g000`) and `76.0%` against random
+playouts (2026-12-16). Across all 600 pairs (1,200 games), `mcts5/g002` won `284` pairs, lost `3`,
+and suffered zero `0–2` losses.
+
+Conclusion: `mcts5/g002` is `+130 nElo` above `mcts4/g000` and `+232 nElo` above minimax
+`run2/g000`, ready to become `poe2_mcts`'s new built-in net for `0.22.0`.
+
 ## 2026-12-17: does `mcts5` (`mcts-v3`) keep climbing to `g002` on a full 3-generation window?
 
 Yes — a third straight gate win (`accept_alt`). `mcts5/g002` (`27d65796ad15`) beat `mcts5/g001`
