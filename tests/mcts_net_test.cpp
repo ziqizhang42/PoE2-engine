@@ -389,6 +389,140 @@ TEST_CASE("mcts-v3 SIMD value evaluation matches the portable reference", "[mcts
   }
 }
 
+TEST_CASE("an mcts-v4 net carries its policy residual and has one encoding", "[mcts][net]") {
+  const std::vector<std::uint8_t> bytes = read_bytes(reference_net_path(poe2::mcts::kMctsV4Design));
+  const std::shared_ptr<const MctsNet> net = poe2::mcts::parse_mcts_net(bytes);
+  REQUIRE(net->design() == poe2::mcts::kMctsV4Design);
+  REQUIRE(net->name() == "reference/mcts-v4");
+  REQUIRE(net->parameters().policy_patterns.has_value());
+  REQUIRE(net->parameters().value_nnue.has_value());
+  REQUIRE(net->parameters().policy_residual.has_value());
+  REQUIRE(poe2::mcts::serialize_mcts_net(net->metadata(), net->parameters()) == bytes);
+
+  // Without its residual it is the mcts-v3 net it was built on.
+  poe2::mcts::MctsNetParameters without = net->parameters();
+  without.policy_residual.reset();
+  REQUIRE(poe2::mcts::serialize_mcts_net({{"name", "reference/mcts-v3"}}, without) ==
+          read_bytes(reference_net_path(poe2::mcts::kMctsV3Design)));
+
+  poe2::mcts::MctsNetParameters changed = net->parameters();
+  if (changed.policy_residual.has_value()) {
+    changed.policy_residual->rows.back() = -poe2::mcts::kV4MaxRow;
+    changed.policy_residual->out.front() = std::int16_t{-32768};
+  }
+  const std::shared_ptr<const MctsNet> other =
+      poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "test/v4"}}, changed));
+  REQUIRE(other->parameters() == changed);
+
+  poe2::mcts::MctsNetParameters bad = net->parameters();
+  bad.value_nnue.reset();
+  REQUIRE_THROWS_WITH((MctsNet{"0", {{"name", "x"}}, bad}),
+                      "an mcts-v4 net needs mcts-v3's NNUE value weights");
+  REQUIRE_THROWS_WITH(poe2::mcts::serialize_mcts_net({{"name", "x"}}, bad),
+                      "an mcts-v4 net needs mcts-v3's NNUE value weights");
+
+  const auto require_bad_residual = [&](auto mutate, std::string_view reason) {
+    poe2::mcts::MctsNetParameters mutated = net->parameters();
+    REQUIRE(mutated.policy_residual.has_value());
+    if (mutated.policy_residual.has_value()) {
+      mutate(*mutated.policy_residual);
+    }
+    require_rejected(poe2::mcts::serialize_mcts_net({{"name", "x"}}, mutated), reason);
+  };
+  require_bad_residual([](auto& residual) { residual.rows.front() = std::int8_t{-128}; },
+                       "mcts-v4 policy rows must lie within +/-127");
+  require_bad_residual([](auto& residual) { residual.base.back() = poe2::mcts::kV4MaxBase + 1; },
+                       "mcts-v4 policy base weights must lie within +/-4096");
+  require_bad_residual(
+      [](auto& residual) { residual.own_gain.front() = poe2::mcts::kV4MaxGainWeight + 1; },
+      "mcts-v4 policy gain weights must lie within +/-128");
+  require_bad_residual(
+      [](auto& residual) { residual.opponent_gain.back() = -(poe2::mcts::kV4MaxGainWeight + 1); },
+      "mcts-v4 policy gain weights must lie within +/-128");
+  bad = net->parameters();
+  if (bad.policy_residual.has_value()) {
+    bad.policy_residual->context.pop_back();
+  }
+  REQUIRE_THROWS_WITH((MctsNet{"0", {{"name", "x"}}, bad}),
+                      "mcts-v4 policy residual sizes do not match design mcts-v4");
+
+  constexpr std::size_t kFirstTableSizeOffset = 56;
+  constexpr std::size_t kRowsTableSizeOffset =
+      kFirstTableSizeOffset + (std::size_t{13} * sizeof(std::uint32_t));
+  std::vector<std::uint8_t> sizes = bytes;
+  ++sizes[kRowsTableSizeOffset];
+  require_rejected(resealed(sizes), "net table sizes do not match design mcts-v4");
+}
+
+TEST_CASE("mcts-v4 SIMD policy evaluation matches the portable reference", "[mcts][net]") {
+  // The last two hold a gain above the residual's cap, the side to move's and the opponent's.
+  std::vector<Position> positions = random_positions(33, 300);
+  positions.push_back(position_from_bitboards(0x00000000092a8e77, 0x000007fff0000000));
+  positions.push_back(position_from_bitboards(0x00000000092a8e77, 0x000003fff0000000));
+  const auto require_portable = [&](const MctsNet& net, std::span<const int> handicaps) {
+    for (const Position& position : positions) {
+      for (const int handicap : handicaps) {
+        const NetOutput output = evaluate(net, position, handicap);
+        REQUIRE(output.policy_logits ==
+                poe2::mcts::evaluate_v4_policy_portable(net, position, handicap));
+        REQUIRE(output.value_logit ==
+                poe2::mcts::evaluate_v3_value_portable(net, position, handicap));
+      }
+    }
+  };
+  const std::shared_ptr<const MctsNet> net = reference_net(poe2::mcts::kMctsV4Design);
+  constexpr std::array kHandicaps{
+      0, poe2::kReferenceHandicapHalfPoints, poe2::kStandardHandicapHalfPoints,
+      poe2::mcts::kLargestNetHandicapHalfPoints, -poe2::mcts::kLargestNetHandicapHalfPoints};
+  require_portable(*net, kHandicaps);
+
+  // Every weight at its bound, all one sign, reaches the largest pre-activations the design
+  // allows, one way and then the other, and the 16-bit lanes still agree with 32-bit arithmetic.
+  for (const int sign : {1, -1}) {
+    poe2::mcts::MctsNetParameters extreme = net->parameters();
+    REQUIRE(extreme.policy_residual.has_value());
+    if (extreme.policy_residual.has_value()) {
+      poe2::mcts::PolicyResidualParameters& residual = *extreme.policy_residual;
+      std::ranges::fill(residual.rows, static_cast<std::int8_t>(sign * poe2::mcts::kV4MaxRow));
+      std::ranges::fill(residual.base, static_cast<std::int16_t>(sign * poe2::mcts::kV4MaxBase));
+      std::ranges::fill(residual.own_gain,
+                        static_cast<std::int16_t>(sign * poe2::mcts::kV4MaxGainWeight));
+      std::ranges::fill(residual.opponent_gain,
+                        static_cast<std::int16_t>(sign * poe2::mcts::kV4MaxGainWeight));
+      std::ranges::fill(residual.context, static_cast<std::int16_t>(sign * 32767));
+      std::ranges::fill(residual.out, std::int16_t{32767});
+    }
+    const std::shared_ptr<const MctsNet> extreme_net =
+        poe2::mcts::parse_mcts_net(poe2::mcts::serialize_mcts_net({{"name", "extreme"}}, extreme));
+    constexpr std::array kExtremeHandicaps{poe2::mcts::kLargestNetHandicapHalfPoints,
+                                           -poe2::mcts::kLargestNetHandicapHalfPoints};
+    require_portable(*extreme_net, kExtremeHandicaps);
+  }
+}
+
+TEST_CASE("an mcts-v4 net's policy reads the handicap only through its context", "[mcts][net]") {
+  const std::shared_ptr<const MctsNet> net = reference_net(poe2::mcts::kMctsV4Design);
+  poe2::mcts::MctsNetParameters parameters = net->parameters();
+  REQUIRE(parameters.policy_residual.has_value());
+  if (parameters.policy_residual.has_value()) {
+    std::ranges::fill(parameters.policy_residual->context, std::int16_t{0});
+  }
+  const std::shared_ptr<const MctsNet> without_context = poe2::mcts::parse_mcts_net(
+      poe2::mcts::serialize_mcts_net({{"name", "no context"}}, parameters));
+  bool moved = false;
+  for (const Position& position : random_positions(34, 100)) {
+    const NetOutput standard = evaluate(*net, position);
+    const NetOutput standard_without = evaluate(*without_context, position);
+    for (const int handicap : {0, 12, poe2::mcts::kLargestNetHandicapHalfPoints,
+                               -poe2::mcts::kLargestNetHandicapHalfPoints}) {
+      REQUIRE(evaluate(*without_context, position, handicap).policy_logits ==
+              standard_without.policy_logits);
+      moved = moved || evaluate(*net, position, handicap).policy_logits != standard.policy_logits;
+    }
+  }
+  REQUIRE(moved);
+}
+
 TEST_CASE("mcts-v2 numbers each line pattern's empty places, a pattern and its reverse as one",
           "[mcts][net]") {
   const std::vector<std::uint16_t> classes = poe2::mcts::policy_line_classes();
@@ -509,7 +643,7 @@ TEST_CASE("mcts nets the engine cannot run are refused", "[mcts][net]") {
                                std::string{poe2::minimax::kPatternGainDesign} / "reference.poe2net";
   require_rejected(read_bytes(minimax_net),
                    "net design \"pattern-gain-v1\" is not supported by this engine (supported: "
-                   "mcts-v0, mcts-v1, mcts-v2, mcts-v3)");
+                   "mcts-v0, mcts-v1, mcts-v2, mcts-v3, mcts-v4)");
   const auto refused = poe2::minimax::try_parse_net(valid);
   REQUIRE_FALSE(refused.has_value());
   REQUIRE(refused.error() ==
@@ -545,7 +679,7 @@ TEST_CASE("mcts loads a net of either engine's designs and names every design it
     REQUIRE(std::string{error.what()} ==
             "net file " + path.string() +
                 ": net design \"ncts-v0\" is not supported by this engine (supported: "
-                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1, mcts-v2, mcts-v3)");
+                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1, mcts-v2, mcts-v3, mcts-v4)");
   }
   fs::remove(path);
 
@@ -641,14 +775,17 @@ TEST_CASE("an mcts net reads another handicap only in the value's margin", "[mct
                     poe2::kStandardHandicapHalfPoints);
       REQUIRE(same == standard);
 
-      if (design == poe2::mcts::kMctsV3Design) {
+      if (design == poe2::mcts::kMctsV3Design || design == poe2::mcts::kMctsV4Design) {
         const auto& nnue = net->parameters().value_nnue;
         REQUIRE(nnue.has_value());
         const int slope = nnue.has_value() ? nnue->margin_slope : 0;
+        // mcts-v4's policy reads the value's first layer, and with it the margin (above).
         for (const int handicap : {0, 12, kLargest, -kLargest}) {
           NetOutput shifted;
           net->evaluate(std::span{&position, 1}, std::span{&shifted, 1}, handicap);
-          REQUIRE(shifted.policy_logits == standard.policy_logits);
+          if (design == poe2::mcts::kMctsV3Design) {
+            REQUIRE(shifted.policy_logits == standard.policy_logits);
+          }
         }
         // Beyond +/-128 half-points all three clamped margin bands saturate, so only the
         // non-negative linear skip moves the value logit.

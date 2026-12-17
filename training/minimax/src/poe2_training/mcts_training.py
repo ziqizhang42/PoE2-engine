@@ -27,6 +27,7 @@ from .mcts_net import (
     MCTS_V1_DESIGN,
     MCTS_V2_DESIGN,
     MCTS_V3_DESIGN,
+    MCTS_V4_DESIGN,
     PHASE_COUNT,
     PLAYER_TWO_HANDICAP_HALF_POINTS,
     PLIES_PER_PHASE,
@@ -42,11 +43,21 @@ from .mcts_net import (
     V3_MAX_HIDDEN_BIAS,
     V3_MAX_LINE_EMBEDDING,
     V3_MAX_W1_LINE,
-    V3_TABLE_NAMES,
     V3_W1_BOARD_SCALE,
     V3_W1_LINE_SCALE,
     V3_W2_SCALE,
     V3_W3_SCALE,
+    V4_CONTEXT_LIMIT,
+    V4_GAIN_CAP,
+    V4_LAYER_PARTS,
+    V4_MAX_BASE,
+    V4_MAX_GAIN_WEIGHT,
+    V4_MAX_ROW,
+    V4_OUT_SCALE,
+    V4_POLICY_HIDDEN,
+    V4_PRE_SCALE,
+    V4_ROW_SCALE,
+    V4_ROW_SHIFT,
     MctsNetParameters,
     PositionInputs,
     policy_line_classes,
@@ -86,6 +97,14 @@ DEFAULT_VALUE_BATCH_SIZE = 4096
 DEFAULT_VALUE_LR = 3e-3
 DEFAULT_VALUE_WEIGHT_DECAY = (3e-4,)
 DEFAULT_VALUE_SEED = 0
+# mcts-v4's policy residual is trained after mcts-v3's tables, together with the linear policy it
+# starts from, by AdamW with a one-cycle schedule, keeping the epoch of least validation loss.
+DEFAULT_RESIDUAL_EPOCHS = 10
+DEFAULT_RESIDUAL_BATCH_SIZE = 4096
+DEFAULT_RESIDUAL_LR = 2e-3
+DEFAULT_RESIDUAL_LINEAR_LR = 3e-4
+DEFAULT_RESIDUAL_WEIGHT_DECAY = 1e-4
+DEFAULT_RESIDUAL_SEED = 0
 DEFAULT_DEVICE = "auto"
 CALIBRATION_BINS = 10
 MARGIN_SCALE = 32.0
@@ -198,6 +217,7 @@ class Tensors:
     gain_phase: Any = None
     policy_lines: Any = None
     rankings: Any = None
+    policy_line_ids: Any = None
 
 
 # Training and metrics read records this many at a time: the float64 intermediates of the loss
@@ -249,9 +269,11 @@ class PolicyLineMatrix:
     transpose: Any
 
 
-def policy_line_matrix(torch: Any, records: np.ndarray) -> PolicyLineMatrix:
+def policy_line_matrix(torch: Any, records: np.ndarray,
+                       ids: np.ndarray | None = None) -> PolicyLineMatrix:
     """Return records' mcts-v2 policy inputs as the sparse product the model computes."""
-    ids = policy_line_ids(records)
+    if ids is None:
+        ids = policy_line_ids(records)
     rows = np.repeat(np.arange(len(records) * CELL_COUNT), MOST_LINES_THROUGH_A_SQUARE)
     columns = ids.reshape(-1)
     applies = columns != POLICY_LINE_PADDING
@@ -323,7 +345,7 @@ def tensors(torch: Any, records: np.ndarray, design: str = MCTS_V0_DESIGN) -> Te
     legal = records["own_gains"] != OCCUPIED_GAIN
     ply = records["ply"].astype(np.int64)
     patterns: dict[str, Any] = {}
-    if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN, MCTS_V3_DESIGN):
+    if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN, MCTS_V3_DESIGN, MCTS_V4_DESIGN):
         summaries = record_gain_summaries(records)
         compact_summaries = summaries.astype(np.float32)
         assert np.array_equal(compact_summaries, summaries)
@@ -335,7 +357,13 @@ def tensors(torch: Any, records: np.ndarray, design: str = MCTS_V0_DESIGN) -> Te
         patterns["gain_phase"] = torch.from_numpy(phase_interpolation(plies, GAIN_KNOTS)[ply])
     if design in (MCTS_V2_DESIGN, MCTS_V3_DESIGN):
         patterns["policy_lines"] = policy_line_matrix(torch, records)
-    if design == MCTS_V3_DESIGN:
+    if design == MCTS_V4_DESIGN:
+        ids = policy_line_ids(records)
+        patterns["policy_lines"] = policy_line_matrix(torch, records, ids)
+        compact_ids = ids.astype(np.int16)
+        assert np.array_equal(compact_ids, ids)
+        patterns["policy_line_ids"] = torch.from_numpy(compact_ids)
+    if design in (MCTS_V3_DESIGN, MCTS_V4_DESIGN):
         ranks = record_ranking_features(records)
         compact_ranks = ranks.astype(np.float32)
         assert np.array_equal(compact_ranks, ranks)
@@ -395,16 +423,28 @@ V3_VALUE_PARAMETER_SHAPES = {
     "b3": (1,),
     "margin_slope": (1,),
 }
+V4_RESIDUAL_PARAMETER_SHAPES = {
+    "policy_rows": (POLICY_LINE_CLASS_COUNT, V4_POLICY_HIDDEN),
+    "policy_layer": (sum(size for _, size in V4_LAYER_PARTS),),
+}
 PARAMETER_SHAPES = {
     MCTS_V0_DESIGN: V0_PARAMETER_SHAPES,
     MCTS_V1_DESIGN: V1_PARAMETER_SHAPES,
     MCTS_V2_DESIGN: {**V1_PARAMETER_SHAPES, "policy_line": (PHASE_COUNT, POLICY_LINE_CLASS_COUNT)},
     MCTS_V3_DESIGN: {**V3_POLICY_PARAMETER_SHAPES, **V3_VALUE_PARAMETER_SHAPES},
+    MCTS_V4_DESIGN: {**V3_POLICY_PARAMETER_SHAPES, **V3_VALUE_PARAMETER_SHAPES,
+                     **V4_RESIDUAL_PARAMETER_SHAPES},
 }
 
 
 def v3_integer_value_logits(parameters: dict[str, Any], data: Tensors) -> np.ndarray:
     """Evaluate quantized mcts-v3 NNUE value parameters with exact int32 arithmetic matching C++."""
+    return v3_integer_layers(parameters, data)[1]
+
+
+def v3_integer_layers(parameters: dict[str, Any], data: Tensors) -> tuple[np.ndarray, np.ndarray]:
+    """Return quantized mcts-v3's first hidden layer (0 to 256) and value logits, exactly as the
+    engine computes them."""
     emb = parameters["line_emb"].numpy().astype(np.int32)
     w1l = parameters["w1_line"].numpy().astype(np.int32)
     w1b = parameters["w1_board"].numpy().astype(np.int32)
@@ -439,7 +479,44 @@ def v3_integer_value_logits(parameters: dict[str, Any], data: Tensors) -> np.nda
     out = (a2 @ w3) + np.int32(b3)
     logit_mlp = (out + np.int32(128)) >> np.int32(8)
     skip = ((margin * np.int32(slope)) + np.int32(16)) >> np.int32(5)
-    return logit_mlp + skip
+    return a1, logit_mlp + skip
+
+
+def v4_layer_parts(layer: np.ndarray) -> dict[str, np.ndarray]:
+    """Return mcts-v4's residual layer table split into its parts, shaped as the engine reads
+    them: base by phase, class, and unit, and context by unit and input."""
+    shapes = {"base": (PHASE_COUNT, SQUARE_CLASS_COUNT, V4_POLICY_HIDDEN),
+              "context": (V4_POLICY_HIDDEN, V3_HIDDEN1)}
+    parts = {}
+    offset = 0
+    for name, size in V4_LAYER_PARTS:
+        parts[name] = layer[offset:offset + size].reshape(shapes.get(name, (size,)))
+        offset += size
+    return parts
+
+
+def v4_integer_policy_residual(parameters: dict[str, Any], data: Tensors,
+                               a1: np.ndarray) -> np.ndarray:
+    """Return what quantized mcts-v4's policy residual adds to each square's logit, in units of
+    2^-10 (illegal squares unspecified), exactly as the engine computes it."""
+    rows = np.concatenate([parameters["policy_rows"].numpy().astype(np.int32),
+                           np.zeros((1, V4_POLICY_HIDDEN), dtype=np.int32)])
+    parts = v4_layer_parts(parameters["policy_layer"].numpy().astype(np.int32))
+    context = np.clip((a1.astype(np.int64) @ parts["context"].T.astype(np.int64) + 128) >> 8,
+                      -V4_CONTEXT_LIMIT, V4_CONTEXT_LIMIT).astype(np.int32)
+    ids = data.policy_line_ids.numpy().astype(np.int64)
+    classes = np.where(ids == POLICY_LINE_PADDING, POLICY_LINE_CLASS_COUNT,
+                       ids % POLICY_LINE_CLASS_COUNT)
+    row_sum = (rows[classes[..., 0]] + rows[classes[..., 1]] + rows[classes[..., 2]] +
+               rows[classes[..., 3]])
+    own = np.minimum(data.own.numpy().astype(np.int32), V4_GAIN_CAP)
+    opponent = np.minimum(data.opponent.numpy().astype(np.int32), V4_GAIN_CAP)
+    pre = (parts["base"][data.phase.numpy()][:, np.array(square_classes())] +
+           context[:, None, :] + (row_sum << V4_ROW_SHIFT) +
+           parts["own_gain"] * own[..., None] + parts["opponent_gain"] * opponent[..., None])
+    clamped = np.clip(pre, 0, 255)
+    total = (((clamped * clamped) >> 8) * parts["out"]).sum(axis=2, dtype=np.int64)
+    return ((total + 128) >> 8).astype(np.int32)
 
 
 def policy_logits(torch: Any, parameters: dict[str, Any], data: Tensors) -> Any:
@@ -453,6 +530,10 @@ def policy_logits(torch: Any, parameters: dict[str, Any], data: Tensors) -> Any:
     if "policy_line" in parameters:
         policy = policy + _sparse_product(torch)(
             parameters["policy_line"].reshape(-1), data.policy_lines).reshape(policy.shape)
+    if "policy_rows" in parameters:
+        a1, _ = v3_integer_layers(parameters, data)
+        residual = v4_integer_policy_residual(parameters, data, a1)
+        policy = policy + torch.from_numpy(residual.astype(np.float64) / LOGIT_SCALE)
     return policy
 
 
@@ -599,12 +680,15 @@ def quantize(parameters: dict[str, Any]) -> tuple[MctsNetParameters, int]:
 
 def integer_parameters(torch: Any, parameters: MctsNetParameters) -> dict[str, Any]:
     """Return a net's integers as the tensors the model reads."""
-    if parameters.design == MCTS_V3_DESIGN:
+    if parameters.design in (MCTS_V3_DESIGN, MCTS_V4_DESIGN):
         result: dict[str, Any] = {
             name: torch.tensor(getattr(parameters, name), dtype=torch.float64).reshape(shape) /
             LOGIT_SCALE for name, shape in V3_POLICY_PARAMETER_SHAPES.items()
         }
-        for name, shape in V3_VALUE_PARAMETER_SHAPES.items():
+        integers = dict(V3_VALUE_PARAMETER_SHAPES)
+        if parameters.design == MCTS_V4_DESIGN:
+            integers.update(V4_RESIDUAL_PARAMETER_SHAPES)
+        for name, shape in integers.items():
             result[name] = torch.tensor(getattr(parameters, name), dtype=torch.int32).reshape(shape)
         return result
     return {name: torch.tensor(getattr(parameters, name), dtype=torch.float64).reshape(shape) /
@@ -981,12 +1065,28 @@ def fit_value_v3(torch: Any, train_pack: dict[str, Any], val_pack: dict[str, Any
     return model, best_epoch, train_metrics, val_metrics
 
 
-def _train_v3(torch: Any, root: Path, train_data: Sequence[Tensors],
-              validation_data: Sequence[Tensors], described: dict[str, Any],
-              earlier: list[dict[str, Any]], *, l2_grid: tuple[float, ...],
-              max_iterations: int, threads: int, value_epochs: int, value_batch_size: int,
-              value_lr: float, value_weight_decay: tuple[float, ...], value_seed: int,
-              device: str) -> dict[str, Any]:
+@dataclass(frozen=True)
+class V3Fit:
+    """mcts-v3's tables as its training chose them: the linear policy in floats and in integers,
+    the value in integers, and what the report records of how they were chosen."""
+
+    fits: list[dict[str, Any]]
+    selected_l2: float
+    selected_policy: dict[str, Any]
+    policy_int: dict[str, tuple[int, ...]]
+    value_fits: list[dict[str, Any]]
+    selected_value_weight_decay: float
+    value_int: dict[str, tuple[int, ...]]
+    clipped_policy: int
+    clipped_value: int
+    settings: dict[str, Any]
+    device: Any
+
+
+def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence[Tensors], *,
+            l2_grid: tuple[float, ...], max_iterations: int, value_epochs: int,
+            value_batch_size: int, value_lr: float, value_weight_decay: tuple[float, ...],
+            value_seed: int, device: str) -> V3Fit:
     fits = []
     best_policy: tuple[float, float, dict[str, Any]] | None = None
     for l2 in l2_grid:
@@ -1040,11 +1140,6 @@ def _train_v3(torch: Any, root: Path, train_data: Sequence[Tensors],
         policy_int[name] = tuple(vals)
 
     value_int, clipped_value = fold_and_quantize_v3(torch, selected_value_model, sum_std, rank_std)
-    clipped = clipped_policy + clipped_value
-    integers = MctsNetParameters(**policy_int, **value_int)
-    validate_parameters(integers)
-    quantized = integer_parameters(torch, integers)
-
     settings = {
         "l2_grid": list(l2_grid),
         "max_iterations": max_iterations,
@@ -1061,25 +1156,281 @@ def _train_v3(torch: Any, root: Path, train_data: Sequence[Tensors],
         "ranking_standardization": {"center": rank_std.center.tolist(),
                                     "scale": rank_std.scale.tolist()},
     }
-    report = {
+    return V3Fit(fits=fits, selected_l2=selected_l2, selected_policy=selected_policy,
+                 policy_int=policy_int, value_fits=value_fits, selected_value_weight_decay=selected_wd,
+                 value_int=value_int, clipped_policy=clipped_policy, clipped_value=clipped_value,
+                 settings=settings, device=value_device)
+
+
+def _v3_report(torch: Any, design: str, fitted: V3Fit, integers: MctsNetParameters,
+               clipped: int, settings: dict[str, Any], train_data: Sequence[Tensors],
+               validation_data: Sequence[Tensors], described: dict[str, Any],
+               earlier: list[dict[str, Any]], threads: int) -> dict[str, Any]:
+    validate_parameters(integers)
+    quantized = integer_parameters(torch, integers)
+    return {
         "schema": TRAINING_SCHEMA, "schema_version": TRAINING_SCHEMA_VERSION,
-        "created_at_utc": now_utc(), "design": MCTS_V3_DESIGN,
+        "created_at_utc": now_utc(), "design": design,
         "git": git_provenance(), "training_source_sha256": training_source_digest(),
-        "runtime": {**runtime_provenance(torch, value_device), "threads": threads},
+        "runtime": {**runtime_provenance(torch, fitted.device), "threads": threads},
         "settings": settings,
         "features": described,
         **({"earlier_features": earlier} if earlier else {}),
-        "fits": fits,
-        "selected_l2": selected_l2,
-        "value_fits": value_fits,
-        "selected_value_weight_decay": selected_wd,
-        "parameters": {name: list(getattr(integers, name)) for name in V3_TABLE_NAMES},
+        "fits": fitted.fits,
+        "selected_l2": fitted.selected_l2,
+        "value_fits": fitted.value_fits,
+        "selected_value_weight_decay": fitted.selected_value_weight_decay,
+        "parameters": {name: list(getattr(integers, name)) for name in PARAMETER_SHAPES[design]},
         "clipped_parameters": clipped,
         "quantized": {
             "train": metrics(torch, quantized, train_data),
             "validation": metrics(torch, quantized, validation_data),
         },
     }
+
+
+def _train_v3(torch: Any, root: Path, train_data: Sequence[Tensors],
+              validation_data: Sequence[Tensors], described: dict[str, Any],
+              earlier: list[dict[str, Any]], *, l2_grid: tuple[float, ...],
+              max_iterations: int, threads: int, value_epochs: int, value_batch_size: int,
+              value_lr: float, value_weight_decay: tuple[float, ...], value_seed: int,
+              device: str) -> dict[str, Any]:
+    fitted = _fit_v3(torch, train_data, validation_data, l2_grid=l2_grid,
+                     max_iterations=max_iterations, value_epochs=value_epochs,
+                     value_batch_size=value_batch_size, value_lr=value_lr,
+                     value_weight_decay=value_weight_decay, value_seed=value_seed, device=device)
+    integers = MctsNetParameters(**fitted.policy_int, **fitted.value_int)
+    report = _v3_report(torch, MCTS_V3_DESIGN, fitted, integers,
+                        fitted.clipped_policy + fitted.clipped_value, fitted.settings, train_data,
+                        validation_data, described, earlier, threads)
+    complete_json_report(root, TRAINING_SCHEMA, report)
+    return report
+
+
+def _v4_pack(torch: Any, chunks: Sequence[Tensors], value_int: dict[str, tuple[int, ...]],
+             device: Any) -> dict[str, Any]:
+    """Return what the residual's training reads of records, on the device: the inputs of the
+    linear policy and the residual, the value's integer first layer, and the targets."""
+    value = {name: torch.tensor(value_int[name], dtype=torch.int32).reshape(shape)
+             for name, shape in V3_VALUE_PARAMETER_SHAPES.items()}
+    parts: dict[str, list[Any]] = {name: [] for name in (
+        "ids", "legal", "own", "opponent", "phase", "a1", "target", "weight")}
+    for data in chunks:
+        a1, _ = v3_integer_layers(value, data)
+        parts["ids"].append(data.policy_line_ids)
+        parts["legal"].append(data.legal)
+        parts["own"].append(data.own)
+        parts["opponent"].append(data.opponent)
+        parts["phase"].append(data.phase.to(torch.int8))
+        parts["a1"].append(torch.from_numpy(a1.astype(np.int16)))
+        parts["target"].append(policy_target(torch, data).to(torch.float32))
+        parts["weight"].append(data.weight.to(torch.float32))
+    return {name: torch.cat(values).to(device) for name, values in parts.items()}
+
+
+def _build_v4_policy_net(torch: Any, linear: dict[str, Any], gain_scale: float) -> Any:
+    nn = torch.nn
+    padding = POLICY_LINE_CLASS_COUNT
+
+    class MctsV4Policy(nn.Module):
+        """mcts-v3's linear policy plus the residual before it is folded: each square's units read
+        the sum of an embedding of each line's class through a linear layer, with the gains over
+        gain_scale and the square's class one-hot, a bias per phase, and the value's first layer
+        through the context weights."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.square_class = nn.Parameter(linear["square_class"].clone())
+            self.own_gain = nn.Parameter(linear["own_gain"].clone())
+            self.opponent_gain = nn.Parameter(linear["opponent_gain"].clone())
+            self.policy_line = nn.Parameter(linear["policy_line"].reshape(-1).clone())
+            self.embedding = nn.Embedding(padding + 1, V4_POLICY_HIDDEN, padding_idx=padding)
+            nn.init.normal_(self.embedding.weight, std=0.1)
+            with torch.no_grad():
+                self.embedding.weight[padding].zero_()
+            self.w1 = nn.Linear(V4_POLICY_HIDDEN + 2 + SQUARE_CLASS_COUNT, V4_POLICY_HIDDEN)
+            self.phase_bias = nn.Embedding(PHASE_COUNT, V4_POLICY_HIDDEN)
+            nn.init.zeros_(self.phase_bias.weight)
+            self.context = nn.Linear(V3_HIDDEN1, V4_POLICY_HIDDEN, bias=False)
+            self.w2 = nn.Linear(V4_POLICY_HIDDEN, 1)
+            nn.init.zeros_(self.w2.weight)
+            nn.init.zeros_(self.w2.bias)
+            self.gain_scale = gain_scale
+            self.register_buffer("classes", torch.tensor(square_classes(), dtype=torch.long))
+
+        def linear_logits(self, batch: dict[str, Any]) -> Any:
+            phase = batch["phase"].long()
+            padded = torch.cat([self.policy_line, self.policy_line.new_zeros(1)])
+            return (self.square_class[phase][:, self.classes] +
+                    self.own_gain[phase, None] * batch["own"].float() +
+                    self.opponent_gain[phase, None] * batch["opponent"].float() +
+                    padded[batch["ids"].long()].sum(dim=2))
+
+        def forward(self, batch: dict[str, Any]) -> Any:
+            ids = batch["ids"].long()
+            classes = torch.where(ids == POLICY_LINE_PADDING, padding, ids % padding)
+            count = ids.shape[0]
+            own = torch.clamp(batch["own"].float(), max=V4_GAIN_CAP) / self.gain_scale
+            opponent = torch.clamp(batch["opponent"].float(), max=V4_GAIN_CAP) / self.gain_scale
+            one_hot = torch.nn.functional.one_hot(self.classes, SQUARE_CLASS_COUNT).float()
+            inputs = torch.cat([self.embedding(classes).sum(dim=2), own[..., None],
+                                opponent[..., None], one_hot[None].expand(count, -1, -1)], dim=2)
+            pre = (self.w1(inputs) + self.phase_bias(batch["phase"].long())[:, None, :] +
+                   self.context(batch["a1"].float() / 256.0)[:, None, :])
+            activation = torch.clamp(pre, 0.0, 1.0)
+            return self.linear_logits(batch) + self.w2(activation * activation).squeeze(-1)
+
+    return MctsV4Policy()
+
+
+def _v4_policy_loss(torch: Any, logits: Any, batch: dict[str, Any]) -> Any:
+    legal = batch["legal"]
+    log_policy = torch.log_softmax(logits.masked_fill(~legal, -math.inf), dim=1)
+    log_policy = torch.where(legal, log_policy, torch.zeros_like(log_policy))
+    return -(batch["target"] * log_policy).sum(dim=1)
+
+
+def _v4_validation_loss(torch: Any, model: Any, pack: dict[str, Any],
+                        batch_size: int = 16384) -> float:
+    model.eval()
+    total = weight = 0.0
+    with torch.no_grad():
+        for begin in range(0, int(pack["weight"].shape[0]), batch_size):
+            batch = {name: value[begin:begin + batch_size] for name, value in pack.items()}
+            losses = _v4_policy_loss(torch, model(batch).double(), batch)
+            total += float((batch["weight"].double() * losses).sum())
+            weight += float(batch["weight"].double().sum())
+    return total / weight
+
+
+def fit_policy_residual(torch: Any, train_pack: dict[str, Any], validation_pack: dict[str, Any],
+                        linear: dict[str, Any], *, epochs: int, batch_size: int, lr: float,
+                        linear_lr: float, weight_decay: float,
+                        seed: int) -> tuple[Any, float, list[dict[str, Any]]]:
+    """Train mcts-v4's residual together with the linear policy it starts from and return the
+    model at the epoch of least validation loss, the gain scale, and each epoch's loss."""
+    device = train_pack["weight"].device
+    legal_own = train_pack["own"][train_pack["legal"]].float()
+    gain_scale = float(legal_own.std())
+    torch.manual_seed(seed)
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(seed)
+    model = _build_v4_policy_net(torch, {name: value.to(device=device, dtype=torch.float32)
+                                         for name, value in linear.items()}, gain_scale).to(device)
+    linear_names = ("square_class", "own_gain", "opponent_gain", "policy_line")
+    groups = [
+        {"params": [getattr(model, name) for name in linear_names], "lr": linear_lr,
+         "weight_decay": 0.0},
+        {"params": [parameter for name, parameter in model.named_parameters()
+                    if name not in linear_names], "lr": lr, "weight_decay": weight_decay},
+    ]
+    optimizer = torch.optim.AdamW(groups)
+    count = int(train_pack["weight"].shape[0])
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer, max_lr=[group["lr"] for group in groups],
+        total_steps=epochs * math.ceil(count / batch_size), pct_start=0.1)
+    generator = torch.Generator(device=device).manual_seed(seed + 1)
+    epoch_losses = []
+    best: tuple[float, dict[str, Any]] | None = None
+    for epoch in range(1, epochs + 1):
+        model.train()
+        order = torch.randperm(count, device=device, generator=generator)
+        for begin in range(0, count, batch_size):
+            batch = {name: value[order[begin:begin + batch_size]]
+                     for name, value in train_pack.items()}
+            losses = _v4_policy_loss(torch, model(batch), batch)
+            loss = (batch["weight"] * losses).sum() / batch["weight"].sum()
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            scheduler.step()
+        validation = _v4_validation_loss(torch, model, validation_pack)
+        epoch_losses.append({"epoch": epoch, "validation_policy_cross_entropy": validation})
+        if best is None or validation < best[0]:
+            best = (validation, {name: value.detach().clone()
+                                 for name, value in model.state_dict().items()})
+    assert best is not None
+    model.load_state_dict(best[1])
+    return model, gain_scale, epoch_losses
+
+
+def fold_and_quantize_v4(torch: Any, model: Any) -> tuple[dict[str, tuple[int, ...]], int]:
+    """Fold the residual's first layer into its rows, base, and gain weights, and return the
+    integers of the linear policy and the residual and how many were clipped. The output's bias is
+    the same for every move of a position, so the softmax drops it."""
+    with torch.no_grad():
+        def array(value: Any) -> np.ndarray:
+            return value.detach().double().cpu().numpy()
+
+        w1 = array(model.w1.weight)
+        hidden = V4_POLICY_HIDDEN
+        rows = array(model.embedding.weight)[:POLICY_LINE_CLASS_COUNT] @ w1[:, :hidden].T
+        base = (array(model.w1.bias)[None, None, :] + array(model.phase_bias.weight)[:, None, :] +
+                w1[:, hidden + 2:].T[None, :, :])
+        own = w1[:, hidden] / model.gain_scale
+        opponent = w1[:, hidden + 1] / model.gain_scale
+        linear = {name: array(getattr(model, name)) for name in V3_POLICY_PARAMETER_SHAPES}
+        context = array(model.context.weight)
+        out = array(model.w2.weight)[0]
+
+    clipped = 0
+
+    def integers(values: np.ndarray, scale: float, bound: int,
+                 low: int | None = None) -> tuple[int, ...]:
+        nonlocal clipped
+        rounded = np.rint(values * scale).astype(np.int64)
+        lowest = -bound if low is None else low
+        clipped += int(np.count_nonzero((rounded < lowest) | (rounded > bound)))
+        return tuple(int(value) for value in np.clip(rounded, lowest, bound).reshape(-1))
+
+    int16 = (1 << 15) - 1
+    result = {name: integers(value, LOGIT_SCALE, int16, -(1 << 15))
+              for name, value in linear.items()}
+    result["policy_rows"] = integers(rows, V4_ROW_SCALE, V4_MAX_ROW)
+    result["policy_layer"] = (integers(base, V4_PRE_SCALE, V4_MAX_BASE) +
+                              integers(own, V4_PRE_SCALE, V4_MAX_GAIN_WEIGHT) +
+                              integers(opponent, V4_PRE_SCALE, V4_MAX_GAIN_WEIGHT) +
+                              integers(context, V4_PRE_SCALE, int16, -(1 << 15)) +
+                              integers(out, V4_OUT_SCALE, int16, -(1 << 15)))
+    return result, clipped
+
+
+def _train_v4(torch: Any, root: Path, train_data: Sequence[Tensors],
+              validation_data: Sequence[Tensors], described: dict[str, Any],
+              earlier: list[dict[str, Any]], *, l2_grid: tuple[float, ...],
+              max_iterations: int, threads: int, value_epochs: int, value_batch_size: int,
+              value_lr: float, value_weight_decay: tuple[float, ...], value_seed: int,
+              device: str, residual_epochs: int, residual_batch_size: int, residual_lr: float,
+              residual_linear_lr: float, residual_weight_decay: float,
+              residual_seed: int) -> dict[str, Any]:
+    fitted = _fit_v3(torch, train_data, validation_data, l2_grid=l2_grid,
+                     max_iterations=max_iterations, value_epochs=value_epochs,
+                     value_batch_size=value_batch_size, value_lr=value_lr,
+                     value_weight_decay=value_weight_decay, value_seed=value_seed, device=device)
+    train_pack = _v4_pack(torch, train_data, fitted.value_int, fitted.device)
+    validation_pack = _v4_pack(torch, validation_data, fitted.value_int, fitted.device)
+    model, gain_scale, epoch_losses = fit_policy_residual(
+        torch, train_pack, validation_pack, fitted.selected_policy, epochs=residual_epochs,
+        batch_size=residual_batch_size, lr=residual_lr, linear_lr=residual_linear_lr,
+        weight_decay=residual_weight_decay, seed=residual_seed)
+    del train_pack, validation_pack
+    policy_int, clipped_policy = fold_and_quantize_v4(torch, model)
+    integers = MctsNetParameters(**policy_int, **fitted.value_int)
+    settings = {
+        **fitted.settings,
+        "residual_epochs": residual_epochs,
+        "residual_batch_size": residual_batch_size,
+        "residual_lr": residual_lr,
+        "residual_linear_lr": residual_linear_lr,
+        "residual_weight_decay": residual_weight_decay,
+        "residual_seed": residual_seed,
+        "residual_gain_scale": gain_scale,
+    }
+    report = _v3_report(torch, MCTS_V4_DESIGN, fitted, integers,
+                        clipped_policy + fitted.clipped_value, settings, train_data,
+                        validation_data, described, earlier, threads)
+    best = min(epoch_losses, key=lambda item: item["validation_policy_cross_entropy"])
+    report["residual_fit"] = {"best_epoch": best["epoch"], "epochs": epoch_losses}
     complete_json_report(root, TRAINING_SCHEMA, report)
     return report
 
@@ -1092,7 +1443,13 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
           value_lr: float = DEFAULT_VALUE_LR,
           value_weight_decay: tuple[float, ...] = DEFAULT_VALUE_WEIGHT_DECAY,
           value_seed: int = DEFAULT_VALUE_SEED,
-          device: str = DEFAULT_DEVICE) -> dict[str, Any]:
+          device: str = DEFAULT_DEVICE,
+          residual_epochs: int = DEFAULT_RESIDUAL_EPOCHS,
+          residual_batch_size: int = DEFAULT_RESIDUAL_BATCH_SIZE,
+          residual_lr: float = DEFAULT_RESIDUAL_LR,
+          residual_linear_lr: float = DEFAULT_RESIDUAL_LINEAR_LR,
+          residual_weight_decay: float = DEFAULT_RESIDUAL_WEIGHT_DECAY,
+          residual_seed: int = DEFAULT_RESIDUAL_SEED) -> dict[str, Any]:
     """Train on the train split, and those of earlier features if any, pick L2 by validation loss
     on the features' own validation split, and write the training report."""
     import torch
@@ -1121,6 +1478,15 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
             l2_grid=l2_grid, max_iterations=max_iterations, threads=threads,
             value_epochs=value_epochs, value_batch_size=value_batch_size, value_lr=value_lr,
             value_weight_decay=value_weight_decay, value_seed=value_seed, device=device)
+    if design == MCTS_V4_DESIGN:
+        return _train_v4(
+            torch, root, train_data, validation_data, described, earlier,
+            l2_grid=l2_grid, max_iterations=max_iterations, threads=threads,
+            value_epochs=value_epochs, value_batch_size=value_batch_size, value_lr=value_lr,
+            value_weight_decay=value_weight_decay, value_seed=value_seed, device=device,
+            residual_epochs=residual_epochs, residual_batch_size=residual_batch_size,
+            residual_lr=residual_lr, residual_linear_lr=residual_linear_lr,
+            residual_weight_decay=residual_weight_decay, residual_seed=residual_seed)
     scaling = (gain_scaling(torch, train_data) if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN)
                else None)
     fits = []
@@ -1203,13 +1569,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--value-weight-decay", type=_floats, default=DEFAULT_VALUE_WEIGHT_DECAY)
     parser.add_argument("--value-seed", type=int, default=DEFAULT_VALUE_SEED)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default=DEFAULT_DEVICE)
+    parser.add_argument("--residual-epochs", type=int, default=DEFAULT_RESIDUAL_EPOCHS)
+    parser.add_argument("--residual-batch-size", type=int, default=DEFAULT_RESIDUAL_BATCH_SIZE)
+    parser.add_argument("--residual-lr", type=float, default=DEFAULT_RESIDUAL_LR)
+    parser.add_argument("--residual-linear-lr", type=float, default=DEFAULT_RESIDUAL_LINEAR_LR)
+    parser.add_argument("--residual-weight-decay", type=float,
+                        default=DEFAULT_RESIDUAL_WEIGHT_DECAY)
+    parser.add_argument("--residual-seed", type=int, default=DEFAULT_RESIDUAL_SEED)
     arguments = parser.parse_args(argv)
     report = train(arguments.features, arguments.output_dir, l2_grid=arguments.l2,
                    max_iterations=arguments.max_iterations, threads=arguments.threads,
                    design=arguments.design, earlier_features=tuple(arguments.earlier_features),
                    value_epochs=arguments.value_epochs, value_batch_size=arguments.value_batch_size,
                    value_lr=arguments.value_lr, value_weight_decay=arguments.value_weight_decay,
-                   value_seed=arguments.value_seed, device=arguments.device)
+                   value_seed=arguments.value_seed, device=arguments.device,
+                   residual_epochs=arguments.residual_epochs,
+                   residual_batch_size=arguments.residual_batch_size,
+                   residual_lr=arguments.residual_lr,
+                   residual_linear_lr=arguments.residual_linear_lr,
+                   residual_weight_decay=arguments.residual_weight_decay,
+                   residual_seed=arguments.residual_seed)
     selected = next(item for item in report["fits"] if item["l2"] == report["selected_l2"])
     validation = report["quantized"]["validation"]
     print(f"mcts_training l2={report['selected_l2']} iterations={selected['iterations']} "

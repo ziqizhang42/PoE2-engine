@@ -26,6 +26,7 @@ from .mcts_net import (
     MCTS_DESIGNS,
     MCTS_V0_DESIGN,
     MCTS_V3_DESIGN,
+    MCTS_V4_DESIGN,
     PLAYER_TWO_HANDICAP_HALF_POINTS,
     MctsNetFile,
     decode_mcts_net,
@@ -273,7 +274,7 @@ class TrainingSettings:
     design: str = MCTS_V0_DESIGN
     # The generation's own games and those of up to window - 1 ancestors this recipe trained.
     window: int = 1
-    # NNUE value training settings (design mcts-v3 only).
+    # NNUE value training settings (designs mcts-v3 and mcts-v4).
     value_epochs: int = 25
     value_batch_size: int = 4096
     value_lr: float = 3e-3
@@ -713,7 +714,7 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  training.value_lr > 0.0, f"{label}.training value settings are out of range")
         _require(training.device in ("auto", "cpu", "cuda"),
                  f"{label}.training.device must be auto, cpu, or cuda")
-        if training.design != MCTS_V3_DESIGN:
+        if training.design not in (MCTS_V3_DESIGN, MCTS_V4_DESIGN):
             default_training = TrainingSettings()
             set_v3 = [key for key in _V3_TRAINING_SETTINGS
                       if getattr(training, key) != getattr(default_training, key)]
@@ -1052,7 +1053,7 @@ def authenticate_training(generation: Generation, features: dict[str, Any],
              settings["max_iterations"] == generation.training.max_iterations and
              report["design"] == generation.training.design,
              "MCTS training settings differ from the recipe")
-    if generation.training.design == MCTS_V3_DESIGN:
+    if generation.training.design in (MCTS_V3_DESIGN, MCTS_V4_DESIGN):
         _require(settings.get("value_epochs") == generation.training.value_epochs and
                  settings.get("value_batch_size") == generation.training.value_batch_size and
                  settings.get("value_lr") == generation.training.value_lr and
@@ -1275,7 +1276,7 @@ class MctsRunner(WorkflowRunner):
             design = ([] if settings.design == MCTS_V0_DESIGN else
                       ["--design", settings.design])
             v3_args: list[str] = []
-            if settings.design == MCTS_V3_DESIGN:
+            if settings.design in (MCTS_V3_DESIGN, MCTS_V4_DESIGN):
                 defaults = TrainingSettings()
                 if settings.value_epochs != defaults.value_epochs:
                     v3_args += ["--value-epochs", str(settings.value_epochs)]

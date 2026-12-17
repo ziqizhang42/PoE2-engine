@@ -158,6 +158,18 @@ loss, and folding both standardizations and the low-rank ply embedding (`49 × 8
 raw-integer `w1_board` and `b1_ply` tables before quantizing. Sealed evaluation (`mcts_candidate`)
 and reported quantized metrics evaluate the exact integer `mcts-v3` tables.
 
+For `mcts-v4`, training first fits `mcts-v3`'s two heads as above, then trains the policy residual
+([mcts.md](mcts.md#mcts-v4)) together with the linear policy, starting from the fitted policy,
+against the integer `a1` of the quantized value net: AdamW over the train window, the linear policy
+at `--residual-linear-lr` (3e-4) without weight decay and the residual at `--residual-lr` (2e-3)
+with `--residual-weight-decay` (1e-4), a one-cycle schedule, batches of `--residual-batch-size`
+(4,096), `--residual-epochs` (10) epochs, keeping the epoch of least validation policy
+cross-entropy (`--residual-seed`, 0, seeds it). The residual's first layer is linear in 32-value
+pattern embeddings, so it folds into one row per marked pattern before the rows and the layer are
+quantized to the file's bounds. The report records the residual settings, the gains' scale, and
+each epoch's losses (`residual_fit`). Recipes do not set the residual settings, so a recipe with
+`design = "mcts-v4"` trains with these defaults.
+
 ## Window
 
 `window = n` trains a generation on its own corpus and those of up to n - 1 ancestors along its

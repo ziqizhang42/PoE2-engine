@@ -867,6 +867,8 @@ TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
        .mcts_net = reference_net(poe2::mcts::kMctsV2Design)},
       {.search = poe2::wasm::SearchKind::kMcts,
        .mcts_net = reference_net(poe2::mcts::kMctsV3Design)},
+      {.search = poe2::wasm::SearchKind::kMcts,
+       .mcts_net = reference_net(poe2::mcts::kMctsV4Design)},
       random_playouts(),
   };
   for (const poe2::wasm::AnalyzerOptions& options : searches) {

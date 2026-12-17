@@ -406,7 +406,7 @@ followed by the handicap its margin is read against, in half-points from 0 to 10
 as for self-play records, [mcts-data.md](mcts-data.md#handicaps)), and prints each
 position's value logit and then the policy logit of each legal move, in square order.
 `--iterations <n>` times n passes over the positions instead. `tests/fixtures/mcts-nets/<design>/`
-holds a reference net and 1,000 positions with their outputs, and the tests require every design
+holds a reference net and 1,000 positions (1,002 for `mcts-v4`) with their outputs, and the tests require every design
 the engine runs to reproduce them exactly. The outputs of `mcts-v1`'s and `mcts-v2`'s positions
 were computed by the training package from the rules (`poe2_training.mcts_net`), apart from the
 engine.
@@ -527,6 +527,40 @@ The file holds 13 tables with fractional bits 10 — the four policy tables foll
 (2,048 × i16), `b2` (32 × i32), `w3` (32 × i16), `b3` (1 × i32), and `margin_slope` (1 × i16) —
 61,001 weights in all (~128 KB). On the reference nets' 1,000 positions (release build, 2026-12-16),
 an `mcts-v3` net evaluates a position in 309 ns against 204 ns for `mcts-v2` (1.51×).
+
+### `mcts-v4`
+
+`mcts-v3`'s value, and `mcts-v3`'s linear policy plus a residual of one layer of 32 units that
+reads the marked patterns of each move and the value net's first hidden layer. An offline probe
+found that the two inputs together, with 32 units, bring the policy 0.046 closer to its searches'
+visits than the linear policy alone, and 0.145 closer on close positions, where a 461k conv net had
+led; each input alone gave a fraction of that ([research log](research-log.md), 2026-12-17).
+
+- A legal move's policy logit is `mcts-v3`'s plus `(sum over units u of a[u] · out[u] + 128) >> 8`
+  (`out` at 2^10).
+- A unit's pre-activation, at 2^8, is
+  `base[phase][square class][u] + ctx[u] + (rows << 3) + own_gain[u] · min(own, 64) +
+  opponent_gain[u] · min(opponent, 64)`, where `rows` sums one row of 32 values for each scoring
+  line through the square, chosen by the line's marked pattern as `mcts-v2`'s policy chooses its
+  weight, but shared by every phase (rows at 2^5, int8), and `own` and `opponent` are the two
+  gains of `mcts-v0`'s policy.
+- The context `ctx[u] = clamp((a1 · context[u] + 128) >> 8, -8192, 8192)` is computed once a
+  position from `a1`, the 64 activations of the value net's first layer (0 to 256), with
+  `context` at 2^8. So the policy reads the handicap through `a1`'s margin bands, where
+  `mcts-v3`'s policy does not read it.
+- The activation is `c = clamp(pre, 0, 255)`, `a = (c · c) >> 8`.
+- The bounds the file must keep, rows within ±127, base weights within ±4,096, gain weights
+  within ±128, make every pre-activation fit 16 bits: 4,096 + 8,192 + 4 · 127 · 8 + 2 · 128 · 64 =
+  32,736. The engine proves it at compile time, with the 32-bit bounds of the context and the
+  output sums, for any net that `try_parse_mcts_net` accepts. AVX2, SSE2 (and so SSE4.1),
+  WebAssembly `simd128`, portable C++, and Python give the same integers.
+
+The file has `mcts-v3`'s 13 tables and two more, with fractional bits 10: the rows (114,336 × i8,
+`marked pattern × 32 + unit`) and the layer (4,384 × i16: `base`, `(phase × 10 + class) × 32 +
+unit`; `own_gain`, 32; `opponent_gain`, 32; `context`, `unit × 64 + k`; `out`, 32), 179,721
+weights in all (~252 KB). The reference net's fixture has `mcts-v1`'s 1,000 positions and two
+more where the gains exceed 64. On `mcts-v3`'s reference positions (release build, 2026-12-17), an
+`mcts-v4` net evaluates a position in about 465 ns against 300 for `mcts-v3` (1.55×).
 
 ### Self-play data
 

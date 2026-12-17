@@ -225,6 +225,7 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/net_searches.txt
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/mcts_net_searches.txt
       ${PROJECT_SOURCE_DIR}/tests/fixtures/mcts-nets/mcts-v3/reference.poe2net
+      ${PROJECT_SOURCE_DIR}/tests/fixtures/mcts-nets/mcts-v4/reference.poe2net
   )
 
   # Both kinds of layer code give the same analyses, and so do the shared table's stores whether

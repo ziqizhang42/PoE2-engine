@@ -33,6 +33,20 @@
   ([docs/mcts-training.md](docs/mcts-training.md#recipes)); `mcts6` uses the first four.
 - Normal play by `poe2_mcts`, `poe2_minimax`, and the browser package is unchanged.
 
+### MCTS engine
+
+- A new MCTS net design, `mcts-v4`: `mcts-v3`'s value and linear policy, plus a policy residual of
+  one layer of 32 SCReLU units over each move's marked line patterns (int8 rows of 32, one per
+  marked pattern), its square class and phase, its two gains capped at 64, and a context from the
+  value net's 64 first-layer activations; 179,721 weights, ~252 KB. Its pre-activations are proven
+  to fit 16 bits for any net the engine accepts, and AVX2, SSE2, WebAssembly `simd128`, portable
+  C++, and Python give bit-for-bit identical integers ([docs/mcts.md](docs/mcts.md#mcts-v4)). MCTS
+  recipes and `poe2_training.mcts_training` train it (`design = "mcts-v4"`,
+  [docs/mcts-training.md](docs/mcts-training.md)). Searches with the earlier designs return the
+  same results at the same speed, and minimax is unchanged; `poe2_mcts_infer` now evaluates each
+  design in a function of its own, which takes `mcts-v0` to `mcts-v3` between 4% less and 1% more
+  time a position.
+
 ## 0.22.0 - 2026-12-17 · net run2/g000 · mcts net mcts5/g002
 
 PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`) now defaults to a first-play reduction of 0.2 and ships `mcts5/g002` (`27d65796ad15`), the first built-in net of the new `mcts-v3` exact-integer NNUE value design. In its 2,000-game release comparison against 0.21.0 on shuffled `holdout-v3` at 7 points and 100 ms a move (one thread each), it scored **61.5%** (`968-508-524`, 95% confidence sequence 59.8% to 63.4%, normalized Elo **+162**, `accept_alt`; 1,000 pairs: `104` W–W, `268` W–D, `612` split/draw, `16` L–D, `0` L–L). On `development-v3` (200 games, 7 points, 100 ms a move), it scored **67.8%** (`117-46-37`, +232 normalized Elo, `53-0` in pairs) against minimax with `run2/g000` (where 0.21.0 scored 62.0%) and **83.5%** (+417 normalized Elo) against UCB1 with random playouts. Minimax and MCTS with random playouts are unchanged, return 0.21.0's results, and search as fast natively and in Chromium 151 (Chromium minimax 0.988 to 1.000, random playouts 1.000); default PUCT with `mcts5/g002` and 0.2 reduction searches 1.05 to 1.27 times 0.21.0's simulations a second on one thread natively (1.08 to 1.15 in Chromium 151) and 1.03 to 1.13 on four threads natively (1.06 to 1.10 in Chromium 151) ([research log](docs/research-log.md), 2026-12-16 and 2026-12-17).

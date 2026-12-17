@@ -538,6 +538,13 @@ class MctsRecipeTest(MctsRecipeFixture):
         )
         with self.assertRaisesRegex(MctsWorkflowError, "does not use"):
             self.chain(CHAIN + '\n[defaults.training]\ndesign = "mcts-v2"\nvalue_epochs = 10\n')
+        # mcts-v4 trains mcts-v3's value with the same settings.
+        fp_v4 = stage_fingerprints(self.chain(
+            CHAIN + '\n[defaults.training]\ndesign = "mcts-v4"\nvalue_epochs = 30\n'))
+        self.assertEqual(
+            {stage for stage in fp_custom if fp_custom[stage] != fp_v4[stage]},
+            {"iteration:g000:training", "iteration:g001:training"},
+        )
 
     def test_the_puct_constant_moves_only_the_stages_that_search_with_a_net(self) -> None:
         before = stage_fingerprints(self.chain())

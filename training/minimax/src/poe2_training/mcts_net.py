@@ -1,4 +1,4 @@
-"""Read and write MCTS nets of designs mcts-v0 through mcts-v3, and compute their outputs
+"""Read and write MCTS nets of designs mcts-v0 through mcts-v4, and compute their outputs
 from the rules."""
 
 from __future__ import annotations
@@ -43,7 +43,11 @@ MCTS_V2_DESIGN = "mcts-v2"
 # 50 -> 64 -> 32 -> 1 SCReLU MLP with per-ply first-layer bias, and a non-negative linear margin
 # skip).
 MCTS_V3_DESIGN = "mcts-v3"
-MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN, MCTS_V2_DESIGN, MCTS_V3_DESIGN)
+# mcts-v3 plus a policy residual: for each empty square, 32 SCReLU units read a learned row for each
+# scoring line through it (by its marked pattern), its class and phase, its gains, and the value's
+# first hidden layer, and add a learned sum of them to its policy logit.
+MCTS_V4_DESIGN = "mcts-v4"
+MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN, MCTS_V2_DESIGN, MCTS_V3_DESIGN, MCTS_V4_DESIGN)
 # Logits count 2^-10.
 FRACTIONAL_BITS = 10
 LOGIT_SCALE = 1 << FRACTIONAL_BITS
@@ -82,6 +86,27 @@ V3_H1_SCALE = 1 << 12
 V3_ACT_SCALE = 1 << 8
 V3_W2_SCALE = 1 << 10
 V3_W3_SCALE = 1 << 10
+# mcts-v4's policy residual: pre-activations at 2^8, rows at 2^5 (shifted by V4_ROW_SHIFT), base,
+# gain, and context weights at 2^8, output weights at 2^10, and the bounds that keep every
+# pre-activation within 16 bits (engines/mcts/src/net.cpp).
+V4_POLICY_HIDDEN = 32
+V4_ROW_SHIFT = 3
+V4_PRE_SCALE = 1 << 8
+V4_ROW_SCALE = V4_PRE_SCALE >> V4_ROW_SHIFT
+V4_OUT_SCALE = 1 << 10
+V4_MAX_ROW = 127
+V4_MAX_BASE = 4096
+V4_MAX_GAIN_WEIGHT = 128
+V4_GAIN_CAP = 64
+V4_CONTEXT_LIMIT = 8192
+# The parts of mcts-v4's int16 layer table, in order, and their sizes.
+V4_LAYER_PARTS = (
+    ("base", PHASE_COUNT * SQUARE_CLASS_COUNT * V4_POLICY_HIDDEN),
+    ("own_gain", V4_POLICY_HIDDEN),
+    ("opponent_gain", V4_POLICY_HIDDEN),
+    ("context", V4_POLICY_HIDDEN * V3_HIDDEN1),
+    ("out", V4_POLICY_HIDDEN),
+)
 # Square-class weights (i16, phase-major), own-gain and opponent-gain weights (i16, by phase),
 # value intercepts (i32, by ply), and value slopes (i16, by ply); mcts-v1 adds line weights and
 # gain weights (i16, knot-major), and mcts-v2 policy line weights (i16, phase-major).
@@ -106,8 +131,13 @@ V3_TABLE_SIZES = (
     1,
     1,
 )
+# mcts-v4 stores mcts-v3's tables, then the residual's rows (i8, class-major) and its int16 layer
+# table (V4_LAYER_PARTS).
+V4_TABLE_SIZES = V3_TABLE_SIZES + (POLICY_LINE_CLASS_COUNT * V4_POLICY_HIDDEN,
+                                   sum(size for _, size in V4_LAYER_PARTS))
 TABLE_SIZES = {MCTS_V0_DESIGN: V0_TABLE_SIZES, MCTS_V1_DESIGN: V1_TABLE_SIZES,
-               MCTS_V2_DESIGN: V2_TABLE_SIZES, MCTS_V3_DESIGN: V3_TABLE_SIZES}
+               MCTS_V2_DESIGN: V2_TABLE_SIZES, MCTS_V3_DESIGN: V3_TABLE_SIZES,
+               MCTS_V4_DESIGN: V4_TABLE_SIZES}
 _V0_TO_V2_CODES = "hhhihhhh"
 _V3_TABLE_CODES = "hhhhhhhihihih"
 _TABLE_CODES_BY_DESIGN = {
@@ -115,6 +145,7 @@ _TABLE_CODES_BY_DESIGN = {
     MCTS_V1_DESIGN: _V0_TO_V2_CODES[:len(V1_TABLE_SIZES)],
     MCTS_V2_DESIGN: _V0_TO_V2_CODES[:len(V2_TABLE_SIZES)],
     MCTS_V3_DESIGN: _V3_TABLE_CODES,
+    MCTS_V4_DESIGN: _V3_TABLE_CODES + "bh",
 }
 _V0_TO_V2_LABELS = ("square-class weights", "own-gain weights", "opponent-gain weights",
                     "value intercepts", "value slopes", "line weights", "gain weights",
@@ -128,9 +159,12 @@ _TABLE_LABELS_BY_DESIGN = {
     MCTS_V1_DESIGN: _V0_TO_V2_LABELS[:len(V1_TABLE_SIZES)],
     MCTS_V2_DESIGN: _V0_TO_V2_LABELS[:len(V2_TABLE_SIZES)],
     MCTS_V3_DESIGN: _V3_TABLE_LABELS,
+    MCTS_V4_DESIGN: (*_V3_TABLE_LABELS, "policy residual rows", "policy residual layer"),
 }
 V3_TABLE_NAMES = ("square_class", "own_gain", "opponent_gain", "policy_line", "line_emb",
                   "w1_line", "w1_board", "b1_ply", "w2", "b2", "w3", "b3", "margin_slope")
+V4_TABLE_NAMES = (*V3_TABLE_NAMES, "policy_rows", "policy_layer")
+_TABLE_NAMES_BY_DESIGN = {MCTS_V3_DESIGN: V3_TABLE_NAMES, MCTS_V4_DESIGN: V4_TABLE_NAMES}
 _V3_NNUE_FIELDS = ("line_emb", "w1_line", "w1_board", "b1_ply", "w2", "b2", "w3", "b3",
                    "margin_slope")
 _DIRECTIONS = ((0, 1), (1, 0), (1, 1), (1, -1))
@@ -139,8 +173,8 @@ _DIRECTIONS = ((0, 1), (1, 0), (1, 1), (1, -1))
 @dataclass(frozen=True)
 class MctsNetParameters:
     """Integer parameters of one MCTS net, in file order; mcts-v1 and mcts-v2 have line and gain
-    weights, mcts-v2 and mcts-v3 have policy line weights, and mcts-v3 alone has NNUE value
-    tables."""
+    weights, mcts-v2 through mcts-v4 have policy line weights, mcts-v3 and mcts-v4 have NNUE value
+    tables, and mcts-v4 alone has the policy residual's rows and layer."""
 
     square_class: tuple[int, ...]
     own_gain: tuple[int, ...]
@@ -159,13 +193,21 @@ class MctsNetParameters:
     w3: tuple[int, ...] | None = None
     b3: tuple[int, ...] | None = None
     margin_slope: tuple[int, ...] | None = None
+    policy_rows: tuple[int, ...] | None = None
+    policy_layer: tuple[int, ...] | None = None
 
     @property
     def _has_any_v3(self) -> bool:
         return any(getattr(self, field) is not None for field in _V3_NNUE_FIELDS)
 
     @property
+    def _has_any_v4(self) -> bool:
+        return self.policy_rows is not None or self.policy_layer is not None
+
+    @property
     def design(self) -> str:
+        if self._has_any_v4:
+            return MCTS_V4_DESIGN
         if self._has_any_v3:
             return MCTS_V3_DESIGN
         if self.policy_line is not None:
@@ -177,9 +219,9 @@ class MctsNetParameters:
         return sum(TABLE_SIZES[self.design])
 
     def tables(self) -> tuple[tuple[int, ...], ...]:
-        if self._has_any_v3:
+        if self._has_any_v3 or self._has_any_v4:
             assert self.policy_line is not None
-            return tuple(getattr(self, name) for name in V3_TABLE_NAMES)
+            return tuple(getattr(self, name) for name in _TABLE_NAMES_BY_DESIGN[self.design])
         tables = (self.square_class, self.own_gain, self.opponent_gain, self.value_intercept,
                   self.value_slope)
         if self.line is None or self.gain is None:
@@ -237,8 +279,36 @@ def phase_of_ply(ply: int) -> int:
     return min(ply // PLIES_PER_PHASE, PHASE_COUNT - 1)
 
 
+def policy_residual_parts(parameters: MctsNetParameters) -> dict[str, tuple[int, ...]]:
+    """Return mcts-v4's residual layer table split into its parts (V4_LAYER_PARTS)."""
+    assert parameters.policy_layer is not None
+    parts = {}
+    offset = 0
+    for name, size in V4_LAYER_PARTS:
+        parts[name] = parameters.policy_layer[offset:offset + size]
+        offset += size
+    return parts
+
+
+def _validate_policy_residual(parameters: MctsNetParameters) -> None:
+    assert parameters.policy_rows is not None
+    _require(all(-V4_MAX_ROW <= value <= V4_MAX_ROW for value in parameters.policy_rows),
+             "mcts-v4 policy rows must lie within +/-127")
+    parts = policy_residual_parts(parameters)
+    _require(all(-V4_MAX_BASE <= value <= V4_MAX_BASE for value in parts["base"]),
+             "mcts-v4 policy base weights must lie within +/-4096")
+    _require(all(-V4_MAX_GAIN_WEIGHT <= value <= V4_MAX_GAIN_WEIGHT
+                 for value in parts["own_gain"] + parts["opponent_gain"]),
+             "mcts-v4 policy gain weights must lie within +/-128")
+
+
 def validate_parameters(parameters: MctsNetParameters) -> None:
-    if parameters._has_any_v3:
+    if parameters._has_any_v3 or parameters._has_any_v4:
+        design = parameters.design
+        if design == MCTS_V4_DESIGN:
+            _require(parameters.policy_rows is not None and parameters.policy_layer is not None,
+                     "an mcts-v4 net needs the policy residual's rows and layer")
+            _require(parameters._has_any_v3, "an mcts-v4 net needs mcts-v3's NNUE value weights")
         _require(all(getattr(parameters, field) is not None for field in _V3_NNUE_FIELDS),
                  "an mcts-v3 net needs all nine NNUE value tables")
         _require(parameters.line is None and parameters.gain is None,
@@ -249,15 +319,19 @@ def validate_parameters(parameters: MctsNetParameters) -> None:
                  parameters.value_slope == (0,) * CELL_COUNT,
                  "an mcts-v3 net must leave value_intercept and value_slope at zero")
         tables = parameters.tables()
-        codes = _TABLE_CODES_BY_DESIGN[MCTS_V3_DESIGN]
-        labels = _TABLE_LABELS_BY_DESIGN[MCTS_V3_DESIGN]
-        for values, size, label, code in zip(tables, V3_TABLE_SIZES, labels, codes, strict=True):
+        codes = _TABLE_CODES_BY_DESIGN[design]
+        labels = _TABLE_LABELS_BY_DESIGN[design]
+        for values, size, label, code in zip(tables, TABLE_SIZES[design], labels, codes,
+                                             strict=True):
             _require(len(values) == size, f"net {label} must contain {size} values")
             _require(all(isinstance(value, int) and not isinstance(value, bool) for value in values),
                      f"net {label} must be integers")
             if code == "h":
                 _require(all(-(1 << 15) <= value < (1 << 15) for value in values),
                          "net weights must fit int16")
+            if code == "b":
+                _require(all(-(1 << 7) <= value < (1 << 7) for value in values),
+                         "net weights must fit int8")
         assert parameters.line_emb is not None and parameters.w1_line is not None
         assert parameters.b1_ply is not None and parameters.b2 is not None
         assert parameters.b3 is not None and parameters.margin_slope is not None
@@ -273,6 +347,8 @@ def validate_parameters(parameters: MctsNetParameters) -> None:
                  -V3_MAX_HIDDEN_BIAS <= parameters.b3[0] <= V3_MAX_HIDDEN_BIAS,
                  "mcts-v3 hidden biases must lie within +/-2^26")
         _require(parameters.margin_slope[0] >= 0, "mcts-v3 margin_slope must be non-negative")
+        if design == MCTS_V4_DESIGN:
+            _validate_policy_residual(parameters)
         return
 
     _require((parameters.line is None) == (parameters.gain is None),
@@ -344,8 +420,9 @@ def decode_mcts_net(data: bytes) -> MctsNetFile:
         tables.append(tuple(struct.unpack_from(f"<{size}{code}", body, offset)))
         offset += size * width
     _require(offset + metadata_size == len(body), "net file size does not match its header")
-    if design == MCTS_V3_DESIGN:
-        parameters = MctsNetParameters(**dict(zip(V3_TABLE_NAMES, tables, strict=True)))
+    if design in _TABLE_NAMES_BY_DESIGN:
+        parameters = MctsNetParameters(**dict(zip(_TABLE_NAMES_BY_DESIGN[design], tables,
+                                                  strict=True)))
     else:
         parameters = MctsNetParameters(*tables)
     validate_parameters(parameters)
@@ -500,6 +577,12 @@ def input_ranking_features(inputs: PositionInputs) -> tuple[int, ...]:
 
 def v3_value_logit(parameters: MctsNetParameters, inputs: PositionInputs) -> int:
     """Return mcts-v3's exact integer value logit (units of 2^-10), matching the engine."""
+    return v3_value_and_first_layer(parameters, inputs)[0]
+
+
+def v3_value_and_first_layer(parameters: MctsNetParameters,
+                             inputs: PositionInputs) -> tuple[int, list[int]]:
+    """Return mcts-v3's exact integer value logit and its first hidden layer (0 to 256)."""
     assert parameters.line_emb is not None and parameters.w1_line is not None
     assert parameters.w1_board is not None and parameters.b1_ply is not None
     assert parameters.w2 is not None and parameters.b2 is not None
@@ -537,7 +620,40 @@ def v3_value_logit(parameters: MctsNetParameters, inputs: PositionInputs) -> int
     out = parameters.b3[0] + sum(a2[k] * parameters.w3[k] for k in range(V3_HIDDEN2))
     logit_mlp = (out + 128) >> 8
     skip = (m * parameters.margin_slope[0] + 16) >> 5
-    return logit_mlp + skip
+    return logit_mlp + skip, a1
+
+
+def v4_policy_residual(parameters: MctsNetParameters, inputs: PositionInputs,
+                       a1: list[int]) -> dict[int, int]:
+    """Return what mcts-v4's policy residual adds to each legal square's logit, as the engine
+    computes it."""
+    assert parameters.policy_rows is not None
+    parts = policy_residual_parts(parameters)
+    base, context_weights, out = parts["base"], parts["context"], parts["out"]
+    context = []
+    for u in range(V4_POLICY_HIDDEN):
+        dot = sum(a1[k] * context_weights[u * V3_HIDDEN1 + k] for k in range(V3_HIDDEN1))
+        context.append(max(-V4_CONTEXT_LIMIT, min(V4_CONTEXT_LIMIT, (dot + 128) >> 8)))
+    phase = phase_of_ply(inputs.ply)
+    classes = square_classes()
+    line_classes = square_policy_line_classes(inputs.own_stones, inputs.opponent_stones)
+    residual = {}
+    for square, (own, opponent) in enumerate(zip(inputs.own_gains, inputs.opponent_gains,
+                                                 strict=True)):
+        if own is None or opponent is None:
+            continue
+        base_offset = (phase * SQUARE_CLASS_COUNT + classes[square]) * V4_POLICY_HIDDEN
+        total = 0
+        for u in range(V4_POLICY_HIDDEN):
+            rows = sum(parameters.policy_rows[item * V4_POLICY_HIDDEN + u]
+                       for item in line_classes[square])
+            pre = (base[base_offset + u] + context[u] + (rows << V4_ROW_SHIFT) +
+                   parts["own_gain"][u] * min(own, V4_GAIN_CAP) +
+                   parts["opponent_gain"][u] * min(opponent, V4_GAIN_CAP))
+            c = max(0, min(255, pre))
+            total += ((c * c) >> 8) * out[u]
+        residual[square] = (total + 128) >> 8
+    return residual
 
 
 def knot_bracket(knots: tuple[int, ...], ply: int) -> tuple[int, int, int, int]:
@@ -632,7 +748,11 @@ def integer_outputs(parameters: MctsNetParameters,
         if parameters.policy_line is not None:
             policy[square] += sum(parameters.policy_line[phase * POLICY_LINE_CLASS_COUNT + item]
                                   for item in line_classes[square])
-    if parameters.design == MCTS_V3_DESIGN:
+    if parameters.design == MCTS_V4_DESIGN:
+        value, a1 = v3_value_and_first_layer(parameters, inputs)
+        for square, residual in v4_policy_residual(parameters, inputs, a1).items():
+            policy[square] += residual
+    elif parameters.design == MCTS_V3_DESIGN:
         value = v3_value_logit(parameters, inputs)
     else:
         value = (parameters.value_intercept[inputs.ply] +
