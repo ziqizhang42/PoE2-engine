@@ -1311,7 +1311,7 @@ def fit_policy_residual(torch: Any, train_pack: dict[str, Any], validation_pack:
     model at the epoch of least validation loss, the gain scale, and each epoch's loss."""
     device = train_pack["weight"].device
     legal_own = train_pack["own"][train_pack["legal"]].float()
-    gain_scale = float(legal_own.std())
+    gain_scale = max(float(legal_own.std()), 1.0)
     torch.manual_seed(seed)
     if device.type == "cuda":
         torch.cuda.manual_seed_all(seed)

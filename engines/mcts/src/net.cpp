@@ -1824,11 +1824,28 @@ inline void add_policy_residual(const V4TablesType& v4, const std::int16_t* a1, 
 
   const v128_t zero = wasm_i16x8_splat(0);
   const v128_t top = wasm_i16x8_splat(255);
+  std::array<v128_t, 4> own_weights{};
+  std::array<v128_t, 4> opponent_weights{};
+  std::array<v128_t, 4> out{};
+  for (std::size_t q = 0; q < 4; ++q) {
+    const std::size_t offset = 8 * q;
+    own_weights[q] = wasm_v128_load(v4.own_gain.data() + offset);
+    opponent_weights[q] = wasm_v128_load(v4.opponent_gain.data() + offset);
+    out[q] = wasm_v128_load(v4.out.data() + offset);
+  }
   for (std::size_t i = 0; i < moves.size(); ++i) {
     const std::size_t sq = moves[i];
     const SquarePolicyLines& lines = kSquarePolicyLines[sq];
-    std::array<v128_t, 4> row_sum{zero, zero, zero, zero};
-    for (std::size_t k = 0; k < kPolicyLinesPerSquare; ++k) {
+    const std::int8_t* row0 = residual_row(v4, policy_lines, lines, 0);
+    const v128_t first0 = wasm_v128_load(row0);
+    const v128_t second0 = wasm_v128_load(row0 + 16);
+    std::array<v128_t, 4> row_sum{
+        wasm_i16x8_extend_low_i8x16(first0),
+        wasm_i16x8_extend_high_i8x16(first0),
+        wasm_i16x8_extend_low_i8x16(second0),
+        wasm_i16x8_extend_high_i8x16(second0),
+    };
+    for (std::size_t k = 1; k < kPolicyLinesPerSquare; ++k) {
       const std::int8_t* row = residual_row(v4, policy_lines, lines, k);
       const v128_t first = wasm_v128_load(row);
       const v128_t second = wasm_v128_load(row + 16);
@@ -1845,13 +1862,11 @@ inline void add_policy_residual(const V4TablesType& v4, const std::int16_t* a1, 
       const std::size_t offset = 8 * q;
       v128_t pre =
           wasm_i16x8_add(wasm_v128_load(base + offset), wasm_i16x8_shl(row_sum[q], kV4RowShift));
-      pre = wasm_i16x8_add(pre, wasm_i16x8_mul(wasm_v128_load(v4.own_gain.data() + offset), own));
-      pre = wasm_i16x8_add(
-          pre, wasm_i16x8_mul(wasm_v128_load(v4.opponent_gain.data() + offset), opponent));
+      pre = wasm_i16x8_add(pre, wasm_i16x8_mul(own_weights[q], own));
+      pre = wasm_i16x8_add(pre, wasm_i16x8_mul(opponent_weights[q], opponent));
       const v128_t c = wasm_i16x8_min(wasm_i16x8_max(pre, zero), top);
       const v128_t activation = wasm_u16x8_shr(wasm_i16x8_mul(c, c), 8);
-      sum = wasm_i32x4_add(
-          sum, wasm_i32x4_dot_i16x8(activation, wasm_v128_load(v4.out.data() + offset)));
+      sum = wasm_i32x4_add(sum, wasm_i32x4_dot_i16x8(activation, out[q]));
     }
     logits[i] += residual_logit(wasm_i32x4_extract_lane(sum, 0) + wasm_i32x4_extract_lane(sum, 1) +
                                 wasm_i32x4_extract_lane(sum, 2) + wasm_i32x4_extract_lane(sum, 3));
@@ -1914,6 +1929,21 @@ inline void add_policy_residual(const V4TablesType& v4, const std::int16_t* a1, 
 
   const __m128i zero = _mm_setzero_si128();
   const __m128i top = _mm_set1_epi16(255);
+  std::array<__m128i, 4> own_weights{};
+  std::array<__m128i, 4> opponent_weights{};
+  std::array<__m128i, 4> out{};
+  for (std::size_t q = 0; q < 4; ++q) {
+    const std::size_t offset = 8 * q;
+    own_weights[q] = load(v4.own_gain.data() + offset);
+    opponent_weights[q] = load(v4.opponent_gain.data() + offset);
+    out[q] = load(v4.out.data() + offset);
+  }
+#if defined(__SSE4_1__)
+  const auto widen_low = [](__m128i bytes) noexcept { return _mm_cvtepi8_epi16(bytes); };
+  const auto widen_high = [](__m128i bytes) noexcept {
+    return _mm_cvtepi8_epi16(_mm_srli_si128(bytes, 8));
+  };
+#else
   // Each byte lands in the upper half of a 16-bit lane, and the arithmetic shift extends its sign.
   const auto widen_low = [](__m128i bytes) noexcept {
     return _mm_srai_epi16(_mm_unpacklo_epi8(bytes, bytes), 8);
@@ -1921,11 +1951,20 @@ inline void add_policy_residual(const V4TablesType& v4, const std::int16_t* a1, 
   const auto widen_high = [](__m128i bytes) noexcept {
     return _mm_srai_epi16(_mm_unpackhi_epi8(bytes, bytes), 8);
   };
+#endif
   for (std::size_t i = 0; i < moves.size(); ++i) {
     const std::size_t sq = moves[i];
     const SquarePolicyLines& lines = kSquarePolicyLines[sq];
-    std::array<__m128i, 4> row_sum{zero, zero, zero, zero};
-    for (std::size_t k = 0; k < kPolicyLinesPerSquare; ++k) {
+    const std::int8_t* row0 = residual_row(v4, policy_lines, lines, 0);
+    const __m128i first0 = load(row0);
+    const __m128i second0 = load(row0 + 16);
+    std::array<__m128i, 4> row_sum{
+        widen_low(first0),
+        widen_high(first0),
+        widen_low(second0),
+        widen_high(second0),
+    };
+    for (std::size_t k = 1; k < kPolicyLinesPerSquare; ++k) {
       const std::int8_t* row = residual_row(v4, policy_lines, lines, k);
       const __m128i first = load(row);
       const __m128i second = load(row + 16);
@@ -1941,11 +1980,11 @@ inline void add_policy_residual(const V4TablesType& v4, const std::int16_t* a1, 
     for (std::size_t q = 0; q < 4; ++q) {
       const std::size_t offset = 8 * q;
       __m128i pre = _mm_add_epi16(load(base + offset), _mm_slli_epi16(row_sum[q], kV4RowShift));
-      pre = _mm_add_epi16(pre, _mm_mullo_epi16(load(v4.own_gain.data() + offset), own));
-      pre = _mm_add_epi16(pre, _mm_mullo_epi16(load(v4.opponent_gain.data() + offset), opponent));
+      pre = _mm_add_epi16(pre, _mm_mullo_epi16(own_weights[q], own));
+      pre = _mm_add_epi16(pre, _mm_mullo_epi16(opponent_weights[q], opponent));
       const __m128i c = _mm_min_epi16(_mm_max_epi16(pre, zero), top);
       const __m128i activation = _mm_srli_epi16(_mm_mullo_epi16(c, c), 8);
-      sum = _mm_add_epi32(sum, _mm_madd_epi16(activation, load(v4.out.data() + offset)));
+      sum = _mm_add_epi32(sum, _mm_madd_epi16(activation, out[q]));
     }
     sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0x4E));
     sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0xB1));

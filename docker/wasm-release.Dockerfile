@@ -17,6 +17,7 @@ COPY game ./game
 COPY models ./models
 COPY tests/fixtures/nets ./tests/fixtures/nets
 COPY tests/fixtures/mcts-nets/mcts-v3/reference.poe2net ./tests/fixtures/mcts-nets/mcts-v3/reference.poe2net
+COPY tests/fixtures/mcts-nets/mcts-v4/reference.poe2net ./tests/fixtures/mcts-nets/mcts-v4/reference.poe2net
 COPY wasm ./wasm
 
 RUN cmake --preset wasm-release \
