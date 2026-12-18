@@ -1,8 +1,34 @@
 # Changelog
 
-## Unreleased
+## 0.23.0 - 2026-12-18 · net run2/g000 · mcts net mcts9/g000
 
-### MCTS self-play
+PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`) now ships `mcts9/g000` (`6b77175860a9`), the first built-in net of the new `mcts-v4` exact-integer policy-residual design, and fixes an intermittent race in threaded PUCT backups. In its `mcts-training-gate` against `mcts5/g002` on shuffled `holdout-v3` at 7 points and 100 ms a move (one thread each), `mcts9/g000` scored **52.5%** (`149-130-97`, 376 games, 95% confidence sequence 50.3% to 55.0%, normalized Elo **+63**, `accept_alt`). Minimax, MCTS with random playouts, and earlier MCTS nets are unchanged, return 0.22.0's results, and search as fast natively and in Chromium 151 (Chromium minimax 0.986 to 1.000, random playouts 1.000, `mcts2/g000` 1.000 to 1.022); default PUCT with `mcts9/g000` searches 1.02 to 1.34 times 0.22.0's simulations a second on one thread natively (0.94 to 1.47 in Chromium 151) and 1.00 to 1.09 on four threads natively (1.00 to 1.24 in Chromium 151) ([research log](docs/research-log.md), 2026-12-18).
+
+### MCTS engine
+
+- Built-in MCTS net updated from `mcts5/g002` (`27d65796ad15`, `mcts-v3`) to `mcts9/g000`
+  (`6b77175860a9`, `mcts-v4`), and added at the top of the browser package's `mctsNets`.
+- A new MCTS net design, `mcts-v4`: `mcts-v3`'s value and linear policy, plus a policy residual of
+  one layer of 32 SCReLU units over each move's marked line patterns (int8 rows of 32, one per
+  marked pattern), its square class and phase, its two gains capped at 64, and a context from the
+  value net's 64 first-layer activations; 179,721 weights, ~252 KB. Its pre-activations are proven
+  to fit 16 bits for any net the engine accepts, and AVX2, SSE2, WebAssembly `simd128`, portable
+  C++, and Python give bit-for-bit identical integers ([docs/mcts.md](docs/mcts.md#mcts-v4)). MCTS
+  recipes and `poe2_training.mcts_training` train it (`design = "mcts-v4"`,
+  [docs/mcts-training.md](docs/mcts-training.md)). Searches with the earlier designs return the
+  same results at the same speed, and minimax is unchanged; `poe2_mcts_infer` now evaluates each
+  design in a function of its own, which takes `mcts-v0` to `mcts-v3` between 4% less and 1% more
+  time a position.
+- PUCT on threads (`poe2_mcts --threads`) could leave an edge's win sum one result behind its
+  child's: when the child's sum dipped and came back, the thread that brought it back found the
+  edge already equal and did not write it, and a thread that had read the dip then stored it.
+  The graph check of the threaded tests caught it in about one run in fifteen, and it stopped
+  `mcts8`'s first gate at its build's tests. A thread that writes an edge now reads the child
+  again and writes until the two agree; the test passed 1,000 runs in a row. One thread searches
+  as before (gates, self-play, and the browser package), four threads as fast, and two threads
+  about 1% slower.
+
+### MCTS self-play and training
 
 - `poe2_mcts_data` gains KataGo-style self-play settings, each off by default and named in a
   corpus's settings only when on, so corpora, commands, and the fingerprints of the earlier recipes
@@ -31,36 +57,10 @@
     `--late-temperature-positions close` to keep decided positions on their most-visited move), so
     that games that meet need not stay together.
 - MCTS recipes take the same settings under `[defaults.selfplay]`
-  ([docs/mcts-training.md](docs/mcts-training.md#recipes)); `mcts6` uses the first four.
+  ([docs/mcts-training.md](docs/mcts-training.md#recipes)).
 - `mcts-v3` and `mcts-v4` training accepts `--value-root-weight` (`value_root_weight` under
   `[defaults.training]`, 0 by default) to blend each position's teacher `root_value` with its
   game outcome `(1 - w) * result + w * root_value` during value training.
-- Normal play by `poe2_mcts`, `poe2_minimax`, and the browser package is unchanged.
-
-### MCTS engine
-
-- Built-in MCTS net updated from `mcts5/g002` (`27d65796ad15`, `mcts-v3`) to `mcts9/g000`
-  (`6b77175860a9`, `mcts-v4`), which beat `mcts5/g002` at 52.5% (+63.1 normalized Elo, 376 games
-  on `holdout-v3` at 7 points, 100 ms a move), and added to the browser package's `mctsNets`.
-- A new MCTS net design, `mcts-v4`: `mcts-v3`'s value and linear policy, plus a policy residual of
-  one layer of 32 SCReLU units over each move's marked line patterns (int8 rows of 32, one per
-  marked pattern), its square class and phase, its two gains capped at 64, and a context from the
-  value net's 64 first-layer activations; 179,721 weights, ~252 KB. Its pre-activations are proven
-  to fit 16 bits for any net the engine accepts, and AVX2, SSE2, WebAssembly `simd128`, portable
-  C++, and Python give bit-for-bit identical integers ([docs/mcts.md](docs/mcts.md#mcts-v4)). MCTS
-  recipes and `poe2_training.mcts_training` train it (`design = "mcts-v4"`,
-  [docs/mcts-training.md](docs/mcts-training.md)). Searches with the earlier designs return the
-  same results at the same speed, and minimax is unchanged; `poe2_mcts_infer` now evaluates each
-  design in a function of its own, which takes `mcts-v0` to `mcts-v3` between 4% less and 1% more
-  time a position.
-- PUCT on threads (`poe2_mcts --threads`) could leave an edge's win sum one result behind its
-  child's: when the child's sum dipped and came back, the thread that brought it back found the
-  edge already equal and did not write it, and a thread that had read the dip then stored it.
-  The graph check of the threaded tests caught it in about one run in fifteen, and it stopped
-  `mcts8`'s first gate at its build's tests. A thread that writes an edge now reads the child
-  again and writes until the two agree; the test passed 1,000 runs in a row. One thread searches
-  as before (gates, self-play, and the browser package), four threads as fast, and two threads
-  about 1% slower.
 
 ## 0.22.0 - 2026-12-17 · net run2/g000 · mcts net mcts5/g002
 
