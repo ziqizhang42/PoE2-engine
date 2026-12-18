@@ -506,19 +506,19 @@ struct PuctNodeShape {
   static constexpr std::uint8_t kSortedBit = 1U << 0U;
   static constexpr std::uint8_t kDirty0Bit = 1U << 1U;
   static constexpr std::uint8_t kDirty1Bit = 1U << 2U;
+  static constexpr std::uint8_t kCompactBit = 1U << 3U;
 
   // The simulations that ended in a known draw: a finished game whose final margin after the
   // handicap is 0.
   std::uint32_t draws = 0;
-  // The first of the position's edges, which lie together from it, one for each empty square;
-  // kNoNode before the position has them.
+  // The position's first stored edge, or kNoNode before expansion.
   std::uint32_t first_edge = kNoNode;
   // On one thread, the second edge linked to this node when it has two parents, so a backup
   // through one marks the other dirty without the other polling on every selection.
   std::uint32_t second_parent = kNoNode;
   // The stones on the board (read-only after creation).
   std::uint8_t ply_value = 0;
-  // Bit 0: edges after the first are sorted. Bits 1-2: first/second parent marked dirty (1T).
+  // On one thread a compact list has its highest-prior moves in sorted order.
   std::uint8_t flags = 0;
   // The edges that lead to a node.
   std::uint8_t children = 0;
@@ -575,7 +575,7 @@ struct PuctGraph {
   [[nodiscard]] std::uint32_t node_count() const noexcept {
     return static_cast<std::uint32_t>(allocation);
   }
-  // The lowest edge in use: the room left lies between the nodes and it.
+  // The lower edge of the space charged to lists, as if each held every move.
   [[nodiscard]] std::uint32_t edge_low() const noexcept {
     return static_cast<std::uint32_t>(allocation >> 32U);
   }
@@ -606,10 +606,17 @@ struct PuctGraph {
   std::uint32_t edge_capacity;
   std::uint64_t generation = 0;
   std::uint32_t root = 0;
-  // The nodes in the low 32 bits and the lowest edge in use in the high 32, in one word so that
+  // The node count in the low 32 bits and the charged boundary in the high 32, so that
   // threads take room for either at once and see the same room left. On a cache line of its own,
   // as Nodes::size_ is.
   alignas(64) std::uint64_t allocation = 0;
+
+  // Single-thread lists start at or above the charged boundary. Zero for the full
+  // lists shared by multiple threads, which take their space through allocation.
+  std::uint32_t packed_low = 0;
+  [[nodiscard]] std::uint32_t physical_low() const noexcept {
+    return packed_low == 0 ? edge_low() : packed_low;
+  }
 };
 
 // Searches with PUCT until the budget is spent, judging games against the handicap, on the

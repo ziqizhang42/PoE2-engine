@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- PUCT spends less time finding the positions to keep between turns. A one-thread search at a
-  fixed number of visits keeps the same results, including when the graph fills and is pruned.
+- PUCT finds the positions to keep between turns faster. On one thread it also stores shorter
+  move lists until a search needs more moves. The same memory budget and visit count give the
+  same results, including when the graph fills and is pruned.
 - Fixed a C++ PUCT reuse bug. Continuing `search_explored` with `search` at the same root could
   attach a move to another move's child and visits. Self-play and ordinary matches avoid this
   sequence.

@@ -2,6 +2,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -432,6 +433,29 @@ class NodeMarks final {
   std::uint32_t size_ = 0;
 };
 
+constexpr std::uint32_t kPrefix = 4;
+constexpr std::uint8_t kCompact = PuctNodeShape::kCompactBit;
+// Only a list header uses this marker. Its old prefix is skipped during packing.
+constexpr std::uint8_t kObsolete = 3;
+
+[[nodiscard]] std::uint32_t stored_edge_count(const PuctNodeShape& node) noexcept {
+  return (node.flags & kCompact) != 0 ? kPrefix : node.edge_count();
+}
+
+// A larger key wins. Non-negative finite floats sort in the order of their bits.
+[[nodiscard]] std::uint64_t move_key(float prior, std::uint8_t move) noexcept {
+  return (static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(prior)) << 8U) |
+         static_cast<std::uint64_t>(kCellCount - 1 - move);
+}
+
+[[nodiscard]] float key_prior(std::uint64_t key) noexcept {
+  return std::bit_cast<float>(static_cast<std::uint32_t>(key >> 8U));
+}
+
+[[nodiscard]] std::uint8_t key_move(std::uint64_t key) noexcept {
+  return static_cast<std::uint8_t>(kCellCount - 1 - static_cast<int>(key & 0xFFU));
+}
+
 class PuctSearch final {
  public:
   // Continues the graph of the previous root if it holds the root, and otherwise starts a new one.
@@ -509,8 +533,11 @@ class PuctSearch final {
         judgement = judge_and_expand(node, bits, mover, ply);
         break;
       }
-      const std::uint32_t edge_index =
+      std::uint32_t edge_index =
           Explore && depth == 0 ? select_explored_root_edge() : select_edge(node);
+      if ((current.flags & kCompact) != 0 && edge_index + 1 == current.first_edge + kPrefix) {
+        edge_index = materialize(node, bits, mover, ply, path, depth);
+      }
       PuctEdge& edge = edges_[edge_index];
       std::uint32_t child = edge.child;
       const Bitboard stone = Bitboard{1} << edge.move;
@@ -802,7 +829,8 @@ class PuctSearch final {
     return fits(graph_.allocation, edges) && graph_.node_count() + 1 <= graph_.layout.node_limit;
   }
 
-  // Takes the places of `count` edges below the lowest in use; the caller has checked the room.
+  // Reserves a full list, including when only its leading moves are stored. The
+  // returned index is the actual location only for the threaded search.
   [[nodiscard]] std::uint32_t claim_edges(std::uint32_t count) noexcept {
     const std::uint32_t first = graph_.edge_low() - count;
     graph_.set_allocation(graph_.node_count(), first);
@@ -944,6 +972,7 @@ class PuctSearch final {
 
   void start_graph(const PositionKey& key, int ply) {
     graph_.set_allocation(0, graph_.edge_capacity);
+    graph_.packed_low = options_.threads == 1 ? graph_.edge_capacity : 0;
     next_generation();
     graph_.root = claim_node();
     write_node(graph_.root, key, ply);
@@ -1075,9 +1104,13 @@ class PuctSearch final {
     net_.evaluate_leaf(bits[0], bits[1], player_of(mover), ply, handicap_half_points_, expand,
                        eval);
     if (expand) {
-      const std::uint32_t first = claim_edges(count + 1);
-      add_edges_unsorted(node, eval, first);
-      shape(node).first_edge = first;
+      static_cast<void>(claim_edges(count + 1));
+      if (node == graph_.root || count <= kPrefix || !add_compact(node, eval)) {
+        graph_.packed_low -= count + 1;
+        const auto first = graph_.packed_low;
+        add_edges_unsorted(node, eval, first);
+        shape(node).first_edge = first;
+      }
     }
     return judge_by_value(eval.value_logit, player_of(mover));
   }
@@ -1127,6 +1160,122 @@ class PuctSearch final {
     return Judgement{.player_one_win = side_to_move == Player::kOne ? chance : 1.0 - chance};
   }
 
+  // A compact list ends in an unvisited move for which selection can stop. Its
+  // predecessors use exactly the same order and prior bits as the full list.
+  [[nodiscard]] bool add_compact(std::uint32_t node, const LeafEvaluation& eval) {
+    std::array<std::uint64_t, kPrefix> leading{};
+    for (std::uint32_t j = 0; j < eval.move_count; ++j) {
+      auto carry = move_key(eval.priors[j], eval.moves[j]);
+      for (auto& slot : leading) {
+        const auto previous = slot;
+        slot = std::max(previous, carry);
+        carry = std::min(previous, carry);
+      }
+    }
+    if (options_.puct * key_prior(leading.back()) <= kStrictPriorMargin) {
+      return false;
+    }
+    graph_.packed_low -= kPrefix + 1;
+    const auto first = graph_.packed_low;
+    write_sorted_edges(node, first, leading);
+    // In a header, the offset counts omitted moves for the next compaction.
+    edges_[first + kPrefix].header_offset = static_cast<std::uint8_t>(eval.move_count - kPrefix);
+    shape(node).flags |= kCompact | PuctNodeShape::kSortedBit;
+    shape(node).first_edge = first;
+    return true;
+  }
+
+  void move_parent(std::uint32_t child, std::uint32_t from, std::uint32_t to) noexcept {
+    if (child == kNoNode) {
+      return;
+    }
+    auto& target = record(child);
+    if (target.first_parent() == from) {
+      target.parents =
+          target.parent_count() | (std::uint64_t{to} << PuctNodeRecord::kFirstParentShift);
+    } else if (target.parent_count() >= 2 && shape(child).second_parent == from) {
+      shape(child).second_parent = to;
+    }
+  }
+
+  // Each expansion abandons a prefix. If that would push physical space over the
+  // full-list charge, pack only the live lists, omitting the prefix being replaced.
+  // Node indices, search state, edge order within a list and sync bits all survive.
+  [[gnu::noinline]] void sweep_lists(Path& path, std::size_t depth, std::uint32_t omit) {
+    // A shared child's other parent can move into the very slot we are vacating.
+    // Detach the saved prefix until it has a new address.
+    for (std::uint32_t j = 0; j < kPrefix; ++j) {
+      move_parent(edges_[omit + j].child, omit + j, kNoNode);
+    }
+    for (std::size_t i = 0; i < depth; ++i) {
+      path.edges[i] -= shape(path.nodes[i]).first_edge;
+    }
+    std::uint32_t low = graph_.edge_capacity;
+    for (auto top = low; top > graph_.packed_low;) {
+      const auto header = edges_[top - 1];
+      const auto length = static_cast<std::uint32_t>(header.move) + 1;
+      top -= length;
+      if (header.shared == kObsolete || top == omit) {
+        continue;
+      }
+      low -= length;
+      if (low != top) {
+        std::memmove(static_cast<void*>(&edges_[low]), &edges_[top], length * sizeof(PuctEdge));
+        shape(header.child).first_edge = low;
+        for (std::uint32_t j = 0; j < header.move; ++j) {
+          move_parent(edges_[low + j].child, top + j, low + j);
+        }
+      }
+    }
+    for (std::size_t i = 0; i < depth; ++i) {
+      path.edges[i] += shape(path.nodes[i]).first_edge;
+    }
+    graph_.packed_low = low;
+  }
+
+  // Recreate the remaining priors before taking the final stored move. Its selection
+  // has not changed the path yet, so moving this list cannot invalidate an earlier
+  // edge on the path. A pointer to the list may also be held by a shared child.
+  [[gnu::noinline]] std::uint32_t materialize(std::uint32_t node,
+                                              const std::array<Bitboard, 2>& bits, int mover,
+                                              int ply, Path& path, std::size_t depth) {
+    auto& owner = shape(node);
+    const auto old = owner.first_edge;
+    const auto count = owner.edge_count();
+    LeafEvaluation eval;
+    net_.evaluate_leaf(bits[0], bits[1], player_of(mover), ply, handicap_half_points_, true, eval);
+    const bool sweep = graph_.packed_low - graph_.edge_low() < count + 1;
+    std::array<PuctEdge, kPrefix + 1> saved;
+    const PuctEdge* prefix = &edges_[old];
+    if (sweep) [[unlikely]] {
+      std::copy_n(prefix, saved.size(), saved.begin());
+      prefix = saved.data();
+      sweep_lists(path, depth, old);
+    } else {
+      edges_[old + kPrefix].shared = kObsolete;
+    }
+    assert(graph_.packed_low - graph_.edge_low() >= count + 1);
+    graph_.packed_low -= count + 1;
+    const auto first = graph_.packed_low;
+    add_edges_sorted(node, eval, first);
+    for (std::uint32_t j = 0; j < kPrefix; ++j) {
+      auto& edge = edges_[first + j];
+      assert(edge.move == prefix[j].move && edge.prior == prefix[j].prior);
+      edge = prefix[j];
+      edge.header_offset = static_cast<std::uint8_t>(count - j);
+      move_parent(edge.child, sweep ? kNoNode : old + j, first + j);
+    }
+    edges_[first + count].visits = prefix[kPrefix].visits;
+    owner.flags &= ~kCompact;
+    owner.first_edge = first;
+    if (sweep) {
+      best_edge_ = most_visited_edge(graph_.root);
+    } else if (node == graph_.root && best_edge_ != kNoNode) {
+      best_edge_ = first + (best_edge_ - old);
+    }
+    return first + kPrefix - 1;
+  }
+
   // Writes a position's edges from `first`, in the order of the net's moves, then their header,
   // and swaps the highest-prior edge (the lower square on a tie) to the front. The others are
   // sorted when the node is next selected.
@@ -1154,23 +1303,24 @@ class PuctSearch final {
   }
 
   // Writes a position's edges from `first` in order of descending prior and ascending square.
-  // Priors are non-negative finite floats, whose IEEE-754 bit patterns have the same order.
   void add_edges_sorted(std::uint32_t node, const LeafEvaluation& eval, std::uint32_t first) {
     const auto count = static_cast<std::uint32_t>(eval.move_count);
     std::array<std::uint64_t, kCellCount> ordered;
     for (std::uint32_t index = 0; index < count; ++index) {
-      ordered[index] =
-          (static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(eval.priors[index])) << 8U) |
-          static_cast<std::uint64_t>(kCellCount - 1 - eval.moves[index]);
+      ordered[index] = move_key(eval.priors[index], eval.moves[index]);
     }
     std::sort(ordered.begin(), ordered.begin() + count, std::greater<>{});
+    write_sorted_edges(node, first, std::span{ordered}.first(count));
+  }
+
+  void write_sorted_edges(std::uint32_t node, std::uint32_t first,
+                          std::span<const std::uint64_t> ordered) noexcept {
+    const auto count = static_cast<std::uint32_t>(ordered.size());
     for (std::uint32_t index = 0; index < count; ++index) {
-      std::construct_at(
-          &edges_[first + index],
-          PuctEdge{.prior = std::bit_cast<float>(static_cast<std::uint32_t>(ordered[index] >> 8U)),
-                   .move = static_cast<std::uint8_t>(kCellCount - 1 -
-                                                     static_cast<int>(ordered[index] & 0xFFU)),
-                   .header_offset = static_cast<std::uint8_t>(count - index)});
+      std::construct_at(&edges_[first + index],
+                        PuctEdge{.prior = key_prior(ordered[index]),
+                                 .move = key_move(ordered[index]),
+                                 .header_offset = static_cast<std::uint8_t>(count - index)});
     }
     write_header(node, first, count);
   }
@@ -1189,14 +1339,13 @@ class PuctSearch final {
     std::array<std::uint64_t, kCellCount> keys;
     for (std::uint32_t index = 0; index < count; ++index) {
       const PuctEdge& edge = edges_[start + index];
-      keys[index] = (static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(edge.prior)) << 8U) |
-                    static_cast<std::uint64_t>(kCellCount - 1 - edge.move);
+      keys[index] = move_key(edge.prior, edge.move);
     }
     std::sort(keys.begin(), keys.begin() + count, std::greater<>{});
     for (std::uint32_t index = 0; index < count; ++index) {
       PuctEdge& edge = edges_[start + index];
-      edge.prior = std::bit_cast<float>(static_cast<std::uint32_t>(keys[index] >> 8U));
-      edge.move = static_cast<std::uint8_t>(kCellCount - 1 - static_cast<int>(keys[index] & 0xFFU));
+      edge.prior = key_prior(keys[index]);
+      edge.move = key_move(keys[index]);
     }
   }
 
@@ -1271,7 +1420,7 @@ class PuctSearch final {
     PuctNodeShape& node = shape(parent_index);
     PuctNodeStats& parent = stats(parent_index);
     const std::uint32_t first = node.first_edge;
-    const std::uint32_t end = first + node.edge_count();
+    const std::uint32_t end = first + stored_edge_count(node);
     if (!node.sorted()) {
       const PuctEdge& first_edge = edges_[first];
       if (options_.puct * static_cast<double>(first_edge.prior) > kStrictPriorMargin) [[likely]] {
@@ -1438,7 +1587,7 @@ class PuctSearch final {
       if (edge_visits == 1) [[unlikely]] {
         PuctNodeShape& ps = shape(parent);
         if (edge_index == ps.first_edge + ps.visited_prefix) {
-          const std::uint32_t edge_count = ps.edge_count();
+          const std::uint32_t edge_count = stored_edge_count(ps);
           std::uint32_t vp = ps.visited_prefix + 1;
           while (vp < edge_count && edges_[ps.first_edge + vp].visits != 0) {
             ++vp;
@@ -1589,7 +1738,7 @@ class PuctSearch final {
   }
 
   [[nodiscard]] std::uint32_t edge_count_now(std::uint32_t node) const noexcept {
-    return shape(node).edge_count();
+    return options_.threads == 1 ? stored_edge_count(shape(node)) : shape(node).edge_count();
   }
 
   [[nodiscard]] std::uint32_t child_now(const PuctEdge& edge) const noexcept {
@@ -1655,7 +1804,7 @@ class PuctSearch final {
     owner.first_edge = kNoNode;
     owner.children = 0;
     owner.visited_prefix = 0;
-    owner.flags &= ~PuctNodeShape::kSortedBit;
+    owner.flags &= ~(PuctNodeShape::kSortedBit | kCompact);
     record(node).base_win_sum = stats(node).win_sum;
     return freed;
   }
@@ -1667,7 +1816,7 @@ class PuctSearch final {
     if (owner.first_edge == kNoNode || left == 0) {
       return;
     }
-    const std::uint32_t end = owner.first_edge + owner.edge_count();
+    const std::uint32_t end = owner.first_edge + stored_edge_count(owner);
     for (std::uint32_t index = owner.first_edge; index < end; ++index) {
       const std::uint32_t child = edges_[index].child;
       if (child != kNoNode) {
@@ -1897,7 +2046,8 @@ class PuctSearch final {
     // is kept and names them. Each position's edges are linked to their children as they move,
     // while they are in the cache.
     std::uint32_t low = graph_.edge_capacity;
-    for (std::uint32_t top = graph_.edge_capacity; top > graph_.edge_low();) {
+    std::uint32_t charged = graph_.edge_capacity;
+    for (std::uint32_t top = graph_.edge_capacity; top > graph_.physical_low();) {
       const PuctEdge& header = edges_[top - 1];
       const std::uint32_t owner = header.child;
       const std::uint32_t count = header.move;
@@ -1906,6 +2056,7 @@ class PuctSearch final {
       if (!kept.kept(owner) || shape(owner).first_edge != first) {
         continue;
       }
+      charged -= count + 1 + header.header_offset;
       low -= count + 1;
       if (low != first) {
         std::memmove(static_cast<void*>(&edges_[low]), &edges_[first],
@@ -1925,7 +2076,10 @@ class PuctSearch final {
         }
       }
     }
-    graph_.set_allocation(kept.size(), low);
+    graph_.set_allocation(kept.size(), charged);
+    if (graph_.packed_low != 0) {
+      graph_.packed_low = low;
+    }
     graph_.root = kept.new_index(root);
     if (best_edge_ != kNoNode) {
       best_edge_ = most_visited_edge(graph_.root);
@@ -2005,12 +2159,15 @@ ExploredSearchResult search_puct_explored(PuctGraph& graph, const SearchOptions&
 PuctGraphReport check_puct_graph(const PuctGraph& graph) {
   PuctGraphReport report;
   const std::uint32_t node_count = graph.node_count();
-  const std::uint32_t low = graph.edge_low();
+  const std::uint32_t low = graph.physical_low();
   const PuctEdge* edges = graph.edges;
   report.nodes = node_count;
-  report.arena_bytes_used =
-      (static_cast<std::size_t>(node_count) * PuctLayout::kBytesPerNode) +
-      (static_cast<std::size_t>(graph.edge_capacity - low) * sizeof(PuctEdge));
+  const auto occupied = [&](std::uint32_t first) {
+    return (static_cast<std::size_t>(node_count) * PuctLayout::kBytesPerNode) +
+           (static_cast<std::size_t>(graph.edge_capacity - first) * sizeof(PuctEdge));
+  };
+  report.arena_bytes_used = occupied(graph.edge_low());
+  report.arena_bytes_stored = occupied(low);
   const auto fail = [&report](const std::string& what) {
     if (report.failure.empty()) {
       report.failure = what;
@@ -2019,8 +2176,8 @@ PuctGraphReport check_puct_graph(const PuctGraph& graph) {
   if (node_count == 0) {
     return report;
   }
-  if (node_count > graph.layout.node_limit || node_edges(node_count) > low ||
-      low > graph.edge_capacity) {
+  if (node_count > graph.layout.node_limit || node_edges(node_count) > graph.edge_low() ||
+      graph.edge_low() > low || low > graph.edge_capacity) {
     fail("the nodes and edges overrun the arena");
     return report;
   }
@@ -2033,6 +2190,7 @@ PuctGraphReport check_puct_graph(const PuctGraph& graph) {
   std::vector<std::uint64_t> edge_visits(node_count, 0);
   std::vector<std::int64_t> edge_shares(node_count, 0);
   std::vector<std::uint8_t> owned(node_count, 0);
+  std::uint64_t charged = 0;
   for (std::uint32_t top = graph.edge_capacity; top > low;) {
     const PuctEdge& header = edges[top - 1];
     const std::uint32_t count = header.move;
@@ -2045,9 +2203,23 @@ PuctGraphReport check_puct_graph(const PuctGraph& graph) {
     const std::uint32_t owner = header.child;
     const PuctNodeShape& shape = graph.shape(owner);
     const PositionKey& key = graph.record(owner).key;
-    if (shape.first_edge != first || shape.edge_count() != count || owned[owner]++ != 0) {
+    if (header.shared == kObsolete) {
+      if (shape.first_edge == first || count != kPrefix) {
+        fail("an obsolete move list is still in use");
+      }
+      continue;
+    }
+    charged += shape.edge_count() + 1;
+    if (count + header.header_offset != shape.edge_count()) {
+      fail("the move list has the wrong memory charge");
+    }
+    if (shape.first_edge != first || stored_edge_count(shape) != count || owned[owner]++ != 0) {
       fail("node " + std::to_string(owner) + " does not own its edges");
       continue;
+    }
+    if ((shape.flags & kCompact) != 0 &&
+        (!shape.sorted() || header.header_offset == 0 || edges[first + kPrefix - 1].visits != 0)) {
+      fail("a compact list has no unvisited move before its omitted tail");
     }
     ++report.expanded;
     Bitboard seen = 0;
@@ -2071,6 +2243,16 @@ PuctGraphReport check_puct_graph(const PuctGraph& graph) {
       }
       ++children;
       ++parents[edge.child];
+      const auto& child_record = graph.record(edge.child);
+      if (graph.packed_low != 0 && child_record.parent_count() == 2) {
+        const auto& child_shape = graph.shape(edge.child);
+        const bool is_first = child_record.first_parent() == index;
+        const auto dirty = is_first ? PuctNodeShape::kDirty0Bit : PuctNodeShape::kDirty1Bit;
+        if ((!is_first && child_shape.second_parent != index) ||
+            ((child_shape.flags & dirty) != 0) != (edge.shared == 1)) {
+          fail("a shared child and its parent disagree on the edge or its sync state");
+        }
+      }
       const Player mover = position_key_side_to_move(key);
       const Bitboard player_one =
           position_key_bits(key, Player::kOne) | (mover == Player::kOne ? stone : Bitboard{0});
@@ -2096,6 +2278,9 @@ PuctGraphReport check_puct_graph(const PuctGraph& graph) {
     }
   }
 
+  if (charged + graph.edge_low() != graph.edge_capacity) {
+    fail("the move lists and the arena disagree on the memory charged");
+  }
   std::uint64_t in_table = 0;
   for (std::size_t slot = 0; slot < graph.layout.slots; ++slot) {
     if ((graph.slots[slot] >> kSlotGenerationShift) == graph.generation) {
@@ -2118,7 +2303,9 @@ PuctGraphReport check_puct_graph(const PuctGraph& graph) {
     if (record.parent_count() != parents[index]) {
       fail(name + " counts its parents wrong");
     }
-    if (parents[index] >= 1 && edges[record.first_parent()].child != index) {
+    if (parents[index] >= 1 &&
+        (record.first_parent() < low || record.first_parent() >= graph.edge_capacity ||
+         edges[record.first_parent()].child != index)) {
       fail(name + " names a first parent that does not lead to it");
     }
     if (parents[index] >= 2) {

@@ -110,9 +110,9 @@ build/release/engines/mcts/poe2_mcts --net <file>
    yet visited counts its position's mean, for the player choosing, less the first-play reduction
    (`--first-play-reduction`, 0.2 by default, 0 through 0.21.0); among equal values the lower
    square index wins.
-2. **Judge and expand.** A full board is scored exactly: 1, 0, or a half. Any other position is
-   judged by the net's value, and the first time it is reached its moves are added, every legal
-   move at once, each with the net's prior, if the graph has room for all of them.
+2. **Judge and expand.** A full board scores 1, 0 or a half. For any other position the net
+   gives a value. If the graph has room, the search also gets a prior for every legal move.
+   On one thread it can defer storing some moves until it needs them ([Memory](#memory)).
 3. **Back up** through every move on the way down.
 
 PUCT searches a graph, not a tree: a position has one node however many orders of moves reach it,
@@ -230,9 +230,23 @@ PUCT's graph divides its memory between a table and an arena. The table has a wo
 bytes, rounded down to a power of two (2,097,152 words, 16 MiB, in 256 MiB), and finds a node by
 its position; the arena, the rest, holds nodes of 64 bytes from its bottom and each position's
 edges, 32 bytes each and one more for a header, from its top. So that a lookup stays short, a graph
-holds at most 65% as many nodes as the table has words: 1,363,148 in 256 MiB. A simulation adds
-one position and its moves, about 45 edges early in the game, about 1.5 KB, so with the built-in
-net the default 256 MiB fills after about 160,000 simulations, a third of a second.
+holds at most 65% as many nodes as the table has words (1,363,148 in 256 MiB). Each new position
+is charged for its node and a full list of legal moves with a header, about 1.5 KB early in the
+game. The default 256 MiB budget lasts about 160,000 simulations with the built-in net.
+
+On one thread, a newly expanded position below the root can start with just its four highest
+priors, breaking ties by square. Unvisited moves have the same first-play value, so selection
+can stop at the best unvisited prior. If the fourth prior is too small for that shortcut to be
+safe under rounding, the search stores all moves. Before taking the fourth move it asks the net
+for the full list again, keeping the visits and child links of the moves already tried. A new
+root and a search on multiple threads start with full lists. A reused root can inherit a short
+list.
+
+The shorter lists reduce writes and the amount of data moved between turns. They leave the
+pruning budget unchanged. If expanding a list would exceed the space charged so far, the
+search packs the live lists together in place, discarding obsolete copies without pruning.
+In the C++ graph check, `arena_bytes_used` gives the charge and `arena_bytes_stored` the space
+occupied, including obsolete lists. Both exclude the table.
 
 A PUCT graph is pruned before a simulation that starts with room for less than one simulation's (a
 node and the empty board's 49 edges with their header), or with the most nodes less one. The

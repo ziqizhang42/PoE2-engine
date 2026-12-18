@@ -646,7 +646,9 @@ TEST_CASE("mcts with puct prunes only when the room left might not hold a simula
   // What the graph holds before the last simulation.
   Search before_last{puct()};
   (void)before_last.search(position, EngineLimits{.nodes = kSimulations - 1});
-  const std::size_t used = before_last.check_graph().arena_bytes_used;
+  const auto report = before_last.check_graph();
+  const std::size_t used = report.arena_bytes_used;
+  REQUIRE(report.arena_bytes_stored < used);
 
   const std::size_t enough = budget_for_arena(used + PuctLayout::kSimulationBytes);
   const std::size_t short_of_it = enough - PuctLayout::kBytesPerNode;
@@ -1133,11 +1135,35 @@ void require_sound_graph(const Search& search, const SearchResult& result) {
   REQUIRE(report.nodes == result.tree_nodes);
   REQUIRE(report.nodes <= search.node_capacity());
   REQUIRE(report.expanded <= report.nodes);
+  REQUIRE(report.arena_bytes_stored <= report.arena_bytes_used);
   REQUIRE(report.arena_bytes_used <= search.tree_storage_bytes());
   REQUIRE(report.largest_win_error < 1e-9);
 }
 
 }  // namespace
+
+TEST_CASE("mcts packs move lists on the current path without pruning a shared child",
+          "[mcts][search][puct][reuse]") {
+  // With the reference net, visit 1029 opens a list while another parent of a
+  // shared child moves into its old slot. The simulation adds no new position.
+  const Position position = random_position(22, poe2::kCellCount - 7);
+  SearchOptions options = puct();
+  options.tree_reuse = true;
+  Search search{options};
+  const auto first = search.search(position, EngineLimits{.nodes = 1028});
+  require_sound_graph(search, first);
+  const auto before = search.check_graph();
+  const auto next = search.search(position, EngineLimits{.nodes = 1029});
+  REQUIRE(next.reused_visits == 1028);
+  REQUIRE(next.simulations == 1);
+  REQUIRE(next.prunings == 0);
+  require_sound_graph(search, next);
+  const auto after = search.check_graph();
+  REQUIRE(after.transpositions > before.transpositions);
+  REQUIRE(after.arena_bytes_used == before.arena_bytes_used);
+  REQUIRE(after.arena_bytes_stored < before.arena_bytes_stored);
+  require_sound_graph(search, search.search(position, EngineLimits{.nodes = 2000}));
+}
 
 TEST_CASE("mcts with puct keeps one node for a position that several lines reach",
           "[mcts][search][puct]") {

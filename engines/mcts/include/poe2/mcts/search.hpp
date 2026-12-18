@@ -53,7 +53,7 @@ enum class Value : std::uint8_t {
 enum class Selection : std::uint8_t {
   // UCB1 over the children tried so far, one untried move added per visit.
   kUcb1,
-  // PUCT over every child, created at once with the priors of an MCTS net.
+  // PUCT considers every legal move using the priors of an MCTS net.
   kPuct,
 };
 
@@ -208,8 +208,10 @@ struct PuctLayout {
 // What Search::check_graph() finds in a PUCT search's graph between searches.
 struct PuctGraphReport {
   std::size_t nodes = 0;
-  // The bytes of the arena its nodes and edges take.
+  // The bytes charged to the search budget, counting full move lists.
   std::size_t arena_bytes_used = 0;
+  // The arena space occupied by nodes and lists, obsolete prefixes included.
+  std::size_t arena_bytes_stored = 0;
   // The nodes with edges.
   std::size_t expanded = 0;
   // The nodes with two parents or more.
