@@ -267,6 +267,10 @@ simulations of the analysis before it ([research log](research-log.md), 2026-12-
 
 PUCT finds the new position in its table, whatever the order of the moves to it, removes the
 positions it does not lead to, and moves the rest together as a pruning does ([Memory](#memory)).
+To find what to keep, it scans nodes in allocation order, starting at the new root. Most children
+come after their parents, so the search can fetch the next nodes' moves in advance. When a
+transposition first leads to a node the scan has passed, the search follows its moves immediately
+until it reaches already marked nodes or nodes still ahead.
 The positions below it keep what the earlier searches found about them, through every line, so a
 continued search does not return what a new search of its position returns. Through 0.20.0, when
 PUCT searched a tree, it did on one thread, apart from `depth` and `seldepth`: the net judges a

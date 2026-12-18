@@ -1184,6 +1184,25 @@ TEST_CASE("mcts with puct prunes a graph of a mebibyte and keeps it sound",
   REQUIRE(Search{reusing(puct())}.search(position, EngineLimits{.nodes = 20000}) == first);
 }
 
+TEST_CASE("puct keeps descendants reached through an earlier allocation on a change of root",
+          "[mcts][search][puct][reuse]") {
+  Position position = random_position(4, poe2::kCellCount - 5);
+  Search search{reusing(puct())};
+  const SearchResult first = search.search(position, EngineLimits{.nodes = 12000});
+  REQUIRE(first.prunings == 0);
+  const auto move = poe2::parse_move("g6");
+  const bool played = move.has_value() && position.play(move->square);
+  REQUIRE(played);
+
+  // The reference net visited every position below g6. A forward scan that skips the
+  // children of earlier allocations keeps only 28 of the 1 + 4 + 12 + 12 + 6 positions.
+  const SearchResult next = search.search(position, EngineLimits{.nodes = 0});
+  REQUIRE(next.simulations == 0);
+  REQUIRE(next.reused_visits > 0);
+  REQUIRE(next.tree_nodes == 35);
+  require_sound_graph(search, next);
+}
+
 TEST_CASE("mcts with puct keeps a continued graph sound", "[mcts][search][puct]") {
   const Position before = position_after({"d4", "c3"});
   Search search{reusing(puct(64 * poe2::mcts::kMebibyte))};

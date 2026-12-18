@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- PUCT spends less time finding the positions to keep between turns. A one-thread search at a
+  fixed number of visits keeps the same results, including when the graph fills and is pruned.
+
 ## 0.23.0 - 2026-12-18 · net run2/g000 · mcts net mcts9/g000
 
 PUCT (`poe2_mcts` and the browser package's `search: "mcts"` with `evaluator: "policy-value"`) now ships `mcts9/g000` (`6b77175860a9`), the first built-in net of the new `mcts-v4` exact-integer policy-residual design, and fixes an intermittent race in threaded PUCT backups. In its `mcts-training-gate` against `mcts5/g002` on shuffled `holdout-v3` at 7 points and 100 ms a move (one thread each), `mcts9/g000` scored **52.5%** (`149-130-97`, 376 games, 95% confidence sequence 50.3% to 55.0%, normalized Elo **+63**, `accept_alt`). Minimax, MCTS with random playouts, and earlier MCTS nets are unchanged, return 0.22.0's results, and search as fast natively and in Chromium 151 (Chromium minimax 0.986 to 1.000, random playouts 1.000, `mcts2/g000` 1.000 to 1.022); default PUCT with `mcts9/g000` searches 1.02 to 1.34 times 0.22.0's simulations a second on one thread natively (0.94 to 1.47 in Chromium 151) and 1.00 to 1.09 on four threads natively (1.00 to 1.24 in Chromium 151) ([research log](docs/research-log.md), 2026-12-18).

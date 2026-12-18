@@ -1656,9 +1656,8 @@ class PuctSearch final {
     return freed;
   }
 
-  // Marks the nodes a node's edges lead to, and theirs, that are not marked yet. Each edge adds a
-  // stone, so the recursion is no deeper than the board has squares.
-  void mark_reached(std::uint32_t node, NodeMarks& kept) const noexcept {
+  template <typename Visit>
+  void for_each_child(std::uint32_t node, Visit visit) const noexcept {
     const PuctNodeShape& owner = shape(node);
     std::uint32_t left = owner.children;
     if (owner.first_edge == kNoNode || left == 0) {
@@ -1668,15 +1667,22 @@ class PuctSearch final {
     for (std::uint32_t index = owner.first_edge; index < end; ++index) {
       const std::uint32_t child = edges_[index].child;
       if (child != kNoNode) {
-        if (!kept.kept(child)) {
-          kept.keep(child);
-          mark_reached(child, kept);
-        }
+        visit(child);
         if (--left == 0) {
           break;
         }
       }
     }
+  }
+
+  // Each edge adds a stone, so the recursion is no deeper than the board has squares.
+  void mark_reached(std::uint32_t node, NodeMarks& kept) const noexcept {
+    for_each_child(node, [this, &kept](std::uint32_t child) {
+      if (!kept.kept(child)) {
+        kept.keep(child);
+        mark_reached(child, kept);
+      }
+    });
   }
 
   // Keeps the nodes `root` leads to, itself included. The others are those that only nodes
@@ -1699,16 +1705,43 @@ class PuctSearch final {
     }
   }
 
+  // The sweep will visit children at or beyond next. A transposition can lead behind it.
+  // Finish that part now, stopping on reaching the unswept range.
+  void mark_children(std::uint32_t node, std::uint32_t next, NodeMarks& kept) const noexcept {
+    for_each_child(node, [this, next, &kept](std::uint32_t child) {
+      if (child >= next) {
+        kept.keep(child);
+      } else if (!kept.kept(child)) {
+        kept.keep(child);
+        mark_children(child, next, kept);
+      }
+    });
+  }
+
   // Keeps the subgraph of a node, which becomes the root: the nodes the old root alone leads to go,
   // which are all the nodes the new root does not lead to.
   void make_root(std::uint32_t root) {
     if (root == graph_.root) {
       return;
     }
-    NodeMarks kept{graph_.node_count()};
-    std::uint64_t freed = 0;
-    std::uint64_t removed = 0;
-    keep_reached(root, kept, freed, removed);
+    const std::uint32_t count = graph_.node_count();
+    NodeMarks kept{count};
+    kept.clear();
+    kept.keep(root);
+    // Most children follow their parent in allocation order. Scan in that order so we can
+    // fetch edge arrays in advance instead of waiting for one child lookup after another.
+    if (shape(root).children != 0) {
+      constexpr std::uint32_t kPrefetch = 24;
+      for (std::uint32_t node = root; node < count; ++node) {
+        const std::uint32_t ahead = node + kPrefetch;
+        if (ahead < count && shape(ahead).children != 0) {
+          __builtin_prefetch(&edges_[shape(ahead).first_edge], 0, 0);
+        }
+        if (kept.kept(node)) {
+          mark_children(node, node + 1, kept);
+        }
+      }
+    }
     compact(kept, root);
   }
 
