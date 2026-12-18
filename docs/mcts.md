@@ -235,12 +235,12 @@ is charged for its node and a full list of legal moves with a header, about 1.5 
 game. The default 256 MiB budget lasts about 160,000 simulations with the built-in net.
 
 On one thread, a newly expanded position below the root can start with just its four highest
-priors, breaking ties by square. Unvisited moves have the same first-play value, so selection
-can stop at the best unvisited prior. If the fourth prior is too small for that shortcut to be
-safe under rounding, the search stores all moves. Before taking the fourth move it asks the net
-for the full list again, keeping the visits and child links of the moves already tried. A new
-root and a search on multiple threads start with full lists. A reused root can inherit a short
-list.
+priors, breaking ties by square. Unvisited moves have the same first-play value, so once all
+visited moves have been considered, selection can stop at the best unvisited prior. If the
+fourth prior is too small for that shortcut to be safe under rounding, the search stores
+all moves. Before taking the fourth move it asks the net for the full list again, keeping
+the visits and child links of the moves already tried. A new root and a search on multiple
+threads start with full lists. A reused root can inherit a short list.
 
 The shorter lists reduce writes and the amount of data moved between turns. They leave the
 pruning budget unchanged. If expanding a list would exceed the space charged so far, the
@@ -291,6 +291,10 @@ PUCT searched a tree, it did on one thread, apart from `depth` and `seldepth`: t
 position alike wherever a search meets it, so a position's subtree grew as a search of it alone
 would ([research log](research-log.md), 2026-12-13). A pruning may have taken the new root's edges;
 its visits still count toward `go nodes`, and its moves are added anew.
+
+In the C++ API, `search_explored` can try any root move first. It orders the root moves
+before visiting one. If `search` then continues the same root while some visited moves
+lie beyond the first unvisited one, it scans the full list so that it considers those moves.
 
 The root's visits from earlier searches count toward `go nodes`, so a search whose reused root
 already has as many visits runs no simulation and answers from the tree. `newgame` forgets the

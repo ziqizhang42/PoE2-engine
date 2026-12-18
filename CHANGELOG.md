@@ -5,9 +5,9 @@
 - PUCT finds the positions to keep between turns faster. On one thread it also stores shorter
   move lists until a search needs more moves. The same memory budget and visit count give the
   same results, including when the graph fills and is pruned.
-- Fixed a C++ PUCT reuse bug. Continuing `search_explored` with `search` at the same root could
-  attach a move to another move's child and visits. Self-play and ordinary matches avoid this
-  sequence.
+- Fixed two C++ PUCT reuse bugs. Continuing `search_explored` with `search` at the same root
+  could attach a move to another move's child and visits or skip a move that exploration had
+  tried out of order. Self-play and ordinary matches avoid this sequence.
 
 ## 0.23.0 - 2026-12-18 · net run2/g000 · mcts net mcts9/g000
 

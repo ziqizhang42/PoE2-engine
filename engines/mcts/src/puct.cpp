@@ -1414,8 +1414,8 @@ class PuctSearch final {
   // A node with edges has been visited at least once: by the simulation that added them. On the
   // first selection after that, every edge is unvisited and the first has the highest prior; when
   // `puct * prior > kStrictPriorMargin`, it is returned at once. On the second, the edges after it
-  // are sorted once, by descending prior and ascending square, after which a selection stops at the
-  // first unvisited edge that passes the same margin.
+  // are sorted once, by descending prior and ascending square. When all visited moves come first,
+  // selection stops at the first unvisited edge that passes the same margin.
   [[nodiscard]] std::uint32_t select_edge(std::uint32_t parent_index) noexcept {
     PuctNodeShape& node = shape(parent_index);
     PuctNodeStats& parent = stats(parent_index);
@@ -1443,13 +1443,27 @@ class PuctSearch final {
     }
     const double parent_visits = as_double(parent.visits);
     const double exploration = options_.puct * std::sqrt(parent_visits) * kWinScaleDouble;
+    const auto first_play = [this, &parent, parent_visits] {
+      return ((1.0 - options_.first_play_reduction) * kWinScaleDouble) -
+             (static_cast<double>(parent.win_sum) / parent_visits);
+    };
+    // Exploration can visit moves out of order. A gap can hide a visited move
+    // beyond the first unvisited one, even when the list is sorted.
+    if (!node.sorted() || node.children != node.visited_prefix) [[unlikely]] {
+      return scan_all(first, end, exploration, first_play());
+    }
     return choose_edge<false, true>(
-        edges_, first, first + node.visited_prefix, end, options_.puct, exploration, node.sorted(),
-        [](std::uint32_t) {},
-        [this, &parent, parent_visits] {
-          return ((1.0 - options_.first_play_reduction) * kWinScaleDouble) -
-                 (static_cast<double>(parent.win_sum) / parent_visits);
-        });
+        edges_, first, first + node.visited_prefix, end, options_.puct, exploration, true,
+        [](std::uint32_t) {}, first_play);
+  }
+
+  // With no early stop, keep the per-edge loop free of the test for a safe prior.
+  [[nodiscard, gnu::noinline]] std::uint32_t scan_all(std::uint32_t first, std::uint32_t end,
+                                                      double exploration,
+                                                      double first_play) const noexcept {
+    return choose_edge<false, false>(
+        edges_, first, first, end, options_.puct, exploration, false, [](std::uint32_t) {},
+        [first_play] { return first_play; });
   }
 
   // As select_edge() at the root of a new graph, whose edges no other node shares, with the priors,

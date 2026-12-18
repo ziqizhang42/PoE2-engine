@@ -1710,6 +1710,32 @@ TEST_CASE("ordinary PUCT keeps each explored root move linked to its child",
   }
 }
 
+TEST_CASE("ordinary PUCT considers an explored move beyond the first unvisited move",
+          "[mcts][search][puct][explore][reuse]") {
+  constexpr int kHandicap = 14;
+  const Position position;
+  SearchOptions options = puct();
+  options.tree_reuse = true;
+  options.puct = 0.01;
+  options.first_play_reduction = 1.0;
+  const auto priors = net_priors(*options.mcts_net, position, kHandicap);
+  const auto least = std::ranges::min_element(priors);
+  REQUIRE(*least < *std::ranges::max_element(priors));
+  const auto square = static_cast<std::size_t>(least - priors.begin());
+  poe2::mcts::RootExploration noise{.noise_weight = 1.0};
+  noise.noise[square] = 1.0;
+
+  Search search{options};
+  const auto explored = search.search_explored(position, 2, kHandicap, noise);
+  REQUIRE(visits_by_square(explored.result)[square] == 1);
+  // With a reduction of 1 the unvisited moves score at most c * sqrt(2).
+  REQUIRE(explored.result.root_moves.front().win_rate > options.puct * std::sqrt(2.0));
+  const auto next = search.search(position, EngineLimits{.nodes = 3}, kHandicap);
+  REQUIRE(next.reused_visits == 2);
+  REQUIRE(visits_by_square(next)[square] == 2);
+  require_sound_graph(search, next);
+}
+
 TEST_CASE("forced playouts visit each root move by its prior", "[mcts][search][puct][explore]") {
   constexpr std::uint64_t kSimulations = 600;
   constexpr int kHandicap = 14;
