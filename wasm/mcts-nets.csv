@@ -4,6 +4,7 @@
 # in models/mcts-index.csv. The test "the browser package's mcts nets match their records" checks every
 # column against the net files, models/mcts-index.csv, and the built-in net.
 name,id,design,sha256,gate_against,gate_games,gate_score_percent,gate_book
+mcts9/g000,6b77175860a9,mcts-v4,6b77175860a91543c2bfe7fc72317240e9c96407ed1aff8bbcaf8dade68ac89f,mcts5/g002,376,52.5,holdout-v3
 mcts5/g002,27d65796ad15,mcts-v3,27d65796ad1525c7c9c2e3d2d02bbfce7298c8fef062e925933d69809fa166e5,mcts5/g001,1014,51.0,holdout-v3
 mcts5/g001,2e46de62f5db,mcts-v3,2e46de62f5db0a5e9c4b5ceb56a9e302ebf0208816b52adb59bd6d163ccee83c,mcts5/g000,696,51.4,holdout-v3
 mcts5/g000,b10503d9bb13,mcts-v3,b10503d9bb133d37e3456e501d351181b6f6a768a18b4d476b0e41753cdf5b6f,mcts4/g000,226,56.2,holdout-v3

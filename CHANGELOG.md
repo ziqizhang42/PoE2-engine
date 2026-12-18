@@ -39,6 +39,9 @@
 
 ### MCTS engine
 
+- Built-in MCTS net updated from `mcts5/g002` (`27d65796ad15`, `mcts-v3`) to `mcts9/g000`
+  (`6b77175860a9`, `mcts-v4`), which beat `mcts5/g002` at 52.5% (+63.1 normalized Elo, 376 games
+  on `holdout-v3` at 7 points, 100 ms a move), and added to the browser package's `mctsNets`.
 - A new MCTS net design, `mcts-v4`: `mcts-v3`'s value and linear policy, plus a policy residual of
   one layer of 32 SCReLU units over each move's marked line patterns (int8 rows of 32, one per
   marked pattern), its square class and phase, its two gains capped at 64, and a context from the

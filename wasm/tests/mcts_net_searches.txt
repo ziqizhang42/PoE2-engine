@@ -4,6 +4,7 @@
 # 20,000 visits.
 d4 c3 e5 c5 d3 d5
 # net, best move, nodes, Player 1's win rate to 4 decimals as poe2_mcts prints it, principal variation
+mcts9/g000 c4 20000 0.8737 c4 e4 b5 e2 b4 f3 c6 d2 b3 b2 c2 f4 b6 f5 f2 f6 e3 d6 e6 b7 f7 a4 g2 g4 d1 a6 e1 c1 g5 a5 a3 d7 c7 f1 g3 e7 a2 b1 g6 g1 a7 g7 a1
 mcts5/g002 c4 20000 0.8338 c4 e4 b5 e2 b4 f3 c6 d2 b3 b2 c2 f4 b6 f5 f6 f2 d6 e6 e3 b7 f1 a4 a6 g2 g4 a2 d1 d7 e1 c1 c7 a3 a5 e7 f7 g5 g6 g3 b1
 mcts5/g001 c4 20000 0.8269 c4 e4 b5 e2 b4 f3 c6 d2 b3 b2 c2 f4 b6 f5 f6 f2 d6 e6 e3 b7 f1 a4 a6 g2 g4 a2 d1 a3 a5 e1 g5 g6 d7 e7 c1 b1
 mcts5/g000 c4 20000 0.8300 c4 e4 b5 e2 b4 f3 c6 d2 b3 b2 c2 f4 b6 f5 f2 f6 e3 d6 e6 b7 f7 a4 a6 g2 d7 e7 d1 g4 g3 g5 e1 c1 g6 f1 a3
