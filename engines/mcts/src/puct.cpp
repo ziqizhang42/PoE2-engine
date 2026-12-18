@@ -1487,8 +1487,8 @@ class PuctSearch final {
   // As back_up(), among threads. Visits were already added on the way down (virtual loss), so
   // backup updates only win sums: atomic additions on nodes (carried up in registers for root and
   // shared edges via acq_rel) and a compare-and-swap on each edge (single try on shared and root
-  // edges; retrying with acquire-ordered reads on non-root unshared edges so no stale value
-  // overwrites a newer one). Conservation holds exactly across every update.
+  // edges; retrying on non-root unshared edges until the edge holds what its child holds).
+  // Conservation holds exactly across every update.
   void back_up_on_threads(const Path& path, std::size_t depth,
                           const Judgement& judgement) noexcept {
     const int into = root_mover_ ^ static_cast<int>((depth + 1) % 2);
@@ -1532,7 +1532,11 @@ class PuctSearch final {
         }
       } else {
         // Unshared non-root edge: load edge.win_sum before child_counts so no thread overwrites
-        // the edge with a child win sum older than the one already stored.
+        // the edge with a child win sum older than the one already stored. That alone leaves a
+        // gap: a thread that changes the child after this thread's read may find the edge already
+        // equal to the child's new sum (a dip and a recovery give the old sum back) and not write
+        // it, and this thread's compare-and-swap then stores the dip. So a thread that wrote the
+        // edge reads the child again, and writes again until what it wrote is still the child's.
         while (true) {
           std::int64_t seen = edge_win.load(std::memory_order_acquire);
           const auto [cw, cv] = child_counts(child);
@@ -1541,10 +1545,12 @@ class PuctSearch final {
           if (win_sum == seen) {
             break;
           }
-          if (edge_win.compare_exchange_weak(seen, win_sum, std::memory_order_release,
+          if (edge_win.compare_exchange_weak(seen, win_sum, std::memory_order_acq_rel,
                                              std::memory_order_relaxed)) {
             gain += seen - win_sum;
-            break;
+            if (child_counts(child) == std::pair{cw, cv} && load(edge.visits) == e_visits) {
+              break;
+            }
           }
           if (load(edge.shared) != 0) {
             break;

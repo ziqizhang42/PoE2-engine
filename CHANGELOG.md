@@ -47,6 +47,14 @@
   same results at the same speed, and minimax is unchanged; `poe2_mcts_infer` now evaluates each
   design in a function of its own, which takes `mcts-v0` to `mcts-v3` between 4% less and 1% more
   time a position.
+- PUCT on threads (`poe2_mcts --threads`) could leave an edge's win sum one result behind its
+  child's: when the child's sum dipped and came back, the thread that brought it back found the
+  edge already equal and did not write it, and a thread that had read the dip then stored it.
+  The graph check of the threaded tests caught it in about one run in fifteen, and it stopped
+  `mcts8`'s first gate at its build's tests. A thread that writes an edge now reads the child
+  again and writes until the two agree; the test passed 1,000 runs in a row. One thread searches
+  as before (gates, self-play, and the browser package), four threads as fast, and two threads
+  about 1% slower.
 
 ## 0.22.0 - 2026-12-17 · net run2/g000 · mcts net mcts5/g002
 
