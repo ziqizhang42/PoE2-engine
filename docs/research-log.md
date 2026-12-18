@@ -4,6 +4,76 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-18 — can shorter PUCT move lists preserve the search when memory fills?
+
+Yes. On one thread, `9c836db` stores four moves at first for most non-root positions,
+charging for every legal move ([Memory](mcts.md#memory)). This keeps the pruning schedule
+of `576660c`. On the eight 64 MiB development-v3 lines at 7 points where the earlier
+prototype changed three best moves, the final build `fb0c3cb` matched all 176 results
+and all 12 prunings.
+
+We compared the release libraries at `fb0c3cb` and `576660c` with `mcts9/g000`, alternating
+order on one core. On two more sets of eight development-v3 lines at 7 points, plies 10–31,
+we added 54,000 simulations per turn, timing from the change of root. All 16 lines got
+faster. At 64 MiB throughput rose 6.7% and mean occupied arena space fell from 25.74 to
+15.14 MiB. At 256 MiB neither build pruned, throughput rose 8.7% and occupied space fell
+from 39.14 to 22.97 MiB. Both figures exclude the table. We left the allocation unchanged.
+Advancing the root accounted for about 30% of the time saved. With heavier pruning on
+other lines, 15,000 new simulations at 1 MiB and 30,000 at 8 MiB gained 2.45% and 2.08%.
+
+Across the native replays, 1,310 ordinary searches and 1,310 probes of the reused graph
+agreed field for field, including 3,000 prunings in 51,786,000 simulations per build. The
+executables gave identical output on 504 searches. A separate audit matched path checksums
+over 9,313,100 simulations and retained sets at 76,839 prunings. Of those, 75,758 were on
+deliberately small graphs. The search packed live lists to recover space 261 times,
+231 while traversing a path. A regression test covers a shared child's other parent moving
+into the slot being replaced.
+
+**Switching searches at the same root.** After `search_explored`, ordinary `search` could
+sort a move and prior away from their child and visits. Commit `32a1040` orders the root
+before linking any child. Even then an early exit could skip a visited move beyond an
+unvisited one. In 1,600 trials we scored every root move independently before each of
+four ordinary simulations after exploration. Selection disagreed on 82 of 6,400 choices
+on `9c836db` and none on `fb0c3cb`, which scans the full list when it has gaps. Self-play
+disables reuse and ordinary matches never make this switch.
+
+The layout in `9c836db` slowed down at zero or very small exploration constants.
+Specializing the full scan in `fb0c3cb` removed a test on each move. In ten pairs of 108
+searches to 4,000 visits on development-v3 lines at 5.5, 7 and 9 points, throughput
+against `576660c` went from 0.897× to 1.177× at `--puct 0` (8 MiB) and from 0.870× to
+1.149× at `--puct 0.00000001` (1 MiB). At the default PUCT constant, `fb0c3cb` and `9c836db`
+agreed on all 528 ordinary searches in a direct replay on 12 further development-v3 lines
+per size at 7 points. With 54,000 new simulations per turn, throughput rose 0.8% at 64 MiB
+and 1.2% at 256 MiB.
+
+**Browser.** In Chromium 151 with development packages of 0.23.0 at `576660c` and
+`fb0c3cb`, 64 MiB and one thread, all 312 calls returned identical JSON. Eight lines at
+7 points with 30,000 additional visits per turn gave 12.6% more throughput with reuse.
+Eight fresh 135,000-visit searches gave 4.5% more. In Node 24.18.1 the first such search
+after d4 c3 averaged 322 ms before and 293 ms after over four processes each. Later
+searches after reset averaged 287 and 269 ms.
+
+**Four threads.** These still use full lists. At 256 MiB with 550 ms per search, native
+throughput rose 1.3% after two stones and 0.9% after ten in 32 fresh pairs each. Both
+95% intervals from resampling blocks of four searches included zero. In Chromium 151 at
+64 MiB and 7 points, four replays of the eight lines in both package orders averaged 0.7%
+slower with reuse. On 24 more lines in both orders the candidate was 0.7% faster. Even
+two copies of the old package inherited different visits (41.9 vs 43.7 million on those
+24 lines), so the work of retaining the graph varies. Fresh searches on the same two
+positions averaged 0.3% slower in both sets, about 0.4 ms. Comparing two copies of the
+old package also gave differences of that size on individual positions. The one-thread
+gain does not carry over reliably to four.
+
+**Games.** Both one-thread gates used shuffled holdout-v3 at 7 points, 100 ms per move
+and 256 MiB. The first, `9c836db` against `576660c`, scored 50.200% (714–706–580, paired
+95% confidence sequence 49.795–50.624%, `continue`). The follow-up, `fb0c3cb` against
+`9c836db`, scored 49.864% (249–251–236, 49.069–50.644%, `accept_null`). Only four of 368
+pairs in the second gate scored other than half. That gate favored zero over +20 normalized
+Elo. Neither gate ruled out a small loss. We kept the fixes and the speedup because
+ordinary searches gave the same results at fixed work and ran faster. Against minimax
+from their respective builds at 100 ms and default memory, the two candidates scored
+69% and 70% in 100 games each on shuffled development-v3 at 7 points.
+
 ## 2026-12-18 — where does PUCT spend time between moves?
 
 With the v0.23.0 net `mcts9/g000` fixed, advancing the root took 15.5 ms on average in a
