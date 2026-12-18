@@ -1,0 +1,94 @@
+schema_version = 1
+
+# MCTS's ninth run: design mcts-v4 starting from mcts5/g002, with clean 4,000-simulation games
+# (no playout cap, so every move is searched cleanly and recorded), weighted 6-8 pt handicaps,
+# engines' raw-policy starts at τ = 1.4, Dirichlet root noise + forced playouts + policy target
+# pruning, raw move visits, close-only decaying late temperature, and a 50/50 blend of game result
+# and teacher root_value for value training (value_root_weight = 0.5). g000 generates 3x the normal
+# game count (60,000 vs 20,000) so the cold start matches a full 3-generation window (~1.55M train
+# positions) without exceeding the 20 GiB training memory limit as window = 3 accumulates through
+# g001 (80,000 games) and g002 (100,000 games).
+[run]
+engine = "mcts"
+name = "mcts9"
+output_dir = "build/training-runs/mcts9"
+build_preset = "release"
+
+[models]
+mcts5-g002 = "candidate-sha256-27d65796ad1525c7c9c2e3d2d02bbfce7298c8fef062e925933d69809fa166e5"
+
+[defaults.selfplay]
+games = 20000
+chunk_games = 2000
+workers = 6
+tree_mb = 64
+simulations = 4000
+temperature_plies = 12
+start_plies = 12
+start_mix = "engines"
+# 62.5% the self-play net, 15% minimax, 10% pattern-gain, 10% random playouts, 2.5% random moves.
+start_source_weights = [625, 150, 100, 100, 25]
+# The net's moves are drawn from its policy, not searched.
+start_search_simulations = 0
+start_search_temperature = 1.4
+handicap_min_half_points = 8
+handicap_max_half_points = 20
+handicap_core_min_half_points = 12
+handicap_core_max_half_points = 16
+handicap_core_percent = 80
+decided_root_value = 0.15
+root_noise_weight = 0.25
+root_noise_alpha = 10.83
+forced_playouts = 2.0
+root_first_play_reduction = 0.0
+move_visits = "raw"
+late_temperature = 0.25
+late_temperature_halflife = 3.0
+late_temperature_positions = "close"
+
+[defaults.search]
+selection = "puct"
+puct = 1.0
+first_play_reduction = 0.2
+
+[defaults.training]
+design = "mcts-v4"
+window = 3
+l2 = [1e-6, 1e-5, 1e-4]
+max_iterations = 500
+threads = 8
+value_epochs = 40
+value_batch_size = 4096
+value_lr = 3e-3
+value_weight_decay = [1e-3, 1e-2, 3e-2]
+value_root_weight = 0.5
+
+[defaults.candidate_validation]
+opening_book = "eval/openings/development-v3.txt"
+
+[defaults.engine_gate]
+opening_book = "eval/openings/holdout-v3.txt"
+handicap_half_points = 14
+games = 2000
+workers = 6
+timeout_ms = 1000
+go_movetime_ms = 100
+sequential_alt = 20.0
+
+[[generations]]
+name = "g000"
+parent = "mcts5-g002"
+seed = 1
+
+[generations.selfplay]
+games = 60000
+
+[[generations]]
+name = "g001"
+parent = "g000"
+seed = 2
+
+[[generations]]
+name = "g002"
+parent = "g001"
+seed = 3
