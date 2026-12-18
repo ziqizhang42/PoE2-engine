@@ -1308,11 +1308,15 @@ class PuctSearch final {
   // select_edge()'s values, so that an exploration that changes nothing selects as select_edge()
   // does.
   [[nodiscard]] std::uint32_t select_explored_root_edge() noexcept {
-    const PuctNodeShape& node = shape(graph_.root);
+    PuctNodeShape& node = shape(graph_.root);
     const PuctNodeStats& parent = stats(graph_.root);
     const std::uint32_t first = node.first_edge;
     const std::uint32_t end = first + node.edge_count();
     if (!explored_priors_ready_) {
+      // Exploration can visit any move first. Put the tail in its final order before
+      // linking a child, so a later ordinary search never sorts a visited edge.
+      sort_unvisited_tail(first + 1, end);
+      node.flags |= PuctNodeShape::kSortedBit;
       const double weight = exploration_->noise_weight;
       for (std::uint32_t index = first; index < end; ++index) {
         const PuctEdge& edge = edges_[index];

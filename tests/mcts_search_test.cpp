@@ -1654,6 +1654,36 @@ TEST_CASE("root noise steers an explored search and leaves the net's priors in t
   CHECK(search.search_explored(position, kSimulations, kHandicap, exploration) == noisy);
 }
 
+TEST_CASE("ordinary PUCT keeps each explored root move linked to its child",
+          "[mcts][search][puct][explore][reuse]") {
+  constexpr int kHandicap = 14;
+  constexpr std::uint64_t kVisits = 4000;
+  const Position position = position_after({"d4", "c3"});
+  SearchOptions options = puct();
+  options.tree_reuse = true;
+  options.first_play_reduction = 0.2;
+  poe2::mcts::RootExploration exploration{.noise_weight = 0.25, .forced_playouts = 2.0};
+  const Bitboard legal = position.legal_moves();
+  for (std::size_t i = 0; i < exploration.noise.size(); ++i) {
+    if ((legal & (Bitboard{1} << i)) != 0) {
+      exploration.noise[i] = 1.0 / std::popcount(legal);
+    }
+  }
+
+  Search search{options};
+  const auto explored = search.search_explored(position, kVisits, kHandicap, exploration);
+  require_sound_graph(search, explored.result);
+  const auto before = visits_by_square(explored.result);
+  const auto continued = search.search(position, EngineLimits{.nodes = kVisits + 1}, kHandicap);
+  REQUIRE(continued.reused_visits == kVisits);
+  REQUIRE(continued.simulations == 1);
+  require_sound_graph(search, continued);
+  const auto after = visits_by_square(continued);
+  for (std::size_t i = 0; i < before.size(); ++i) {
+    REQUIRE(after[i] >= before[i]);
+  }
+}
+
 TEST_CASE("forced playouts visit each root move by its prior", "[mcts][search][puct][explore]") {
   constexpr std::uint64_t kSimulations = 600;
   constexpr int kHandicap = 14;
