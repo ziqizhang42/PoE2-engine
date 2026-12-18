@@ -90,5 +90,11 @@ seed = 2
 
 [[generations]]
 name = "g002"
-parent = "g001"
+parent = "g000"
 seed = 3
+
+[generations.selfplay]
+games = 60000
+
+[generations.training]
+window = 1
