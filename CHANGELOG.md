@@ -32,6 +32,9 @@
     that games that meet need not stay together.
 - MCTS recipes take the same settings under `[defaults.selfplay]`
   ([docs/mcts-training.md](docs/mcts-training.md#recipes)); `mcts6` uses the first four.
+- `mcts-v3` and `mcts-v4` training accepts `--value-root-weight` (`value_root_weight` under
+  `[defaults.training]`, 0 by default) to blend each position's teacher `root_value` with its
+  game outcome `(1 - w) * result + w * root_value` during value training.
 - Normal play by `poe2_mcts`, `poe2_minimax`, and the browser package is unchanged.
 
 ### MCTS engine

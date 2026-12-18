@@ -288,6 +288,7 @@ class TrainingSettings:
     value_lr: float = 3e-3
     value_weight_decay: tuple[float, ...] = (3e-4,)
     value_seed: int = 0
+    value_root_weight: float = 0.0
     device: str = "auto"
 
 
@@ -295,7 +296,7 @@ class TrainingSettings:
 # its default, so that a recipe that names none keeps its fingerprints and commands.
 _LATER_SEARCH_SETTINGS = ("selection", "exploration")
 _V3_TRAINING_SETTINGS = ("value_epochs", "value_batch_size", "value_lr", "value_weight_decay",
-                         "value_seed", "device")
+                         "value_seed", "value_root_weight", "device")
 _LATER_TRAINING_SETTINGS = ("design", *_V3_TRAINING_SETTINGS)
 
 
@@ -730,7 +731,9 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
         _require(training.design in MCTS_DESIGNS,
                  f"{label}.training.design must be one of {', '.join(MCTS_DESIGNS)}")
         _require(training.value_epochs > 0 and training.value_batch_size > 0 and
-                 training.value_lr > 0.0, f"{label}.training value settings are out of range")
+                 training.value_lr > 0.0 and math.isfinite(training.value_root_weight) and
+                 0.0 <= training.value_root_weight <= 1.0,
+                 f"{label}.training value settings are out of range")
         _require(training.device in ("auto", "cpu", "cuda"),
                  f"{label}.training.device must be auto, cpu, or cuda")
         if training.design not in (MCTS_V3_DESIGN, MCTS_V4_DESIGN):
@@ -1077,7 +1080,8 @@ def authenticate_training(generation: Generation, features: dict[str, Any],
                  settings.get("value_batch_size") == generation.training.value_batch_size and
                  settings.get("value_lr") == generation.training.value_lr and
                  settings.get("value_weight_decay") == list(generation.training.value_weight_decay) and
-                 settings.get("value_seed") == generation.training.value_seed,
+                 settings.get("value_seed") == generation.training.value_seed and
+                 settings.get("value_root_weight", 0.0) == generation.training.value_root_weight,
                  "MCTS v3 training settings differ from the recipe")
     return {"report_sha256": digest, "selected_l2": report["selected_l2"],
             "validation": report["quantized"]["validation"]}
@@ -1308,6 +1312,8 @@ class MctsRunner(WorkflowRunner):
                                 ",".join(repr(v) for v in settings.value_weight_decay)]
                 if settings.value_seed != defaults.value_seed:
                     v3_args += ["--value-seed", str(settings.value_seed)]
+                if settings.value_root_weight != defaults.value_root_weight:
+                    v3_args += ["--value-root-weight", repr(settings.value_root_weight)]
                 if settings.device != defaults.device:
                     v3_args += ["--device", settings.device]
             window = [argument for item in earlier for argument in (
@@ -1576,8 +1582,10 @@ def print_plan(config: MctsConfig) -> None:
         earlier = earlier_generations(config, generation)
         window = (f", with the train splits of {', '.join(item.name for item in earlier)}"
                   if earlier else "")
+        root_blend = (f", value target {generation.training.value_root_weight * 100:g}% root value"
+                      if generation.training.value_root_weight > 0.0 else "")
         print(f"  training: {generation.training.design}, "
-              f"l2 {', '.join(repr(value) for value in generation.training.l2)}{window}")
+              f"l2 {', '.join(repr(value) for value in generation.training.l2)}{root_blend}{window}")
         print(f"  candidate: {config.recorded_path(generation.net_path)} named "
               f"{net_name(config, generation)}")
         gate = generation.gate

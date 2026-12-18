@@ -97,6 +97,7 @@ DEFAULT_VALUE_BATCH_SIZE = 4096
 DEFAULT_VALUE_LR = 3e-3
 DEFAULT_VALUE_WEIGHT_DECAY = (3e-4,)
 DEFAULT_VALUE_SEED = 0
+DEFAULT_VALUE_ROOT_WEIGHT = 0.0
 # mcts-v4's policy residual is trained after mcts-v3's tables, together with the linear policy it
 # starts from, by AdamW with a one-cycle schedule, keeping the epoch of least validation loss.
 DEFAULT_RESIDUAL_EPOCHS = 10
@@ -218,6 +219,7 @@ class Tensors:
     policy_lines: Any = None
     rankings: Any = None
     policy_line_ids: Any = None
+    root_value: Any = None
 
 
 # Training and metrics read records this many at a time: the float64 intermediates of the loss
@@ -368,6 +370,9 @@ def tensors(torch: Any, records: np.ndarray, design: str = MCTS_V0_DESIGN) -> Te
         compact_ranks = ranks.astype(np.float32)
         assert np.array_equal(compact_ranks, ranks)
         patterns["rankings"] = torch.from_numpy(compact_ranks)
+        root_value = np.clip(
+            records["root_value_sum"].astype(np.float64) / records["count"], 0.0, 1.0)
+        patterns["root_value"] = torch.from_numpy(root_value.astype(np.float32))
     return Tensors(
         legal=torch.from_numpy(legal),
         own=torch.from_numpy(np.where(legal, records["own_gains"], 0).astype(np.int16)),
@@ -927,7 +932,8 @@ def _resolve_v3_device(torch: Any, requested: str) -> Any:
 
 
 def _v3_value_pack(torch: Any, chunks: Sequence[Tensors], sum_std: Standardization,
-                   rank_std: Standardization, device: Any) -> dict[str, Any]:
+                   rank_std: Standardization, device: Any,
+                   value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT) -> dict[str, Any]:
     orbits = np.concatenate([c.orbits.numpy() for c in chunks]).astype(np.int32, copy=False)
     sums = np.concatenate([c.summaries.numpy() for c in chunks]).astype(np.float64)
     ranks = np.concatenate([c.rankings.numpy() for c in chunks]).astype(np.float64)
@@ -935,7 +941,13 @@ def _v3_value_pack(torch: Any, chunks: Sequence[Tensors], sum_std: Standardizati
                                 axis=1).astype(np.float32)
     ply = np.concatenate([c.ply.numpy() for c in chunks]).astype(np.int64, copy=False)
     margin = np.concatenate([c.margin.numpy() for c in chunks]).astype(np.float32)
-    target = np.concatenate([c.value_target.numpy() for c in chunks]).astype(np.float32)
+    outcome = np.concatenate([c.value_target.numpy() for c in chunks]).astype(np.float64)
+    if value_root_weight > 0.0:
+        root_value = np.concatenate([c.root_value.numpy() for c in chunks]).astype(np.float64)
+        target = ((1.0 - value_root_weight) * outcome + value_root_weight * root_value).astype(
+            np.float32)
+    else:
+        target = outcome.astype(np.float32)
     weight = np.concatenate([c.weight.numpy() for c in chunks]).astype(np.float32)
     return {
         "orbits": torch.from_numpy(orbits).to(device),
@@ -1086,7 +1098,8 @@ class V3Fit:
 def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence[Tensors], *,
             l2_grid: tuple[float, ...], max_iterations: int, value_epochs: int,
             value_batch_size: int, value_lr: float, value_weight_decay: tuple[float, ...],
-            value_seed: int, device: str) -> V3Fit:
+            value_seed: int, device: str,
+            value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT) -> V3Fit:
     fits = []
     best_policy: tuple[float, float, dict[str, Any]] | None = None
     for l2 in l2_grid:
@@ -1109,8 +1122,10 @@ def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence
         np.concatenate([c.rankings.numpy() for c in train_data]).astype(np.float64),
         weights=weights_np)
     value_device = _resolve_v3_device(torch, device)
-    train_pack = _v3_value_pack(torch, train_data, sum_std, rank_std, value_device)
-    val_pack = _v3_value_pack(torch, validation_data, sum_std, rank_std, value_device)
+    train_pack = _v3_value_pack(torch, train_data, sum_std, rank_std, value_device,
+                                value_root_weight=value_root_weight)
+    val_pack = _v3_value_pack(torch, validation_data, sum_std, rank_std, value_device,
+                              value_root_weight=value_root_weight)
 
     value_fits = []
     best_value: tuple[float, float, Any] | None = None
@@ -1151,6 +1166,7 @@ def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence
         "value_lr": value_lr,
         "value_weight_decay": list(value_weight_decay),
         "value_seed": value_seed,
+        **({"value_root_weight": value_root_weight} if value_root_weight > 0.0 else {}),
         "gain_standardization": {"center": sum_std.center.tolist(),
                                  "scale": sum_std.scale.tolist()},
         "ranking_standardization": {"center": rank_std.center.tolist(),
@@ -1194,11 +1210,12 @@ def _train_v3(torch: Any, root: Path, train_data: Sequence[Tensors],
               earlier: list[dict[str, Any]], *, l2_grid: tuple[float, ...],
               max_iterations: int, threads: int, value_epochs: int, value_batch_size: int,
               value_lr: float, value_weight_decay: tuple[float, ...], value_seed: int,
-              device: str) -> dict[str, Any]:
+              device: str, value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT) -> dict[str, Any]:
     fitted = _fit_v3(torch, train_data, validation_data, l2_grid=l2_grid,
                      max_iterations=max_iterations, value_epochs=value_epochs,
                      value_batch_size=value_batch_size, value_lr=value_lr,
-                     value_weight_decay=value_weight_decay, value_seed=value_seed, device=device)
+                     value_weight_decay=value_weight_decay, value_seed=value_seed, device=device,
+                     value_root_weight=value_root_weight)
     integers = MctsNetParameters(**fitted.policy_int, **fitted.value_int)
     report = _v3_report(torch, MCTS_V3_DESIGN, fitted, integers,
                         fitted.clipped_policy + fitted.clipped_value, fitted.settings, train_data,
@@ -1400,13 +1417,15 @@ def _train_v4(torch: Any, root: Path, train_data: Sequence[Tensors],
               earlier: list[dict[str, Any]], *, l2_grid: tuple[float, ...],
               max_iterations: int, threads: int, value_epochs: int, value_batch_size: int,
               value_lr: float, value_weight_decay: tuple[float, ...], value_seed: int,
-              device: str, residual_epochs: int, residual_batch_size: int, residual_lr: float,
+              device: str, value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT,
+              residual_epochs: int, residual_batch_size: int, residual_lr: float,
               residual_linear_lr: float, residual_weight_decay: float,
               residual_seed: int) -> dict[str, Any]:
     fitted = _fit_v3(torch, train_data, validation_data, l2_grid=l2_grid,
                      max_iterations=max_iterations, value_epochs=value_epochs,
                      value_batch_size=value_batch_size, value_lr=value_lr,
-                     value_weight_decay=value_weight_decay, value_seed=value_seed, device=device)
+                     value_weight_decay=value_weight_decay, value_seed=value_seed, device=device,
+                     value_root_weight=value_root_weight)
     train_pack = _v4_pack(torch, train_data, fitted.value_int, fitted.device)
     validation_pack = _v4_pack(torch, validation_data, fitted.value_int, fitted.device)
     model, gain_scale, epoch_losses = fit_policy_residual(
@@ -1443,6 +1462,7 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
           value_lr: float = DEFAULT_VALUE_LR,
           value_weight_decay: tuple[float, ...] = DEFAULT_VALUE_WEIGHT_DECAY,
           value_seed: int = DEFAULT_VALUE_SEED,
+          value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT,
           device: str = DEFAULT_DEVICE,
           residual_epochs: int = DEFAULT_RESIDUAL_EPOCHS,
           residual_batch_size: int = DEFAULT_RESIDUAL_BATCH_SIZE,
@@ -1455,6 +1475,10 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
     import torch
 
     _require(design in MCTS_DESIGNS, f"unknown MCTS net design: {design}")
+    _require(math.isfinite(value_root_weight) and 0.0 <= value_root_weight <= 1.0,
+             f"value_root_weight must be between 0 and 1, got {value_root_weight}")
+    _require(value_root_weight == 0.0 or design in (MCTS_V3_DESIGN, MCTS_V4_DESIGN),
+             "value_root_weight is only supported for mcts-v3 and mcts-v4")
     torch.set_num_threads(threads)
     features = open_mcts_features(features_directory)
     earlier: list[dict[str, Any]] = []
@@ -1477,13 +1501,15 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
             torch, root, train_data, validation_data, described, earlier,
             l2_grid=l2_grid, max_iterations=max_iterations, threads=threads,
             value_epochs=value_epochs, value_batch_size=value_batch_size, value_lr=value_lr,
-            value_weight_decay=value_weight_decay, value_seed=value_seed, device=device)
+            value_weight_decay=value_weight_decay, value_seed=value_seed, device=device,
+            value_root_weight=value_root_weight)
     if design == MCTS_V4_DESIGN:
         return _train_v4(
             torch, root, train_data, validation_data, described, earlier,
             l2_grid=l2_grid, max_iterations=max_iterations, threads=threads,
             value_epochs=value_epochs, value_batch_size=value_batch_size, value_lr=value_lr,
             value_weight_decay=value_weight_decay, value_seed=value_seed, device=device,
+            value_root_weight=value_root_weight,
             residual_epochs=residual_epochs, residual_batch_size=residual_batch_size,
             residual_lr=residual_lr, residual_linear_lr=residual_linear_lr,
             residual_weight_decay=residual_weight_decay, residual_seed=residual_seed)
@@ -1568,6 +1594,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--value-lr", type=float, default=DEFAULT_VALUE_LR)
     parser.add_argument("--value-weight-decay", type=_floats, default=DEFAULT_VALUE_WEIGHT_DECAY)
     parser.add_argument("--value-seed", type=int, default=DEFAULT_VALUE_SEED)
+    parser.add_argument("--value-root-weight", type=float, default=DEFAULT_VALUE_ROOT_WEIGHT)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default=DEFAULT_DEVICE)
     parser.add_argument("--residual-epochs", type=int, default=DEFAULT_RESIDUAL_EPOCHS)
     parser.add_argument("--residual-batch-size", type=int, default=DEFAULT_RESIDUAL_BATCH_SIZE)
@@ -1582,7 +1609,8 @@ def main(argv: list[str] | None = None) -> int:
                    design=arguments.design, earlier_features=tuple(arguments.earlier_features),
                    value_epochs=arguments.value_epochs, value_batch_size=arguments.value_batch_size,
                    value_lr=arguments.value_lr, value_weight_decay=arguments.value_weight_decay,
-                   value_seed=arguments.value_seed, device=arguments.device,
+                   value_seed=arguments.value_seed, value_root_weight=arguments.value_root_weight,
+                   device=arguments.device,
                    residual_epochs=arguments.residual_epochs,
                    residual_batch_size=arguments.residual_batch_size,
                    residual_lr=arguments.residual_lr,

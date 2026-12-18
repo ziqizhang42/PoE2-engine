@@ -117,6 +117,7 @@ tables of the same names override them key by key:
 | | `max_iterations` | 500 | L-BFGS iterations of each fit |
 | | `threads` | 8 | PyTorch threads |
 | | `window` | 1 | the generation's own games and those of up to `window` - 1 ancestors ([Window](#window)) |
+| | `value_root_weight` | 0.0 | for `mcts-v3` and `mcts-v4`, the share of the teacher's `root_value` blended with the game's result `(1 - w) * result + w * root_value` for value training |
 | `candidate_validation` | `samples` | 2048 | test positions compared with the engine |
 | | `benchmark_iterations` | 100 | passes of the inference benchmark |
 | | `search_positions` | 16 | openings searched twice with the net |
@@ -130,8 +131,9 @@ Self-play by `playouts` uses no search table, so a change to `[defaults.search]`
 the stages where a net searches: every candidate and gate, and the self-play of generations
 taught by a net. A recipe may not set the constants of the selection it does not use. The
 settings added after `mcts1` (`selection`, `exploration`, `design`, the `mcts-v3` value training
-settings `value_epochs`, `value_batch_size`, `value_lr`, `value_weight_decay`, `value_seed`, and
-`device`, the gate's `handicap_half_points`, self-play's handicap range, which enters both as a
+settings `value_epochs`, `value_batch_size`, `value_lr`, `value_weight_decay`, `value_seed`,
+`value_root_weight`, and `device`, the gate's `handicap_half_points`, self-play's handicap range,
+which enters both as a
 pair, and `start_plies`) enter fingerprints and records only when they differ from their defaults,
 so `mcts1` through `mcts4` keep their own; `window` enters as the generations it adds
 ([Window](#window)). The self-play settings from `start_mix` on come in groups, each turned on by

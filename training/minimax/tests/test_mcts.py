@@ -671,6 +671,42 @@ class MctsTrainingTest(unittest.TestCase):
             with self.assertRaisesRegex(MctsDataError, "nonzero reserved byte"):
                 open_mcts_features(root)
 
+    def test_v3_value_root_weight_blends_outcome_with_root_value(self) -> None:
+        net = read_mcts_net(MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net").parameters
+        records = planted_records(net, 120, 19)
+        # Set game outcomes to 0 (all losses) and root values to 1.0 (all wins) so weight 1.0
+        # must pull the trained value head strongly positive while weight 0.0 pulls it negative.
+        records["count"] = 2
+        records["result_sum"] = 0
+        records["root_value_sum"] = 2.0
+        with repository_temporary_directory() as temporary:
+            root = Path(temporary)
+            write_features(root / "features", records)
+            with self.assertRaisesRegex(MctsDataError, "between 0 and 1"):
+                train(root / "features", root / "bad", l2_grid=(1e-4,), max_iterations=10,
+                      threads=2, design=MCTS_V3_DESIGN, value_epochs=2, value_root_weight=1.5,
+                      device="cpu")
+            with self.assertRaisesRegex(MctsDataError, "only supported for mcts-v3 and mcts-v4"):
+                train(root / "features", root / "v2", l2_grid=(1e-4,), max_iterations=10,
+                      threads=2, design=MCTS_V2_DESIGN, value_root_weight=0.5)
+            out_zero = train(root / "features", root / "zero", l2_grid=(1e-4,), max_iterations=10,
+                             threads=2, design=MCTS_V3_DESIGN, value_epochs=12, value_batch_size=32,
+                             value_lr=2e-2, value_weight_decay=(1e-3,), value_root_weight=0.0,
+                             device="cpu")
+            out_root = train(root / "features", root / "root", l2_grid=(1e-4,), max_iterations=10,
+                             threads=2, design=MCTS_V3_DESIGN, value_epochs=12, value_batch_size=32,
+                             value_lr=2e-2, value_weight_decay=(1e-3,), value_root_weight=1.0,
+                             device="cpu")
+        self.assertNotIn("value_root_weight", out_zero["settings"])
+        self.assertEqual(out_root["settings"]["value_root_weight"], 1.0)
+        val_chunks = tensor_chunks(torch, [records[records["split"] == 1]], MCTS_V3_DESIGN)
+        _, zero_logits = logits(torch, integer_parameters(torch, parameters_from_report(out_zero)),
+                                val_chunks[0])
+        _, root_logits = logits(torch, integer_parameters(torch, parameters_from_report(out_root)),
+                                val_chunks[0])
+        self.assertLess(float(zero_logits.mean()), -0.5)
+        self.assertGreater(float(root_logits.mean()), 0.5)
+
     def test_damaged_features_are_refused(self) -> None:
         records = planted_records(read_mcts_net(REFERENCE_NET).parameters, 10, 5)
         with repository_temporary_directory() as temporary:

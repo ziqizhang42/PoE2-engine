@@ -561,6 +561,21 @@ class MctsRecipeTest(MctsRecipeFixture):
             {stage for stage in fp_custom if fp_custom[stage] != fp_v4[stage]},
             {"iteration:g000:training", "iteration:g001:training"},
         )
+        v4_blended = self.chain(
+            CHAIN + '\n[defaults.training]\ndesign = "mcts-v4"\nvalue_epochs = 30\n'
+            "value_root_weight = 0.5\n")
+        fp_blended = stage_fingerprints(v4_blended)
+        self.assertEqual(
+            {stage for stage in fp_v4 if fp_v4[stage] != fp_blended[stage]},
+            {"iteration:g000:training", "iteration:g001:training"},
+        )
+        self.assertTrue(any("value target 50% root value" in line for line in self.plan(v4_blended)))
+        with self.assertRaisesRegex(MctsWorkflowError, "value settings are out of range"):
+            self.chain(CHAIN + '\n[defaults.training]\ndesign = "mcts-v4"\n'
+                       "value_root_weight = 1.2\n")
+        with self.assertRaisesRegex(MctsWorkflowError, "does not use"):
+            self.chain(CHAIN + '\n[defaults.training]\ndesign = "mcts-v2"\n'
+                       "value_root_weight = 0.5\n")
 
     def test_the_puct_constant_moves_only_the_stages_that_search_with_a_net(self) -> None:
         before = stage_fingerprints(self.chain())
