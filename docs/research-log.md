@@ -4,6 +4,95 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-18 — where does PUCT spend time between moves?
+
+With the v0.23.0 net `mcts9/g000` fixed, advancing the root took 15.5 ms on average in a
+profile of 80 native 100 ms searches at plies 10–29 (four lines, three distinct starts,
+development-v3 at 7 points, one thread, 256 MiB). Looking up a new link averaged only 1.06
+table probes. Scanning nodes in allocation order when the root changes, prefetching their
+edges, and immediately following transpositions into the part already scanned reduced the
+time to retain the same graph. Capacity pruning still uses depth-first marking.
+
+- Reuse at fixed work, candidate `576660c` against `947f37a`. On ten further development-v3
+  sequences at 7 points, 256 MiB, one thread, plies 10–31, 54,000 new simulations a turn in
+  addition to the visits inherited from the preceding turn, total time fell from 13.59 s to
+  12.84 s (1.058× throughput). Advancing the root accounted for 1.81 s and 1.06 s of that.
+  At 64 MiB with 38,000 new simulations, eight other lines gave 1.042×. Replaying recorded
+  moves at 256 MiB gave 1.044× on one thread and 1.092× on four. On one thread 1,831 searches
+  and their 1,831 zero-visit probes agreed field for field, including searches with many
+  prunings. A separate traversal agreed on the retained positions and order at 259 changes
+  of root.
+- Chromium 151, v0.23.0 against a development package of the same version with the change.
+  At 64 MiB, eight lines adding 30,000 visits after a two-visit probe each turn gave 1.046×
+  on one thread (312 identical results) and 1.043× on four (recorded replies). Fresh-root
+  speed on one thread was about even natively and in Chromium. Across 64 fresh Chromium
+  pairs with both package orders, two positions and 135k or 190k visits, the ratio was
+  1.001×. Loading the release twice under different names gave 1.000× in 32 pairs.
+  The four-thread fresh ratio ranged from 0.985× to 1.028×. Gains depend on reuse.
+  With heavy pruning at 1 MiB the native harness gave 0.984×, then 0.996× in a repeat.
+  The median of nine fresh searches after d4 c3 at that size on the actual binaries was
+  1.000×. Advancing the root took under 1% of the repeat's time and improved from 23.1
+  to 22.2 ms. The small loss in that harness was elsewhere in the search.
+- The official one-thread `mcts-gate` on shuffled holdout-v3 at 7 points, 100 ms a move
+  and 256 MiB scored 50.225% (706–697–597, 2,000 games, paired 95% sequence 49.890–50.630%).
+  The estimate was +18.1 normalized Elo. LLR 2.892 fell short of 2.944, leaving `continue`.
+  Only 12 of 1,000 pairs scored other than half. We kept the measured speed improvement
+  with unchanged fixed-work results. The gate leaves a small loss possible.
+- Against the same build's minimax on development-v3 at 7 points and 100 ms per move, with
+  one thread per engine and default memory, MCTS scored 68.5% in 100 games (59–22–19,
+  paired 95% sequence 59.7–77.0%).
+
+**Move storage.** The following one-thread experiments used the new graph traversal with the
+same net. Packing only the moves of positions with no children gave 0.996× throughput in eight
+256 MiB replay sequences. Only 22% of move slots belonged to such positions. Evaluating just
+their value, then computing the policy on a second visit, gave 0.908×.
+
+The most promising prototype stored the four highest priors at non-root nodes and materialized
+the full list before selecting the last of those four. It recomputes the policy, moves the
+visited edges and repairs the links to them. Unvisited moves share the same first-play value,
+so the leading unvisited prior bounds the skipped tail. With tiny priors it starts with all
+moves. I screened widths 2, 4 and 8, then retested 4 on new development-v3 lines at 7 points,
+adding 54,000 visits per move from ply 10 through 31.
+
+- At 256 MiB over nine lines, the mean arena space occupied by nodes and move lists fell from
+  35.72 to 20.89 MiB, excluding the table and including abandoned lists. Neither engine pruned,
+  all 198 results matched, and throughput was 1.079× that of `576660c`.
+- At 64 MiB over eight other lines it went from 12 prunings to 2 and ran at 1.021×.
+  Of 176 results, 55 changed, including three best moves. In 200 games on shuffled
+  development-v3 at 7 points, 100 ms and 64 MiB per engine, it scored 49.5% against
+  `576660c` (70–72–58, paired 95% sequence 46.8–52.2%). Of 100 pairs, 98 were even.
+  This is the next layout worth testing with multiple threads, self-play and WebAssembly.
+  Different pruning can change the moves, so it needs its own strength gate.
+
+**Endgame proofs.** On the same search I tested three one-thread proof prototypes in
+`build/mcts-next/proof/`. They close only terminal positions, the last two squares or the last
+four, propagate demonstrated wins, draws and losses, skip solved children, and stop at a
+proven root. A separate Boolean minimax search checks whether the mover can force a win
+and whether it can avoid losing. It verified 287,360 node results across 48 positions and
+the three solvers, checking the move at each nonterminal proof too. The checks overlap.
+
+- At 100 ms, 256 MiB, 7 points, on 32 development-v3 trajectories plus 16 with a changed
+  last move, all at 17 and 18 empties, the four-empty variant reached 1.8× as many distinct
+  positions and changed 15 of 96 root moves. It proved none of the roots. The oracle found
+  every choice by both engines preserved the best possible win/draw/loss outcome, including
+  at 4,000 visits. The four-empty variant proved 15 of 16 roots with 14 empties and none
+  of 16 with 16 empties.
+  Against `576660c` on development-v3 at 7 points, 100 ms and 256 MiB, it scored 50.25%
+  (63–62–75, 200 games, paired 95% sequence 47.5–53.0%). Keep it experimental.
+- A standalone alpha-beta endgame solver caches exact outcomes by ternary position keys
+  and orders moves by both players' immediate score gains. Of the same 96 positions at
+  17–18 empties, it solved 82 in under 100 ms. The slowest took 627 ms. I tested a 45 ms
+  cap on 256 different positions, giving a fresh PUCT search the remaining time if interrupted.
+  It proved 64, 58, 50 and 30 of 64 roots at 14, 16, 17 and 18 empties respectively. All 202
+  proofs and moves agreed with the Boolean oracle. On the other 54 positions the fallback also
+  kept the outcome, as did ordinary 100 ms PUCT on all 256. Mean total time was 29.45 ms,
+  maximum 99.073 ms. These prototypes assume 7 points. The direct solver used up to 5 MiB
+  beyond the PUCT budget. Its promise is fast certified outcomes. A proof of win, draw or
+  loss leaves the exact point margin open.
+
+The scripts, position selection, limitations and detailed timings are in
+`build/mcts-next/README.md`. The earlier profiling is in `build/v023-graph-study/`.
+
 ## 2026-12-18: does 0.23.0 search as fast as 0.22.0?
 
 Yes — minimax, random playouts, and earlier MCTS nets match 0.22.0, and default PUCT (`mcts9/g000`, `mcts-v4`) searches at `1.02x`–`1.34x` 0.22.0 (`mcts5/g002`, `mcts-v3`) on one thread natively (`0.94x`–`1.47x` in Chromium 151) and `1.00x`–`1.09x` on four threads natively (`1.00x`–`1.24x` in Chromium 151). Although `mcts-v4` adds the 32-unit policy residual on top of `mcts-v3`, `mcts9/g000`'s sharper policy concentrates visits deeper with more transposition hits after 10 stones.
