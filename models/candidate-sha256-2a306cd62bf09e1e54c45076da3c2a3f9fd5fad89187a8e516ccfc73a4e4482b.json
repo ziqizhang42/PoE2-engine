@@ -1,0 +1,153 @@
+{
+  "benchmarks": {
+    "inference": {
+      "iterations": 100,
+      "positions": 2048,
+      "positions_per_second": 1810882.0870769315,
+      "seconds": 0.11309405590873212
+    },
+    "search": {
+      "positions": 16,
+      "simulations": 2000,
+      "simulations_per_second": 583972.5837230701
+    }
+  },
+  "git_commit": "084d083d5fd599881cce344130d1e21831bac1ba",
+  "lineage": {
+    "parent": "mcts9/g000",
+    "teacher": "mcts9/g000"
+  },
+  "metrics": {
+    "test": {
+      "policy_cross_entropy": 1.1724765736142577,
+      "policy_target_entropy": 0.930777790322536,
+      "policy_uniform_cross_entropy": 2.8580157162087447,
+      "positions": 157458,
+      "top_move_agreement": 0.7606382176365886,
+      "value_brier": 0.03255107688273865,
+      "value_calibration_error": 0.010955125699979569,
+      "value_log_loss": 0.2345374607289849,
+      "value_target_mean": 0.5068727939180017,
+      "weight": 265176.0
+    },
+    "validation": {
+      "policy_cross_entropy": 1.1077001396337873,
+      "policy_target_entropy": 0.9049416258731966,
+      "policy_uniform_cross_entropy": 2.841015350507833,
+      "positions": 157919,
+      "top_move_agreement": 0.789908190778122,
+      "value_brier": 0.03283631832258072,
+      "value_calibration_error": 0.007876773651774539,
+      "value_log_loss": 0.22814135338043998,
+      "value_target_mean": 0.5008703104676165,
+      "weight": 263699.0
+    }
+  },
+  "model_id": "candidate-sha256-2a306cd62bf09e1e54c45076da3c2a3f9fd5fad89187a8e516ccfc73a4e4482b",
+  "net": {
+    "design": "mcts-v5",
+    "file": "candidate-sha256-2a306cd62bf09e1e54c45076da3c2a3f9fd5fad89187a8e516ccfc73a4e4482b.poe2net",
+    "id": "2a306cd62bf0",
+    "name": "mcts10/g000",
+    "parameters": 180249,
+    "sha256": "2a306cd62bf09e1e54c45076da3c2a3f9fd5fad89187a8e516ccfc73a4e4482b"
+  },
+  "provenance": {
+    "candidate_report_sha256": "4cb60300a08bea32f30eead76ca14f41d6e8fe9ab7c9d6b6994e489cbca24130",
+    "features_manifest_sha256": "25b2340ef55a359cce499ef9761086fa9628cb8f316d68a67584aa60d51196bc",
+    "training_report_sha256": "19ac4928467db1aca813ba8d3694c0e7c2f641272a45d8de17ebd5f95b32a731"
+  },
+  "recipe": {
+    "iteration": "g000",
+    "path": "training/minimax/recipes/mcts10.toml",
+    "run": "mcts10"
+  },
+  "schema": "poe2-archived-mcts-model",
+  "schema_version": 1,
+  "search": {
+    "first_play_reduction": 0.2,
+    "puct": 1.0
+  },
+  "selfplay": {
+    "chunk_games": 2000,
+    "corpus_id": "mcts10-g000",
+    "decided_root_value": 0.15,
+    "forced_playouts": 2.0,
+    "games": 60000,
+    "handicap_core_max_half_points": 16,
+    "handicap_core_min_half_points": 12,
+    "handicap_core_percent": 80,
+    "handicap_max_half_points": 20,
+    "handicap_min_half_points": 8,
+    "late_temperature": 0.25,
+    "late_temperature_halflife": 3.0,
+    "late_temperature_positions": "close",
+    "move_visits": "raw",
+    "positions": 1575224,
+    "root_first_play_reduction": 0.0,
+    "root_noise_alpha": 10.83,
+    "root_noise_weight": 0.25,
+    "search": {
+      "first_play_reduction": 0.2,
+      "puct": 1.0
+    },
+    "seed": 1,
+    "simulations": 4000,
+    "start_mix": "engines",
+    "start_plies": 12,
+    "start_search_simulations": 0,
+    "start_search_temperature": 1.4,
+    "start_source_weights": [
+      625,
+      150,
+      100,
+      100,
+      25
+    ],
+    "temperature_plies": 12,
+    "tree_mb": 64,
+    "workers": 6
+  },
+  "training": {
+    "fits": [
+      {
+        "iterations": 500,
+        "l2": 1e-06,
+        "validation": {
+          "policy_cross_entropy": 1.2003900867352355,
+          "policy_target_entropy": 0.9049416258731966,
+          "policy_uniform_cross_entropy": 2.841015350507833,
+          "positions": 157919,
+          "top_move_agreement": 0.7660476528162792,
+          "weight": 263699.0
+        }
+      },
+      {
+        "iterations": 500,
+        "l2": 1e-05,
+        "validation": {
+          "policy_cross_entropy": 1.2218713459473778,
+          "policy_target_entropy": 0.9049416258731966,
+          "policy_uniform_cross_entropy": 2.841015350507833,
+          "positions": 157919,
+          "top_move_agreement": 0.7514097512694398,
+          "weight": 263699.0
+        }
+      },
+      {
+        "iterations": 500,
+        "l2": 0.0001,
+        "validation": {
+          "policy_cross_entropy": 1.3128603916608739,
+          "policy_target_entropy": 0.9049416258731966,
+          "policy_uniform_cross_entropy": 2.841015350507833,
+          "positions": 157919,
+          "top_move_agreement": 0.6979434885987432,
+          "weight": 263699.0
+        }
+      }
+    ],
+    "selected_l2": 1e-06
+  },
+  "validated_at_utc": "2026-12-19T07:38:12.300Z"
+}
