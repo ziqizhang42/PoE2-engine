@@ -4,6 +4,50 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-19 — should PUCT always play the most visited move?
+
+A move can keep its lead in visits after the search has turned to another move. After
+development-v3 line 1446 and `d4 b6`, the search with reuse gave `b5` 14,101 visits and
+a mean of 0.583 after 8,000 new simulations. All of the next 8,000 went to `e3`, which
+reached 10,931 visits and a mean of 0.709. By 64,000 new simulations `e3` led in visits.
+
+We kept `mcts9/g000`, graph reuse and PUCT selection fixed. For the [final choice](mcts.md#puct)
+we tried the mover's mean result minus `1 / sqrt(move visits)`. This lets a move with a
+higher estimate overtake the leader while discounting estimates from very few visits.
+The penalty is a heuristic. Repeated visits through a graph are correlated.
+
+On development-v3 at 7 points the prototype scored 51.92% at 4,000 new simulations
+(1,200 games), 51.63% at 16,000 (2,000 games) and 51.31% at 100 ms (996 games) against
+playing the visit leader. The implementation reproduced all 64,210 choices in the two
+fixed-work matches, including 3,843 changes from the visit leader. Training self-play
+still uses visits. In 64 self-play games with and without exploration, all 1,893 records
+matched byte for byte.
+
+In Chromium 151 the development package reached 1.083× the throughput of 0.23.0 after
+`d4 c3` and 1.010× after ten stones (one thread, 64 MiB, median of nine one-second
+searches). This comparison includes the earlier graph speedups.
+
+**Gate.** We kept the rule without an extra threshold. On shuffled holdout-v3 at 7 points,
+100 ms per move and one thread each, `f53165c` scored 51.009% against `fb0c3cb`
+(233–220–191 in 644 games). Of 322 openings played both ways, it finished half a point
+ahead on 16, even on 303 and half a point behind on 3. The test of 0 against +20
+normalized Elo crossed its upper boundary (2.972 against 2.944, `accept_alt`, estimate
++41.4). The separate paired 95% confidence sequence of 49.900–52.205% still included
+50%. Against the same build's minimax at 100 ms on shuffled development-v3 at 7 points
+(seed 231226), it scored 77% (67–13–20 in 100 games, 66.9–85.6%).
+
+**Endgame risk.** We solved the choices that differed from the visit leader with at most
+18 empty squares in the development matches. At 100 ms four of 677 improved the outcome
+under perfect play and none worsened it. At 16,000 new simulations two of 1,191 turned
+draws into losses and none improved. Both games actually drew. To reproduce the two
+positions, start with the indicated line of [development-v3](../eval/openings/development-v3.txt)
+at 7 points, then play the moves given. Player 1 was choosing with graph reuse.
+
+- Line 2745, then `d5 f2 b6 b2 f6 e4 e6 b3 d6 c6 f5 f3 b4 c2 f1 a6 d2 f7 a1 g1 d1 d7`.
+  The visit leader `c1` draws. The chosen move `c7` loses.
+- Line 3586, then `d6 c4 b6 e2 f1 d4 d2 e4 f5 f4 b4 c3 c5 e3 f3 b2 b3 g4 e7 f2`.
+  The visit leader `d5` draws. The chosen move `c1` loses.
+
 ## 2026-12-18 — can shorter PUCT move lists preserve the search when memory fills?
 
 Yes. On one thread, `9c836db` stores four moves at first for most non-root positions,
