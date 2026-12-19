@@ -854,7 +854,16 @@ TEST_CASE("WASM adapter's MCTS searches by PUCT with the built-in MCTS net by de
 
 TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
           "[wasm][adapter][mcts]") {
-  // The reference nets, not the built-in one: how often the best move changes depends on the net.
+  // How often the visit leader changes depends on the net. Use the reference nets.
+  const auto leader = [](const poe2::wasm::AnalysisSuccess& report) {
+    return std::ranges::max_element(report.lines, {},
+                                    [](const poe2::wasm::AnalysisLine& line) {
+                                      return std::pair{
+                                          line.visits.value(),
+                                          -poe2::square_index(poe2::parse_move(line.move)->square)};
+                                    })
+        ->move;
+  };
   const auto reference_net = [](std::string_view design) {
     return poe2::mcts::load_any_net_file(std::filesystem::path{POE2_SOURCE_DIR} / "tests" /
                                          "fixtures" / "mcts-nets" / design / "reference.poe2net")
@@ -888,7 +897,7 @@ TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
         [&reports](const poe2::wasm::AnalysisSuccess& report) { reports.push_back(report); }));
     REQUIRE(result == unreported);
 
-    // A report whenever the best move changes, each what the search would have returned had it
+    // A report whenever the visit leader changes, each what the search would have returned had it
     // stopped there, and last the result itself. This search ends long before a report by time.
     // PUCT's first simulation judges the position itself and visits no move.
     REQUIRE(reports.size() > 2);
@@ -905,7 +914,7 @@ TEST_CASE("WASM adapter reports MCTS's progress without changing its result",
       if (index > 0) {
         REQUIRE(report.nodes > reports[index - 1].nodes);
         if (index + 1 < reports.size()) {
-          REQUIRE(report.best_move != reports[index - 1].best_move);
+          REQUIRE(leader(report) != leader(reports[index - 1]));
         }
       }
     }

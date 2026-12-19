@@ -88,7 +88,7 @@ export interface AnalysisLine {
    * in full. Always false with MCTS.
    */
   readonly exact: boolean;
-  /** MCTS only: the simulations through `move`. Lines are in order of it, most first. */
+  /** MCTS simulations through this move. The chosen line comes first, then the others by visits. */
   readonly visits?: number;
   /**
    * MCTS only: Player 1's mean result of the simulations through `move`, a win 1, a draw 0.5,

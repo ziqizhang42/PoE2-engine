@@ -239,7 +239,9 @@ assert.deepEqual(
 );
 assert.equal(policyResult.evaluationHalfPoints, null);
 assert(policyResult.lines.every((line) => line.evaluationHalfPoints === null && line.winRate > 0 && line.winRate < 1));
-assert(policyResult.lines.every((line, index) => index === 0 || line.visits <= policyResult.lines[index - 1].visits));
+const playScore = (line) => 1 - line.winRate - 1 / Math.sqrt(line.visits); // Player 2 to move.
+assert(policyResult.lines.every((line) => playScore(line) <= playScore(policyResult.lines[0])));
+assert(policyResult.lines.every((line, index) => index < 2 || line.visits <= policyResult.lines[index - 1].visits));
 assert(policyResult.lines.every((line) => line.principalVariation[0] === line.move));
 // PUCT's first simulation judges the position itself and visits no move, so the first report
 // comes at the second.
@@ -697,6 +699,13 @@ assert.deepEqual(
   ],
 );
 assert(Math.abs(mctsV4Result.lines[0].winRate - (1 - 0.5357)) <= 0.5e-4);
+mctsV4Engine.reset();
+// At 1,107 visits e2 leads by visits and e7 by mean. The play score favors c7.
+const choice = mctsV4Engine.analyze({ ...mctsRequest, maxNodes: 1107, handicapHalfPoints: 14 });
+assert.equal(choice.bestMove, "c7");
+assert.deepEqual(choice.principalVariation, choice.lines[0].principalVariation);
+assert.deepEqual(choice.lines.slice(0, 2).map((line) => [line.move, line.visits]), [["c7", 273], ["e2", 293]]);
+assert(playScore(choice.lines[0]) > playScore(choice.lines[1]));
 mctsV4Engine.dispose();
 
 // A net is read by its own engine's search only.

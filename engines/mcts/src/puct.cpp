@@ -740,14 +740,18 @@ class PuctSearch final {
           .principal_variation = principal_variation(index),
       });
     }
-    std::ranges::sort(result.root_moves, [](const RootMove& left, const RootMove& right) {
-      if (left.visits != right.visits) {
-        return left.visits > right.visits;
-      }
-      return square_index(left.move.square) < square_index(right.move.square);
-    });
+    std::ranges::sort(result.root_moves, RootMove::by_visits);
 
     if (!result.root_moves.empty()) {
+      if (options_.puct_root_choice == PuctRootChoice::kPenalized) {
+        // The child's mean can include visits through other parents. Penalize by how often
+        // this root tried the move, including visits inherited from an earlier search.
+        const auto score = [](const RootMove& move) {
+          return move.win_rate - 1.0 / std::sqrt(static_cast<double>(move.visits));
+        };
+        const auto best = std::ranges::max_element(result.root_moves, {}, score);
+        std::rotate(result.root_moves.begin(), best, best + 1);
+      }
       result.best_move = result.root_moves.front().move;
       result.principal_variation = result.root_moves.front().principal_variation;
     } else if (first != kNoNode) {

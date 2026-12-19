@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+- PUCT in `poe2_mcts` and the browser package now chooses the move with the highest mean
+  result for the mover minus `1 / sqrt(visits)`. The chosen move comes first in analysis,
+  followed by the other moves in visit order. UCB1 and training self-play still use visits.
 - PUCT finds the positions to keep between turns faster. On one thread it also stores shorter
-  move lists until a search needs more moves. The same memory budget and visit count give the
-  same results, including when the graph fills and is pruned.
+  move lists until a search needs more moves. These speedups preserve the search statistics
+  at fixed visits and memory, including when the graph fills and is pruned.
 - Fixed two C++ PUCT reuse bugs. Continuing `search_explored` with `search` at the same root
   could attach a move to another move's child and visits or skip a move that exploration had
   tried out of order. Self-play and ordinary matches avoid this sequence.

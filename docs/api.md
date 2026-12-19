@@ -152,7 +152,7 @@ An engine keeps its table and history scores from one search to the next until `
 ### MCTS Command Line
 
 `poe2_mcts` is a Monte Carlo tree search. By default it searches by PUCT with its built-in net,
-`mcts4/g000`; with `--selection ucb1` it judges positions by that net's value, by the
+`mcts9/g000`. With `--selection ucb1` it judges positions by that net's value, by the
 `pattern-gain` net of a minimax net file (`--net`), or by random playouts (`--value playout`)
 ([mcts.md](mcts.md#options)):
 
@@ -169,6 +169,8 @@ the average depth of its simulations, which stops a search that has one of the o
 ([mcts.md](mcts.md#limits)). A search continues the tree of the search before it when its position follows that
 one's root by moves the tree holds, so the visits it reuses count toward `go nodes`, until
 `newgame` or with `--tree-reuse off` ([mcts.md](mcts.md#tree-reuse)).
+PUCT chooses `bestmove` by the mover's mean result minus `1 / sqrt(move visits)`
+([mcts.md](mcts.md#puct)). UCB1 chooses the most visited move.
 While it searches it sends `info` lines of what it would answer then, whenever another move
 becomes the most visited and at least every 500 ms. Its `info` lines give `depth` with two
 decimals, the average depth of its simulations rounded down (`depth 3.24`), and add two fields

@@ -878,6 +878,9 @@ TEST_CASE("policy target pruning takes back the visits that forced playouts adde
   expected[15] = 3;
   // 0.72 visits rounds up to 1, which is pruned; the others are below 0 or have one visit.
   CHECK(selfplay::pruned_visits(result, priors, 1.0) == expected);
+  auto reordered = result;
+  std::swap(reordered.root_moves[0], reordered.root_moves[2]);
+  CHECK(selfplay::pruned_visits(reordered, priors, 1.0) == expected);
 
   const poe2::mcts::SearchResult lone{.root_moves = {root_move(5, 1, 0.3)}, .simulations = 2};
   std::array<std::uint32_t, kCellCount> kept{};

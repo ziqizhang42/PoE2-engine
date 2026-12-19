@@ -59,6 +59,12 @@ enum class Selection : std::uint8_t {
 
 [[nodiscard]] std::string_view selection_name(Selection selection) noexcept;
 
+// How PUCT chooses the move to play after the simulations, including in progress reports.
+enum class PuctRootChoice : std::uint8_t {
+  kPenalized,  // Mean win rate minus 1 / sqrt(edge visits).
+  kMostVisited,
+};
+
 // Margins are summed in the units of the net's score, 1/32 of a half-point, so that a net's
 // fractional scores add exactly and a playout's margin is a whole number of them.
 inline constexpr int kMarginUnitsPerHalfPoint = 32;
@@ -106,6 +112,7 @@ struct SearchOptions {
   // without locks (docs/mcts.md, Threads). With more than one, a search can return a different
   // result from one run to the next.
   int threads = 1;
+  PuctRootChoice puct_root_choice = PuctRootChoice::kPenalized;
 
   friend bool operator==(const SearchOptions&, const SearchOptions&) = default;
 };
@@ -288,13 +295,20 @@ struct RootMove {
   // first among equal visits, as far as the tree goes.
   std::vector<Move> principal_variation;
 
+  [[nodiscard]] static bool by_visits(const RootMove& left, const RootMove& right) noexcept {
+    if (left.visits != right.visits) {
+      return left.visits > right.visits;
+    }
+    return square_index(left.move.square) < square_index(right.move.square);
+  }
+
   friend bool operator==(const RootMove&, const RootMove&) = default;
 };
 
 struct SearchResult {
   std::optional<Move> best_move;
-  // Most visits first, and the lower square index first among equal visits. The first is the
-  // best move. PUCT lists only the moves it visited.
+  // The chosen move first, then the others by visits. PUCT lists only visited moves and
+  // breaks ties in penalized score by visits, then by lower square index.
   std::vector<RootMove> root_moves;
   // The best move's.
   std::vector<Move> principal_variation;
@@ -352,7 +366,8 @@ inline constexpr std::chrono::milliseconds kProgressInterval{500};
 // that makes another move the most visited (the first simulation included), and after a
 // simulation when kProgressInterval has passed since the start or its last report, checked every
 // 64 simulations. A report only reads the tree, so a search returns the same result with or
-// without a sink; the last report may be from before the last simulations.
+// without a sink. With PUCT the chosen move can change between reports even if the most
+// visited move stays the same.
 using ProgressSink = std::function<void(const SearchResult&)>;
 
 class Search final {

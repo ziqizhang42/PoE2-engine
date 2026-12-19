@@ -318,7 +318,7 @@ template <int N>
   return canonicalize_position_key(child.key()).key;
 }
 
-// MCTS's root moves as lines, most visited first, each with every legal move that turns or
+// MCTS's root moves as lines, chosen move first, each with every legal move that turns or
 // mirrors into it. Evaluations and win rates are Player 1's, as minimax's evaluations are. A search
 // with an MCTS net keeps no margins, so its lines have no evaluation.
 [[nodiscard]] AnalysisSuccess make_mcts_success(const mcts::SearchResult& result,

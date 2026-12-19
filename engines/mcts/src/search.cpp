@@ -234,12 +234,7 @@ class TreeSearch final {
           .principal_variation = principal_variation(child),
       });
     }
-    std::ranges::sort(result.root_moves, [](const RootMove& left, const RootMove& right) {
-      if (left.visits != right.visits) {
-        return left.visits > right.visits;
-      }
-      return square_index(left.move.square) < square_index(right.move.square);
-    });
+    std::ranges::sort(result.root_moves, RootMove::by_visits);
 
     if (!result.root_moves.empty()) {
       result.best_move = result.root_moves.front().move;

@@ -37,6 +37,10 @@ and settings ([mcts.md](mcts.md#limits)), so a game is the same whatever thread 
 whatever chunk it is in. The data of a corpus is the same byte for byte for any number of workers
 and any chunking; the tests hold both.
 
+Training self-play keeps the root moves in visit order, including for exploration, pruning
+the policy target and sampling moves. The [PUCT penalty](mcts.md#puct) used for matches
+and analysis does not affect these games.
+
 With `--start-plies n` (0, the default, starts every game from the empty board), a game first
 plays a number of moves drawn uniformly from 0 through n, the first number its random numbers
 give, and records none of them; the search then plays and records the rest, and every recorded

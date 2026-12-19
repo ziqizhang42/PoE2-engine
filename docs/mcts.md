@@ -3,12 +3,12 @@
 `poe2_mcts` is a second engine for the 7x7 game, a Monte Carlo tree search. It is an experiment:
 the aim is to see how the algorithm does in this game and to improve it in measured steps, not
 to make it beat minimax. By default it searches by PUCT, as AlphaZero does ([PUCT](#puct)), with
-the net built into it, `mcts4/g000` ([Nets](#nets)). It can also search by UCT, judging a position
+the net built into it, `mcts9/g000` ([Nets](#nets)). It can also search by UCT, judging a position
 by a game of uniformly random moves (the first version, and the default through 0.16.0), by
 minimax's `pattern-gain` net, or by the value of a net of its own. It uses the game's rules
 (`game/`), the engine protocol (`poe2_engine_stdio`), minimax's evaluator and nets, which it reads
-and does not change, and minimax's net file container. The browser package searches with it, by
-UCB1 with random playouts, when an engine is created with `search: "mcts"`
+and does not change, and minimax's net file container. The browser package also defaults to
+PUCT when an engine is created with `search: "mcts"`
 ([wasm.md](wasm.md#mcts)).
 
 ```bash
@@ -53,9 +53,9 @@ handicap shifts every final margin, so with playouts it changes which games are 
 search. An MCTS net reads the handicap too, in the side to move's margin, its value's input, so a
 search with one judges both finished games and the net's positions against the handicap it is given,
 from -1,000 to 1,000 half-points. A net's value extrapolates at handicaps its games never had.
-`mcts4/g000`, the built-in net since 0.19.0, and `mcts3/g000` learned from games whose handicaps
+`mcts4/g000`, the built-in net in 0.19.0, and `mcts3/g000` learned from games whose handicaps
 were drawn from 4 to 10 points ([mcts-data.md](mcts-data.md#handicaps)), and read the margin from
-the first move: from the empty board, 2,000 simulations with the built-in net give Player 1 99.4%
+the first move: from the empty board, 2,000 simulations with `mcts4/g000` gave Player 1 99.4%
 against 0.5 points, 84.2% against 5.5, 61.3% against 7, 12.3% against 10.5, and 0.0% against 20.5
 (99.2%, 81.6%, 63.2%, 14.3%, and 0.1% with 0.21.0, without a first-play reduction).
 The nets before them learned from games with 11, 5.5 points,
@@ -84,7 +84,7 @@ worth more with few squares left. The net rates the side to move too high early 
 Player 1 too high later, which the offsets take out. The curve belongs to that net; with
 another net it is only an approximation.
 
-When the search stops, the engine plays the root move with the most visits, the lower square
+When the search stops, UCB1 plays the root move with the most visits, the lower square
 index among equal visits. Its reported score is that move's mean margin, rounded to
 half-points, for the side to move. The principal variation follows the most visited child from
 the root down.
@@ -114,6 +114,14 @@ build/release/engines/mcts/poe2_mcts --net <file>
    gives a value. If the graph has room, the search also gets a prior for every legal move.
    On one thread it can defer storing some moves until it needs them ([Memory](#memory)).
 3. **Back up** through every move on the way down.
+
+For matches and analysis, PUCT plays the visited root move that maximizes
+`Q - 1 / sqrt(N)`. `Q` is the child's mean result for the mover, with a draw worth half.
+`N` counts visits through this move, including reused visits. A move tried less often
+needs a higher mean to win. Ties favor more visits, then the lower square index.
+The chosen move comes first in the result, followed by the rest in visit order. The
+penalty affects neither the simulations nor the win rates reported. [Training
+self-play](mcts-data.md) keeps visit order throughout.
 
 PUCT searches a graph, not a tree: a position has one node however many orders of moves reach it,
 found by its stones and side to move in a table, so that what a search finds about a position
@@ -365,7 +373,9 @@ new most visited move every eight of its own simulations.
 While it searches, the engine reports what it would answer if it stopped: after a simulation that
 makes another move the most visited (the first included), and after a simulation when 500 ms have
 passed since the start or the last report, checked every 64 simulations. The reports only read
-the tree, so they change no search. After the search it reports two lines before `bestmove`.
+the tree, so they change no search. A new visit leader can leave PUCT's chosen move
+unchanged, and the choice can change between reports. After the search it reports two lines
+before `bestmove`.
 From the empty board with `go nodes 100000` and `--selection ucb1 --value playout`, 56 reports,
 of which the first three, then the last two lines:
 
@@ -395,7 +405,7 @@ both, `depth` as the average's whole part, which this engine reported through 0.
 the best move's mean final margin and `wdl` its wins, draws, and losses in thousandths, both for
 the side to move; a draw is a final margin of 0, which needs a whole-point handicap, or with the
 net value a position the net scores exactly at 0. `nodes` is the root's visits, which a new tree has one of for each
-simulation, and `pv` follows the most visited move from each position.
+simulation, and `pv` begins with the chosen move and follows the most visited replies.
 
 In the diagnostics line `winrate` and `meanmargin` are the best move's, for the side to move.
 `treenodes` is the size of the tree, `treecapacity` the most it may hold, `prunings` the times
@@ -596,7 +606,7 @@ against the one before: [mcts-training.md](mcts-training.md).
 
 ## Speed
 
-With its built-in net, `mcts4/g000`, PUCT runs 0.59 million simulations a second on one thread after
+With `mcts4/g000`, the built-in net at the time, PUCT ran 0.59 million simulations a second on one thread after
 `d4 c3` and 0.73 million after 10 stones (`a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`) in the default 256 MiB
 graph (0.63 and 0.80 million in 64 MiB), and UCB1 with random playouts 1.67 and 1.86 million (the
 release build on the development machine, searches of one second against 7 points on a new engine,

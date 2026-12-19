@@ -491,6 +491,10 @@ TEST_CASE("mcts with puct returns legal, consistent results", "[mcts][search][pu
     REQUIRE(result.lowest_margin == 0.0);
     REQUIRE(result.highest_margin == 0.0);
 
+    const auto score = [](const poe2::mcts::RootMove& move) {
+      return move.win_rate - 1.0 / std::sqrt(static_cast<double>(move.visits));
+    };
+    const auto& best = result.root_moves.front();
     // The first simulation judges the root itself.
     std::uint64_t visits = 0;
     for (std::size_t index = 0; index < result.root_moves.size(); ++index) {
@@ -500,7 +504,11 @@ TEST_CASE("mcts with puct returns legal, consistent results", "[mcts][search][pu
       REQUIRE(move.win_rate >= 0.0);
       REQUIRE(move.win_rate <= 1.0);
       REQUIRE(move.mean_margin == 0.0);
-      if (index > 0) {
+      REQUIRE(score(best) >= score(move));
+      if (index > 0 && score(best) == score(move)) {
+        REQUIRE(poe2::mcts::RootMove::by_visits(best, move));
+      }
+      if (index > 1) {
         const poe2::mcts::RootMove& previous = result.root_moves[index - 1];
         REQUIRE(move.visits <= previous.visits);
         if (move.visits == previous.visits) {
@@ -514,6 +522,45 @@ TEST_CASE("mcts with puct returns legal, consistent results", "[mcts][search][pu
     REQUIRE(result.principal_variation == result.root_moves.front().principal_variation);
     require_lines_and_depths(position, result);
   }
+}
+
+TEST_CASE("puct can play a move that leads neither in visits nor in mean win rate",
+          "[mcts][search][puct]") {
+  SearchOptions options = puct(8 * poe2::mcts::kMebibyte);
+  options.mcts_net = reference_mcts_net(poe2::mcts::kMctsV4Design);
+  options.first_play_reduction = 0.2;
+  options.tree_reuse = true;
+  const Position position = position_after({"d4", "a1", "c4"});
+  constexpr std::uint64_t kVisits = 1107;
+  Search play{options};
+  (void)play.search(position, EngineLimits{.nodes = kVisits - 1});
+  std::vector<SearchResult> reports;
+  SearchResult result =
+      play.search(position, EngineLimits{.nodes = kVisits}, poe2::kStandardHandicapHalfPoints,
+                  [&reports](const SearchResult& report) { reports.push_back(report); });
+  REQUIRE(result.reused_visits == kVisits - 1);
+  REQUIRE(reports.size() == 1);
+  REQUIRE(reports.front() == result);
+  REQUIRE(result.root_moves.size() > 2);
+  REQUIRE(result.best_move == poe2::parse_move("c7"));
+  REQUIRE(result.principal_variation == result.root_moves.front().principal_variation);
+  REQUIRE_FALSE(result.principal_variation.empty());
+  REQUIRE(result.principal_variation.front() == result.best_move);
+  REQUIRE(result.root_moves.front().visits == 273);
+  REQUIRE(result.root_moves[1].visits == 293);
+  const auto highest =
+      std::ranges::max_element(result.root_moves, {}, &poe2::mcts::RootMove::win_rate);
+  CHECK(highest->move == poe2::parse_move("e7"));
+  CHECK(highest->visits == 12);
+
+  // The same simulations, with self-play's decision, keep every count, value and line.
+  options.puct_root_choice = poe2::mcts::PuctRootChoice::kMostVisited;
+  const SearchResult visits = Search{options}.search(position, EngineLimits{.nodes = kVisits});
+  REQUIRE(visits.best_move == poe2::parse_move("e2"));
+  REQUIRE(std::ranges::is_sorted(result.root_moves.begin() + 1, result.root_moves.end(),
+                                 poe2::mcts::RootMove::by_visits));
+  std::ranges::sort(result.root_moves, poe2::mcts::RootMove::by_visits);
+  CHECK(result.root_moves == visits.root_moves);
 }
 
 TEST_CASE("mcts with puct gives the same result for a position whatever was searched before",
@@ -826,20 +873,22 @@ TEST_CASE("mcts reports what it would return, without changing the search", "[mc
                       [&reports](const SearchResult& report) { reports.push_back(report); });
     REQUIRE(reported == unreported);
 
-    // A search this short ends long before its first report by time, so every report is a change
-    // of the most visited move, and the last report names the result's best move. The first comes
-    // from the first simulation that reaches a move, which with PUCT is the second.
+    // A search this short reports on changes of visit leader. PUCT can choose a different
+    // move, even when the leader stays the same.
+    const auto leader = [](const SearchResult& result) {
+      return std::ranges::min_element(result.root_moves, poe2::mcts::RootMove::by_visits)->move;
+    };
     REQUIRE_FALSE(reports.empty());
     REQUIRE(reports.front().simulations <= 2);
     REQUIRE(reports.front().root_moves.size() == 1);
-    REQUIRE(reports.back().best_move == reported.best_move);
+    REQUIRE(leader(reports.back()) == leader(reported));
     for (std::size_t index = 0; index < reports.size(); ++index) {
       const SearchResult& report = reports[index];
       REQUIRE(report.best_move == report.root_moves.front().move);
       REQUIRE(search.search(position, EngineLimits{.nodes = report.simulations}) == report);
       if (index > 0) {
         REQUIRE(report.simulations > reports[index - 1].simulations);
-        REQUIRE(report.best_move != reports[index - 1].best_move);
+        REQUIRE(leader(report) != leader(reports[index - 1]));
       }
     }
   }

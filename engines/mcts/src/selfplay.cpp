@@ -696,17 +696,18 @@ template <typename Key>
 
 constexpr std::size_t kStartPlayoutTreeBytes = std::size_t{4} << 20U;
 
-// Each position is searched from a new tree, as before trees were reused, so that a corpus does
-// not depend on the searches before it and stays what it was.
-[[nodiscard]] SearchOptions without_tree_reuse(SearchOptions options) {
+// A corpus depends on neither the previous search nor the engine's final move rule.
+[[nodiscard]] SearchOptions selfplay_search_options(SearchOptions options) {
   options.tree_reuse = false;
+  options.puct_root_choice = PuctRootChoice::kMostVisited;
   return options;
 }
 
 // The searches one worker plays its games with: the self-play search, and with the engines' start
 // mix, minimax and random playouts.
 struct Players {
-  explicit Players(const SelfplayOptions& options) : search{without_tree_reuse(options.search)} {
+  explicit Players(const SelfplayOptions& options)
+      : search{selfplay_search_options(options.search)} {
     if (options.start_mix == StartMix::kEngines && options.start_plies > 0) {
       minimax = std::make_unique<minimax::Search>(
           minimax::SearchOptions{.hash_bytes = kStartMinimaxHashBytes});
@@ -1484,7 +1485,7 @@ std::array<std::uint32_t, kCellCount> pruned_visits(const SearchResult& result,
   if (result.root_moves.empty()) {
     return visits;
   }
-  const RootMove& best = result.root_moves.front();
+  const RootMove& best = *std::ranges::min_element(result.root_moves, RootMove::by_visits);
   const auto prior_of = [&priors](const RootMove& move) {
     return priors[static_cast<std::size_t>(square_index(move.move.square))];
   };
