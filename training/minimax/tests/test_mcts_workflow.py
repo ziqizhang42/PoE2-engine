@@ -570,6 +570,15 @@ class MctsRecipeTest(MctsRecipeFixture):
             {"iteration:g000:training", "iteration:g001:training"},
         )
         self.assertTrue(any("value target 50% root value" in line for line in self.plan(v4_blended)))
+        v5 = self.chain(
+            CHAIN + '\n[defaults.training]\ndesign = "mcts-v5"\nvalue_epochs = 30\n'
+            "value_root_weight = 0.5\n")
+        fp_v5 = stage_fingerprints(v5)
+        self.assertEqual(
+            {stage for stage in fp_blended if fp_blended[stage] != fp_v5[stage]},
+            {"iteration:g000:training", "iteration:g001:training"},
+        )
+        self.assertTrue(any("value target 50% root value" in line for line in self.plan(v5)))
         with self.assertRaisesRegex(MctsWorkflowError, "value settings are out of range"):
             self.chain(CHAIN + '\n[defaults.training]\ndesign = "mcts-v4"\n'
                        "value_root_weight = 1.2\n")

@@ -117,7 +117,7 @@ tables of the same names override them key by key:
 | | `max_iterations` | 500 | L-BFGS iterations of each fit |
 | | `threads` | 8 | PyTorch threads |
 | | `window` | 1 | the generation's own games and those of up to `window` - 1 ancestors ([Window](#window)) |
-| | `value_root_weight` | 0.0 | for `mcts-v3` and `mcts-v4`, the share of the teacher's `root_value` blended with the game's result `(1 - w) * result + w * root_value` for value training |
+| | `value_root_weight` | 0.0 | from `mcts-v3` onward, the share of the teacher's `root_value` blended with the game's result `(1 - w) * result + w * root_value` for value training |
 | `candidate_validation` | `samples` | 2048 | test positions compared with the engine |
 | | `benchmark_iterations` | 100 | passes of the inference benchmark |
 | | `search_positions` | 16 | openings searched twice with the net |
@@ -171,6 +171,13 @@ pattern embeddings, so it folds into one row per marked pattern before the rows 
 quantized to the file's bounds. The report records the residual settings, the gains' scale, and
 each epoch's losses (`residual_fit`). Recipes do not set the residual settings, so a recipe with
 `design = "mcts-v4"` trains with these defaults.
+
+With `design = "mcts-v5"` the [additional policy layer](mcts.md#mcts-v5) trains
+alongside the residual with the same optimizer settings. Its output weights start
+at zero. Only legal moves contribute to the sum over neighboring squares. The
+value tables stay frozen throughout the policy fit. The recipe
+[`mcts10.toml`](../training/minimax/recipes/mcts10.toml) starts from the archived
+`mcts9/g000` teacher and generates 60,000 games in its first window.
 
 ## Window
 

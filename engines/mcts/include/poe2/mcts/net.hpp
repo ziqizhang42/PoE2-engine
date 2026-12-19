@@ -40,6 +40,7 @@ inline constexpr std::string_view kMctsV3Design = "mcts-v3";
 // each scoring line through it (by its marked pattern), its class and phase, its gains, and the
 // value's first hidden layer, and add a learned sum of them to its policy logit.
 inline constexpr std::string_view kMctsV4Design = "mcts-v4";
+inline constexpr std::string_view kMctsV5Design = "mcts-v5";
 
 // The squares of the board fall into 10 classes under its turns and mirrors.
 inline constexpr std::size_t kSquareClassCount = 10;
@@ -102,6 +103,10 @@ inline constexpr std::int16_t kV4MaxBase = 4096;
 inline constexpr std::int16_t kV4MaxGainWeight = 128;
 inline constexpr int kV4GainCap = 64;
 inline constexpr std::int32_t kV4ContextLimit = 8192;
+inline constexpr std::size_t kV5Hidden = 8;
+inline constexpr std::size_t kV5Inputs = 2 * kV4PolicyHidden;
+inline constexpr std::size_t kV5MatrixSize = kV5Inputs * kV5Hidden;
+inline constexpr std::size_t kV5MixSize = kV5MatrixSize + (2 * kV5Hidden);
 
 // The class of each square, numbered in the order the classes first appear by square index: a1
 // is class 0, b1 class 1, and so on.
@@ -121,7 +126,7 @@ struct ValuePatternParameters {
   friend bool operator==(const ValuePatternParameters&, const ValuePatternParameters&) = default;
 };
 
-// The weights mcts-v2, mcts-v3, and mcts-v4 add to mcts-v1's policy, in file order.
+// The weights mcts-v2 and later designs add to mcts-v1's policy, in file order.
 struct PolicyPatternParameters {
   // Phase-major: [phase * kPolicyLineClassCount + class].
   std::vector<std::int16_t> line = std::vector<std::int16_t>(kPolicyLineWeightCount);
@@ -174,6 +179,16 @@ struct PolicyResidualParameters {
                          const PolicyResidualParameters&) = default;
 };
 
+// mcts-v5's last table. Each matrix row reads the local units then the sum of
+// neighboring legal units divided by eight. Its weights must fit signed bytes.
+struct PolicyMixParameters {
+  std::array<std::int16_t, kV5MatrixSize> matrix{};  // Scale 2^6.
+  std::array<std::int16_t, kV5Hidden> bias{};        // Scale 2^8.
+  std::array<std::int16_t, kV5Hidden> out{};         // Scale 2^10.
+
+  friend bool operator==(const PolicyMixParameters&, const PolicyMixParameters&) = default;
+};
+
 // Every learned value of a net, in file order.
 struct MctsNetParameters {
   // [phase * kSquareClassCount + class].
@@ -182,18 +197,19 @@ struct MctsNetParameters {
   std::array<std::int16_t, kPhaseCount> own_gain{};
   // Per phase, times the points the opponent would gain on the square.
   std::array<std::int16_t, kPhaseCount> opponent_gain{};
-  // Per ply (designs mcts-v0, mcts-v1, mcts-v2; zero in mcts-v3 and mcts-v4).
+  // Per ply (designs mcts-v0, mcts-v1, mcts-v2; zero in later designs).
   std::array<std::int32_t, kValuePlyCount> value_intercept{};
   // Per ply, times the side to move's margin in half-points after the handicap (mcts-v0..v2).
   std::array<std::int16_t, kValuePlyCount> value_slope{};
   // Present in designs mcts-v1 and mcts-v2.
   std::optional<ValuePatternParameters> value_patterns;
-  // Present in designs mcts-v2, mcts-v3, and mcts-v4.
+  // Present from mcts-v2.
   std::optional<PolicyPatternParameters> policy_patterns;
-  // Present in designs mcts-v3 and mcts-v4.
+  // Present from mcts-v3.
   std::optional<ValueNnueParameters> value_nnue;
-  // Present in design mcts-v4 only.
+  // Present from mcts-v4.
   std::optional<PolicyResidualParameters> policy_residual;
+  std::optional<PolicyMixParameters> policy_mix;
 
   friend bool operator==(const MctsNetParameters&, const MctsNetParameters&) = default;
 };
@@ -223,6 +239,9 @@ class MctsNet final {
   MctsNet(std::string sha256, minimax::NetMetadata metadata, const MctsNetParameters& parameters);
 
   [[nodiscard]] std::string_view design() const noexcept {
+    if (parameters_.policy_mix.has_value()) {
+      return kMctsV5Design;
+    }
     if (parameters_.policy_residual.has_value()) {
       return kMctsV4Design;
     }
@@ -279,6 +298,13 @@ class MctsNet final {
     std::int16_t margin_slope = 0;
   };
 
+  struct V5Tables {
+    // Four consecutive input bytes per dot product, local outputs before neighbor outputs.
+    alignas(64) std::array<std::array<std::int8_t, 8 * kV5Hidden>, kV4PolicyHidden / 4> blocks{};
+    std::array<std::int32_t, kV5Hidden> bias{};
+    std::array<std::int32_t, kV5Hidden> out{};
+  };
+
   struct V4Tables {
     // One row per line class, and a last row of zeros for places that are occupied or beyond
     // their line.
@@ -292,19 +318,20 @@ class MctsNet final {
     alignas(32) std::array<std::int16_t, kV4PolicyHidden> opponent_gain{};
     alignas(32) std::array<std::array<std::int16_t, kV3Hidden1>, kV4PolicyHidden> context{};
     alignas(32) std::array<std::int16_t, kV4PolicyHidden> out{};
+    std::unique_ptr<V5Tables> mix;
   };
 
   struct PrecomputedTables {
     std::array<std::array<std::int16_t, kCellCount>, kPhaseCount> square_class{};
     std::array<std::array<LineWeightPair, kLinePatternCount>, kLineKnots.size() - 1> line{};
     std::array<std::array<std::int32_t, kGainSummaryCount>, kValuePlyCount> gain{};
-    // mcts-v2, mcts-v3, and mcts-v4 policy weights by phase, then [pattern * kBoardSize + place],
+    // Policy weights from mcts-v2 by phase, then [pattern * kBoardSize + place],
     // with the pattern numbered as for the value; empty for other designs, whose nets keep their
     // size.
     std::vector<std::int16_t> policy_line;
-    // mcts-v3 NNUE value tables; null for other designs.
+    // NNUE value tables from mcts-v3 onward.
     std::unique_ptr<V3Tables> v3;
-    // mcts-v4 policy residual tables; null for other designs.
+    // Policy residual tables from mcts-v4 onward.
     std::unique_ptr<V4Tables> v4;
   };
 
@@ -320,8 +347,8 @@ class MctsNet final {
     const MctsNet& net, const Position& position,
     int handicap_half_points = kStandardHandicapHalfPoints) noexcept;
 
-// Portable scalar policy logits of an mcts-v4 net, computed from its parameters alone, for tests
-// comparing against the SIMD path; squares that are not legal moves hold 0.
+// Scalar policy for mcts-v4 and mcts-v5, computed from the parameters alone for comparison
+// with the SIMD path. Squares that are not legal moves hold 0.
 [[nodiscard]] std::array<std::int32_t, kCellCount> evaluate_v4_policy_portable(
     const MctsNet& net, const Position& position,
     int handicap_half_points = kStandardHandicapHalfPoints) noexcept;

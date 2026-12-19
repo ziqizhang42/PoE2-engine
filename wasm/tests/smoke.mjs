@@ -17,6 +17,7 @@ const [
   mctsNetSearchesPath,
   mctsV3NetPath,
   mctsV4NetPath,
+  mctsV5NetPath,
 ] = process.argv.slice(2);
 assert(loaderPath, "loader path is required");
 assert(packagePath, "package path is required");
@@ -29,6 +30,7 @@ assert(netSearchesPath, "path of the packaged nets' searches is required");
 assert(mctsNetSearchesPath, "path of the packaged MCTS nets' searches is required");
 assert(mctsV3NetPath, "path of the mcts-v3 reference net is required");
 assert(mctsV4NetPath, "path of the mcts-v4 reference net is required");
+assert(mctsV5NetPath, "path of the mcts-v5 reference net is required");
 
 const packageMetadata = JSON.parse(await readFile(packagePath, "utf8"));
 assert.equal(packageMetadata.name, "@poe2/engine-wasm");
@@ -215,7 +217,7 @@ assert.deepEqual(
   [policyValue.info.search, policyValue.info.evaluator, policyValue.info.threads, policyValue.info.hashMb],
   ["mcts", "policy-value", 1, 64],
 );
-assert.deepEqual(policyValue.info.designs, ["mcts-v0", "mcts-v1", "mcts-v2", "mcts-v3", "mcts-v4"]);
+assert.deepEqual(policyValue.info.designs, ["mcts-v0", "mcts-v1", "mcts-v2", "mcts-v3", "mcts-v4", "mcts-v5"]);
 const builtInMctsNetInfo = {
   name: builtInMctsNet.name,
   id: builtInMctsNet.id,
@@ -708,11 +710,26 @@ assert.deepEqual(choice.lines.slice(0, 2).map((line) => [line.move, line.visits]
 assert(playScore(choice.lines[0]) > playScore(choice.lines[1]));
 mctsV4Engine.dispose();
 
+const mctsV5Engine = await createEngine({
+  wasmUrl: wasmPath,
+  search: "mcts",
+  net: new Uint8Array(await readFile(mctsV5NetPath)),
+});
+assert.equal(mctsV5Engine.info.net.design, "mcts-v5");
+assert.equal(mctsV5Engine.info.net.name, "reference/mcts-v5");
+const mixed = mctsV5Engine.analyze({ ...mctsRequest, maxNodes: 2000, handicapHalfPoints: 14 });
+assert.deepEqual(
+  [mixed.ok, mixed.bestMove, mixed.nodes, ...mixed.principalVariation],
+  [true, "g4", 2000, "g4", "c5", "e6", "g6", "b3", "e3", "c6", "d5", "f3", "a4", "e4", "c3", "d6", "a3"],
+);
+assert(Math.abs(mixed.lines[0].winRate - (1 - 0.5453)) <= 0.5e-4);
+mctsV5Engine.dispose();
+
 // A net is read by its own engine's search only.
 for (const [options, reason] of [
   [
     { search: "mcts", net: defaultNet },
-    `net design "${engine.info.net.design}" is not supported by this engine (supported: mcts-v0, mcts-v1, mcts-v2, mcts-v3, mcts-v4)`,
+    `net design "${engine.info.net.design}" is not supported by this engine (supported: mcts-v0, mcts-v1, mcts-v2, mcts-v3, mcts-v4, mcts-v5)`,
   ],
   [
     { net: builtInMctsNetBytes },

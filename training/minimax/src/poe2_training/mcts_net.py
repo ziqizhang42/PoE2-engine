@@ -1,4 +1,4 @@
-"""Read and write MCTS nets of designs mcts-v0 through mcts-v4, and compute their outputs
+"""Read and write MCTS nets of designs mcts-v0 through mcts-v5, and compute their outputs
 from the rules."""
 
 from __future__ import annotations
@@ -47,7 +47,10 @@ MCTS_V3_DESIGN = "mcts-v3"
 # scoring line through it (by its marked pattern), its class and phase, its gains, and the value's
 # first hidden layer, and add a learned sum of them to its policy logit.
 MCTS_V4_DESIGN = "mcts-v4"
-MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN, MCTS_V2_DESIGN, MCTS_V3_DESIGN, MCTS_V4_DESIGN)
+MCTS_V5_DESIGN = "mcts-v5"
+NNUE_DESIGNS = (MCTS_V3_DESIGN, MCTS_V4_DESIGN, MCTS_V5_DESIGN)
+RESIDUAL_DESIGNS = (MCTS_V4_DESIGN, MCTS_V5_DESIGN)
+MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN, MCTS_V2_DESIGN, *NNUE_DESIGNS)
 # Logits count 2^-10.
 FRACTIONAL_BITS = 10
 LOGIT_SCALE = 1 << FRACTIONAL_BITS
@@ -99,6 +102,14 @@ V4_MAX_BASE = 4096
 V4_MAX_GAIN_WEIGHT = 128
 V4_GAIN_CAP = 64
 V4_CONTEXT_LIMIT = 8192
+# Eight units each read a square's 32 activations and a sum over other playable squares
+# on its scoring lines. The last table holds the matrix, the biases, then the readout.
+V5_HIDDEN = 8
+V5_INPUTS = 2 * V4_POLICY_HIDDEN
+V5_MATRIX_SIZE = V5_HIDDEN * V5_INPUTS
+V5_MIX_SIZE = V5_MATRIX_SIZE + 2 * V5_HIDDEN
+V5_MIX_SCALE = 64
+V5_POOL_SCALE = 8
 # The parts of mcts-v4's int16 layer table, in order, and their sizes.
 V4_LAYER_PARTS = (
     ("base", PHASE_COUNT * SQUARE_CLASS_COUNT * V4_POLICY_HIDDEN),
@@ -137,7 +148,8 @@ V4_TABLE_SIZES = V3_TABLE_SIZES + (POLICY_LINE_CLASS_COUNT * V4_POLICY_HIDDEN,
                                    sum(size for _, size in V4_LAYER_PARTS))
 TABLE_SIZES = {MCTS_V0_DESIGN: V0_TABLE_SIZES, MCTS_V1_DESIGN: V1_TABLE_SIZES,
                MCTS_V2_DESIGN: V2_TABLE_SIZES, MCTS_V3_DESIGN: V3_TABLE_SIZES,
-               MCTS_V4_DESIGN: V4_TABLE_SIZES}
+               MCTS_V4_DESIGN: V4_TABLE_SIZES,
+               MCTS_V5_DESIGN: (*V4_TABLE_SIZES, V5_MIX_SIZE)}
 _V0_TO_V2_CODES = "hhhihhhh"
 _V3_TABLE_CODES = "hhhhhhhihihih"
 _TABLE_CODES_BY_DESIGN = {
@@ -146,6 +158,7 @@ _TABLE_CODES_BY_DESIGN = {
     MCTS_V2_DESIGN: _V0_TO_V2_CODES[:len(V2_TABLE_SIZES)],
     MCTS_V3_DESIGN: _V3_TABLE_CODES,
     MCTS_V4_DESIGN: _V3_TABLE_CODES + "bh",
+    MCTS_V5_DESIGN: _V3_TABLE_CODES + "bhh",
 }
 _V0_TO_V2_LABELS = ("square-class weights", "own-gain weights", "opponent-gain weights",
                     "value intercepts", "value slopes", "line weights", "gain weights",
@@ -160,11 +173,14 @@ _TABLE_LABELS_BY_DESIGN = {
     MCTS_V2_DESIGN: _V0_TO_V2_LABELS[:len(V2_TABLE_SIZES)],
     MCTS_V3_DESIGN: _V3_TABLE_LABELS,
     MCTS_V4_DESIGN: (*_V3_TABLE_LABELS, "policy residual rows", "policy residual layer"),
+    MCTS_V5_DESIGN: (*_V3_TABLE_LABELS, "policy residual rows", "policy residual layer",
+                     "policy mix"),
 }
 V3_TABLE_NAMES = ("square_class", "own_gain", "opponent_gain", "policy_line", "line_emb",
                   "w1_line", "w1_board", "b1_ply", "w2", "b2", "w3", "b3", "margin_slope")
 V4_TABLE_NAMES = (*V3_TABLE_NAMES, "policy_rows", "policy_layer")
-_TABLE_NAMES_BY_DESIGN = {MCTS_V3_DESIGN: V3_TABLE_NAMES, MCTS_V4_DESIGN: V4_TABLE_NAMES}
+_TABLE_NAMES_BY_DESIGN = {MCTS_V3_DESIGN: V3_TABLE_NAMES, MCTS_V4_DESIGN: V4_TABLE_NAMES,
+                          MCTS_V5_DESIGN: (*V4_TABLE_NAMES, "policy_mix")}
 _V3_NNUE_FIELDS = ("line_emb", "w1_line", "w1_board", "b1_ply", "w2", "b2", "w3", "b3",
                    "margin_slope")
 _DIRECTIONS = ((0, 1), (1, 0), (1, 1), (1, -1))
@@ -172,9 +188,7 @@ _DIRECTIONS = ((0, 1), (1, 0), (1, 1), (1, -1))
 
 @dataclass(frozen=True)
 class MctsNetParameters:
-    """Integer parameters of one MCTS net, in file order; mcts-v1 and mcts-v2 have line and gain
-    weights, mcts-v2 through mcts-v4 have policy line weights, mcts-v3 and mcts-v4 have NNUE value
-    tables, and mcts-v4 alone has the policy residual's rows and layer."""
+    """Integer parameters of one MCTS net. The design determines which tables are present."""
 
     square_class: tuple[int, ...]
     own_gain: tuple[int, ...]
@@ -195,6 +209,7 @@ class MctsNetParameters:
     margin_slope: tuple[int, ...] | None = None
     policy_rows: tuple[int, ...] | None = None
     policy_layer: tuple[int, ...] | None = None
+    policy_mix: tuple[int, ...] | None = None
 
     @property
     def _has_any_v3(self) -> bool:
@@ -202,10 +217,13 @@ class MctsNetParameters:
 
     @property
     def _has_any_v4(self) -> bool:
-        return self.policy_rows is not None or self.policy_layer is not None
+        return (self.policy_rows is not None or self.policy_layer is not None or
+                self.policy_mix is not None)
 
     @property
     def design(self) -> str:
+        if self.policy_mix is not None:
+            return MCTS_V5_DESIGN
         if self._has_any_v4:
             return MCTS_V4_DESIGN
         if self._has_any_v3:
@@ -305,10 +323,10 @@ def _validate_policy_residual(parameters: MctsNetParameters) -> None:
 def validate_parameters(parameters: MctsNetParameters) -> None:
     if parameters._has_any_v3 or parameters._has_any_v4:
         design = parameters.design
-        if design == MCTS_V4_DESIGN:
+        if design in RESIDUAL_DESIGNS:
             _require(parameters.policy_rows is not None and parameters.policy_layer is not None,
-                     "an mcts-v4 net needs the policy residual's rows and layer")
-            _require(parameters._has_any_v3, "an mcts-v4 net needs mcts-v3's NNUE value weights")
+                     f"an {design} net needs the policy residual's rows and layer")
+            _require(parameters._has_any_v3, f"an {design} net needs mcts-v3's NNUE value weights")
         _require(all(getattr(parameters, field) is not None for field in _V3_NNUE_FIELDS),
                  "an mcts-v3 net needs all nine NNUE value tables")
         _require(parameters.line is None and parameters.gain is None,
@@ -347,8 +365,11 @@ def validate_parameters(parameters: MctsNetParameters) -> None:
                  -V3_MAX_HIDDEN_BIAS <= parameters.b3[0] <= V3_MAX_HIDDEN_BIAS,
                  "mcts-v3 hidden biases must lie within +/-2^26")
         _require(parameters.margin_slope[0] >= 0, "mcts-v3 margin_slope must be non-negative")
-        if design == MCTS_V4_DESIGN:
+        if design in RESIDUAL_DESIGNS:
             _validate_policy_residual(parameters)
+        if parameters.policy_mix is not None:
+            _require(all(-128 <= v <= 127 for v in parameters.policy_mix[:V5_MATRIX_SIZE]),
+                     "mcts-v5 policy mix matrix must fit int8")
         return
 
     _require((parameters.line is None) == (parameters.gain is None),
@@ -623,10 +644,35 @@ def v3_value_and_first_layer(parameters: MctsNetParameters,
     return logit_mlp + skip, a1
 
 
+@cache
+def policy_neighbors() -> tuple[tuple[int, ...], ...]:
+    """Return every other square on a scoring line with each square, once each."""
+    return tuple(tuple(t for line in scoring_lines() if s in line for t in line if s != t)
+                 for s in range(CELL_COUNT))
+
+
+def _mix_policy(mix: tuple[int, ...], hidden: dict[int, list[int]]) -> dict[int, int]:
+    """Compute mcts-v5's correction directly from the neighboring legal squares."""
+    bias = mix[V5_MATRIX_SIZE:V5_MATRIX_SIZE + V5_HIDDEN]
+    out = mix[-V5_HIDDEN:]
+    result = {}
+    scale = V5_MIX_SCALE * V5_POOL_SCALE
+    for s, local in hidden.items():
+        neighbors = [hidden[t] for t in policy_neighbors()[s] if t in hidden]
+        inputs = [x * V5_POOL_SCALE for x in local]
+        inputs.extend(sum(row[k] for row in neighbors) for k in range(V4_POLICY_HIDDEN))
+        total = 0
+        for u in range(V5_HIDDEN):
+            dot = sum(x * mix[u * V5_INPUTS + k] for k, x in enumerate(inputs))
+            c = max(0, min(255, bias[u] + (dot + scale // 2) // scale))
+            total += ((c * c) >> 8) * out[u]
+        result[s] = (total + 128) >> 8
+    return result
+
+
 def v4_policy_residual(parameters: MctsNetParameters, inputs: PositionInputs,
                        a1: list[int]) -> dict[int, int]:
-    """Return what mcts-v4's policy residual adds to each legal square's logit, as the engine
-    computes it."""
+    """Return the residual and any line correction in integer logit units."""
     assert parameters.policy_rows is not None
     parts = policy_residual_parts(parameters)
     base, context_weights, out = parts["base"], parts["context"], parts["out"]
@@ -638,12 +684,13 @@ def v4_policy_residual(parameters: MctsNetParameters, inputs: PositionInputs,
     classes = square_classes()
     line_classes = square_policy_line_classes(inputs.own_stones, inputs.opponent_stones)
     residual = {}
+    hidden: dict[int, list[int]] = {}
     for square, (own, opponent) in enumerate(zip(inputs.own_gains, inputs.opponent_gains,
                                                  strict=True)):
         if own is None or opponent is None:
             continue
         base_offset = (phase * SQUARE_CLASS_COUNT + classes[square]) * V4_POLICY_HIDDEN
-        total = 0
+        units = []
         for u in range(V4_POLICY_HIDDEN):
             rows = sum(parameters.policy_rows[item * V4_POLICY_HIDDEN + u]
                        for item in line_classes[square])
@@ -651,8 +698,13 @@ def v4_policy_residual(parameters: MctsNetParameters, inputs: PositionInputs,
                    parts["own_gain"][u] * min(own, V4_GAIN_CAP) +
                    parts["opponent_gain"][u] * min(opponent, V4_GAIN_CAP))
             c = max(0, min(255, pre))
-            total += ((c * c) >> 8) * out[u]
+            units.append((c * c) >> 8)
+        hidden[square] = units
+        total = sum(x * w for x, w in zip(units, out, strict=True))
         residual[square] = (total + 128) >> 8
+    if parameters.policy_mix is not None:
+        for square, delta in _mix_policy(parameters.policy_mix, hidden).items():
+            residual[square] += delta
     return residual
 
 
@@ -748,7 +800,7 @@ def integer_outputs(parameters: MctsNetParameters,
         if parameters.policy_line is not None:
             policy[square] += sum(parameters.policy_line[phase * POLICY_LINE_CLASS_COUNT + item]
                                   for item in line_classes[square])
-    if parameters.design == MCTS_V4_DESIGN:
+    if parameters.design in RESIDUAL_DESIGNS:
         value, a1 = v3_value_and_first_layer(parameters, inputs)
         for square, residual in v4_policy_residual(parameters, inputs, a1).items():
             policy[square] += residual

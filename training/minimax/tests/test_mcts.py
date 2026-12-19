@@ -21,6 +21,8 @@ from poe2_training.mcts_net import (
     MCTS_V2_DESIGN,
     MCTS_V3_DESIGN,
     MCTS_V4_DESIGN,
+    MCTS_V5_DESIGN,
+    policy_neighbors,
     LINE_ORBIT_COUNT,
     PHASE_COUNT,
     POLICY_LINE_CLASS_COUNT,
@@ -239,6 +241,32 @@ class MctsNetTest(unittest.TestCase):
                 replace(net.parameters, b3=(V3_MAX_HIDDEN_BIAS + 1,)), net.metadata)
         with self.assertRaisesRegex(NetFileError, "non-negative"):
             encode_mcts_net(replace(net.parameters, margin_slope=(-1,)), net.metadata)
+
+    def test_v5_mixes_only_other_squares_sharing_a_line(self) -> None:
+        for s, others in enumerate(policy_neighbors()):
+            row, col = divmod(s, 7)
+            expected = []
+            for t in range(49):
+                dr, dc = abs(t // 7 - row), abs(t % 7 - col)
+                if t != s and (dr == 0 or dc == 0 or dr == dc):
+                    expected.append(t)
+            self.assertEqual(sorted(others), expected)
+
+    def test_v5_extends_v4_and_checks_the_last_table(self) -> None:
+        path = MCTS_FIXTURES / MCTS_V5_DESIGN / "reference.poe2net"
+        net = read_mcts_net(path)
+        v4 = read_mcts_net(MCTS_FIXTURES / MCTS_V4_DESIGN / "reference.poe2net")
+        self.assertEqual(net.parameters.parameter_count, v4.parameters.parameter_count + 528)
+        self.assertEqual(replace(net.parameters, policy_mix=None), v4.parameters)
+        self.assertEqual(encode_mcts_net(net.parameters, net.metadata), path.read_bytes())
+        table = net.parameters.policy_mix
+        assert table is not None
+        for mix, reason in ((table[1:], "528 values"), ((-129, *table[1:]), "fit int8"),
+                            ((*table[:511], 128, *table[512:]), "fit int8")):
+            with self.assertRaisesRegex(NetFileError, reason):
+                encode_mcts_net(replace(net.parameters, policy_mix=mix), net.metadata)
+        with self.assertRaisesRegex(NetFileError, "rows and layer"):
+            encode_mcts_net(replace(net.parameters, policy_layer=None), net.metadata)
 
     def test_v4_reference_net_round_trips_and_validates(self) -> None:
         path = MCTS_FIXTURES / MCTS_V4_DESIGN / "reference.poe2net"
@@ -504,10 +532,15 @@ class MctsTrainingTest(unittest.TestCase):
             for square, logit in expected_policy.items():
                 self.assertEqual(round(float(policy[index, square]) * LOGIT_SCALE), logit)
 
-    def test_v4_model_logits_match_engines_integers_exactly(self) -> None:
-        net = read_mcts_net(MCTS_FIXTURES / MCTS_V4_DESIGN / "reference.poe2net").parameters
+    def test_residual_logits_match_engines_integers_exactly(self) -> None:
+        for design in (MCTS_V4_DESIGN, MCTS_V5_DESIGN):
+            with self.subTest(design=design):
+                self.check_residual_logits(design)
+
+    def check_residual_logits(self, design: str) -> None:
+        net = read_mcts_net(MCTS_FIXTURES / design / "reference.poe2net").parameters
         records = planted_records(net, 60, 16)
-        data = tensors(torch, records, MCTS_V4_DESIGN)
+        data = tensors(torch, records, design)
         policy, value = logits(torch, integer_parameters(torch, net), data)
         for index, record in enumerate(records):
             expected_value, expected_policy = integer_outputs(net, record_inputs(record))
@@ -515,7 +548,12 @@ class MctsTrainingTest(unittest.TestCase):
             for square, logit in expected_policy.items():
                 self.assertEqual(round(float(policy[index, square]) * LOGIT_SCALE), logit)
 
-    def test_v4_training_fits_and_exports_valid_net(self) -> None:
+    def test_residual_training_fits_and_exports_valid_net(self) -> None:
+        for design in (MCTS_V4_DESIGN, MCTS_V5_DESIGN):
+            with self.subTest(design=design):
+                self.check_residual_training(design)
+
+    def check_residual_training(self, design: str) -> None:
         planted = read_mcts_net(MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net").parameters
         records = planted_records(planted, 1200, 17)
         with repository_temporary_directory() as temporary:
@@ -523,19 +561,21 @@ class MctsTrainingTest(unittest.TestCase):
             write_features(root / "features", records)
             report = train(
                 root / "features", root / "training", l2_grid=(1e-4,), max_iterations=40,
-                threads=2, design=MCTS_V4_DESIGN, value_epochs=4, value_batch_size=256,
+                threads=2, design=design, value_epochs=4, value_batch_size=256,
                 value_lr=5e-3, value_weight_decay=(3e-4,), value_seed=1, device="cpu",
                 residual_epochs=3, residual_batch_size=128, residual_seed=2)
             self.assertTrue((root / "training" / "COMPLETE").is_file())
             learned = parameters_from_report(report)
-        self.assertEqual(report["design"], MCTS_V4_DESIGN)
-        self.assertEqual(learned.design, MCTS_V4_DESIGN)
+        self.assertEqual(report["design"], design)
+        self.assertEqual(learned.design, design)
+        if design == MCTS_V5_DESIGN:
+            self.assertTrue(any(learned.policy_mix[-8:]))
         self.assertEqual(report["settings"]["residual_epochs"], 3)
         self.assertEqual([item["epoch"] for item in report["residual_fit"]["epochs"]], [1, 2, 3])
         self.assertIn(report["residual_fit"]["best_epoch"], (1, 2, 3))
         val = report["quantized"]["validation"]
         self.assertLess(val["policy_cross_entropy"], val["policy_uniform_cross_entropy"])
-        self.assertEqual(decode_mcts_net(encode_mcts_net(learned, {"name": "test/v4"})).parameters,
+        self.assertEqual(decode_mcts_net(encode_mcts_net(learned, {"name": design})).parameters,
                          learned)
 
     def test_v3_training_fits_and_exports_valid_net(self) -> None:
@@ -686,7 +726,7 @@ class MctsTrainingTest(unittest.TestCase):
                 train(root / "features", root / "bad", l2_grid=(1e-4,), max_iterations=10,
                       threads=2, design=MCTS_V3_DESIGN, value_epochs=2, value_root_weight=1.5,
                       device="cpu")
-            with self.assertRaisesRegex(MctsDataError, "only supported for mcts-v3 and mcts-v4"):
+            with self.assertRaisesRegex(MctsDataError, "only supported for mcts-v3"):
                 train(root / "features", root / "v2", l2_grid=(1e-4,), max_iterations=10,
                       threads=2, design=MCTS_V2_DESIGN, value_root_weight=0.5)
             out_zero = train(root / "features", root / "zero", l2_grid=(1e-4,), max_iterations=10,

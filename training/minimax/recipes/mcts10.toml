@@ -1,0 +1,79 @@
+schema_version = 1
+
+# First mcts-v5 generation. Keep mcts9's starts, exploration, 4,000 simulations,
+# handicap mix, value targets and gates. An archived parent contributes no training
+# window, so g000 gets 60,000 games (three ordinary generations).
+[run]
+engine = "mcts"
+name = "mcts10"
+output_dir = "build/training-runs/mcts10"
+build_preset = "release"
+
+[models]
+mcts9-g000 = "candidate-sha256-6b77175860a91543c2bfe7fc72317240e9c96407ed1aff8bbcaf8dade68ac89f"
+
+[defaults.selfplay]
+games = 20000
+chunk_games = 2000
+workers = 6
+tree_mb = 64
+simulations = 4000
+temperature_plies = 12
+start_plies = 12
+start_mix = "engines"
+# 62.5% the self-play net, 15% minimax, 10% pattern-gain, 10% random playouts, 2.5% random moves.
+start_source_weights = [625, 150, 100, 100, 25]
+# The net's moves are drawn from its policy, not searched.
+start_search_simulations = 0
+start_search_temperature = 1.4
+handicap_min_half_points = 8
+handicap_max_half_points = 20
+handicap_core_min_half_points = 12
+handicap_core_max_half_points = 16
+handicap_core_percent = 80
+decided_root_value = 0.15
+root_noise_weight = 0.25
+root_noise_alpha = 10.83
+forced_playouts = 2.0
+root_first_play_reduction = 0.0
+move_visits = "raw"
+late_temperature = 0.25
+late_temperature_halflife = 3.0
+late_temperature_positions = "close"
+
+[defaults.search]
+selection = "puct"
+puct = 1.0
+first_play_reduction = 0.2
+
+[defaults.training]
+design = "mcts-v5"
+window = 3
+l2 = [1e-6, 1e-5, 1e-4]
+max_iterations = 500
+threads = 8
+value_epochs = 40
+value_batch_size = 4096
+value_lr = 3e-3
+value_weight_decay = [1e-3, 1e-2, 3e-2]
+value_root_weight = 0.5
+
+[defaults.candidate_validation]
+opening_book = "eval/openings/development-v3.txt"
+
+[defaults.engine_gate]
+opening_book = "eval/openings/holdout-v3.txt"
+handicap_half_points = 14
+games = 2000
+workers = 6
+timeout_ms = 1000
+go_movetime_ms = 100
+sequential_alt = 20.0
+
+[[generations]]
+name = "g000"
+parent = "mcts9-g000"
+seed = 1
+
+[generations.selfplay]
+games = 60000

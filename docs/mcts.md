@@ -438,7 +438,7 @@ followed by the handicap its margin is read against, in half-points from 0 to 10
 as for self-play records, [mcts-data.md](mcts-data.md#handicaps)), and prints each
 position's value logit and then the policy logit of each legal move, in square order.
 `--iterations <n>` times n passes over the positions instead. `tests/fixtures/mcts-nets/<design>/`
-holds a reference net and 1,000 positions (1,002 for `mcts-v4`) with their outputs, and the tests require every design
+holds a reference net and at least 1,000 positions with their outputs. The tests require every design
 the engine runs to reproduce them exactly. The outputs of `mcts-v1`'s and `mcts-v2`'s positions
 were computed by the training package from the rules (`poe2_training.mcts_net`), apart from the
 engine.
@@ -593,6 +593,31 @@ unit`; `own_gain`, 32; `opponent_gain`, 32; `context`, `unit × 64 + k`; `out`, 
 weights in all (~252 KB). The reference net's fixture has `mcts-v1`'s 1,000 positions and two
 more where the gains exceed 64. On `mcts-v3`'s reference positions (release build, 2026-12-17), an
 `mcts-v4` net evaluates a position in about 465 ns against 300 for `mcts-v3` (1.55×).
+
+### `mcts-v5`
+
+The value and both terms of the `mcts-v4` policy stay in place. Eight more units per move
+can read what the other playable squares on its scoring lines would do. For instance, a
+square sharing a row with the move contributes its own diagonal features too. The sum
+treats all directions alike and does not distinguish the order of the squares on a line.
+
+Let `a(s)` be the 32 integer policy activations of an empty square. For each unit, take
+the dot product of the first 32 weights with `a(s)` to get `local(s)`, and of the last
+32 with `a(s)` to get `other(s)`. The policy correction is computed as follows.
+
+1. Sum `other(t)` over all *other* empty squares sharing a row, column or diagonal with
+   `s`. The engine accumulates the projections once per line. A corner has a private
+   one-square line so all squares can subtract four copies of their own projection.
+2. Compute `c = clamp(bias + ((8 * local(s) + sum + 256) >> 9), 0, 255)`. This divides
+   the neighbor sum by eight and rescales both terms together, rounding once.
+3. Add `(sum over units of ((c * c) >> 8) * out + 128) >> 8` to the move's logit.
+   A zero readout gives exactly the original policy.
+
+The sixteenth table holds 528 signed 16-bit integers. The matrix comes first, in
+eight rows of 64 at scale 2^6, each weight restricted to the signed byte range.
+Eight biases at scale 2^8 and eight output weights at 2^10 follow. The net has
+180,249 parameters. The integer reference computes the sum directly by square
+and the native AVX-512 VNNI path projects both halves together.
 
 ### Self-play data
 

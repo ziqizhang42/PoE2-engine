@@ -454,7 +454,42 @@ TEST_CASE("an mcts-v4 net carries its policy residual and has one encoding", "[m
   require_rejected(resealed(sizes), "net table sizes do not match design mcts-v4");
 }
 
-TEST_CASE("mcts-v4 SIMD policy evaluation matches the portable reference", "[mcts][net]") {
+TEST_CASE("mcts-v5 extends only the residual policy of mcts-v4", "[mcts][net]") {
+  const auto v4 = reference_net(poe2::mcts::kMctsV4Design);
+  const auto v5 = reference_net(poe2::mcts::kMctsV5Design);
+  const auto bytes = read_bytes(reference_net_path(poe2::mcts::kMctsV5Design));
+  REQUIRE(v5->name() == "reference/mcts-v5");
+  REQUIRE(poe2::mcts::serialize_mcts_net(v5->metadata(), v5->parameters()) == bytes);
+  auto parameters = v5->parameters();
+  parameters.policy_mix.reset();
+  REQUIRE(parameters == v4->parameters());
+  parameters = v5->parameters();
+  if (!parameters.policy_mix.has_value()) {
+    FAIL("the reference net must contain a policy mix");
+    return;
+  }
+  auto& mix = *parameters.policy_mix;
+  mix.out.fill(0);
+  const MctsNet zero{"0", {{"name", "zero"}}, parameters};
+  bool changed = false;
+  for (const Position& position : random_positions(33, 100)) {
+    const NetOutput base = evaluate(*v4, position);
+    const NetOutput mixed = evaluate(*v5, position);
+    REQUIRE(evaluate(zero, position) == base);
+    REQUIRE(mixed.value_logit == base.value_logit);
+    changed |= mixed.policy_logits != base.policy_logits;
+  }
+  REQUIRE(changed);
+
+  mix.matrix.back() = 128;
+  require_rejected(poe2::mcts::serialize_mcts_net(v5->metadata(), parameters),
+                   "mcts-v5 policy mix matrix must fit int8");
+  parameters.policy_residual.reset();
+  REQUIRE_THROWS_WITH(poe2::mcts::serialize_mcts_net(v5->metadata(), parameters),
+                      "an mcts-v5 net needs the policy residual");
+}
+
+TEST_CASE("the residual policy matches the scalar reference", "[mcts][net]") {
   // The last two hold a gain above the residual's cap, the side to move's and the opponent's.
   std::vector<Position> positions = random_positions(33, 300);
   positions.push_back(position_from_bitboards(0x00000000092a8e77, 0x000007fff0000000));
@@ -475,6 +510,9 @@ TEST_CASE("mcts-v4 SIMD policy evaluation matches the portable reference", "[mct
       0, poe2::kReferenceHandicapHalfPoints, poe2::kStandardHandicapHalfPoints,
       poe2::mcts::kLargestNetHandicapHalfPoints, -poe2::mcts::kLargestNetHandicapHalfPoints};
   require_portable(*net, kHandicaps);
+
+  const auto v5 = reference_net(poe2::mcts::kMctsV5Design);
+  require_portable(*v5, kHandicaps);
 
   // Every weight at its bound, all one sign, reaches the largest pre-activations the design
   // allows, one way and then the other, and the 16-bit lanes still agree with 32-bit arithmetic.
@@ -497,6 +535,11 @@ TEST_CASE("mcts-v4 SIMD policy evaluation matches the portable reference", "[mct
     constexpr std::array kExtremeHandicaps{poe2::mcts::kLargestNetHandicapHalfPoints,
                                            -poe2::mcts::kLargestNetHandicapHalfPoints};
     require_portable(*extreme_net, kExtremeHandicaps);
+    auto& mix = extreme.policy_mix.emplace();
+    mix.matrix.fill(sign == 1 ? 127 : -128);
+    mix.bias.fill(sign == 1 ? 32767 : -32768);
+    mix.out.fill(sign == 1 ? -32768 : 32767);
+    require_portable(MctsNet{"0", {{"name", "extreme/v5"}}, extreme}, kExtremeHandicaps);
   }
 }
 
@@ -643,7 +686,7 @@ TEST_CASE("mcts nets the engine cannot run are refused", "[mcts][net]") {
                                std::string{poe2::minimax::kPatternGainDesign} / "reference.poe2net";
   require_rejected(read_bytes(minimax_net),
                    "net design \"pattern-gain-v1\" is not supported by this engine (supported: "
-                   "mcts-v0, mcts-v1, mcts-v2, mcts-v3, mcts-v4)");
+                   "mcts-v0, mcts-v1, mcts-v2, mcts-v3, mcts-v4, mcts-v5)");
   const auto refused = poe2::minimax::try_parse_net(valid);
   REQUIRE_FALSE(refused.has_value());
   REQUIRE(refused.error() ==
@@ -679,7 +722,8 @@ TEST_CASE("mcts loads a net of either engine's designs and names every design it
     REQUIRE(std::string{error.what()} ==
             "net file " + path.string() +
                 ": net design \"ncts-v0\" is not supported by this engine (supported: "
-                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1, mcts-v2, mcts-v3, mcts-v4)");
+                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1, mcts-v2, mcts-v3, mcts-v4, "
+                "mcts-v5)");
   }
   fs::remove(path);
 
@@ -775,7 +819,7 @@ TEST_CASE("an mcts net reads another handicap only in the value's margin", "[mct
                     poe2::kStandardHandicapHalfPoints);
       REQUIRE(same == standard);
 
-      if (design == poe2::mcts::kMctsV3Design || design == poe2::mcts::kMctsV4Design) {
+      if (net->parameters().value_nnue.has_value()) {
         const auto& nnue = net->parameters().value_nnue;
         REQUIRE(nnue.has_value());
         const int slope = nnue.has_value() ? nnue->margin_slope : 0;
