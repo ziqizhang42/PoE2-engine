@@ -109,8 +109,7 @@ build/release/engines/mcts/poe2_mcts --net <file>
    `mean + c * prior * sqrt(position visits) / (1 + move visits)` (PUCT; Silver et al., 2017,
    "Mastering the game of Go without human knowledge"). `c` is 1 by default (`--puct`). A move not
    yet visited counts its position's mean, for the player choosing, less the first-play reduction
-   (`--first-play-reduction`, 0.2 by default, 0 through 0.21.0); among equal values the lower
-   square index wins.
+   (`--first-play-reduction`, 0.3 for the built-in net). The lower square index wins a tie.
 2. **Judge and expand.** A full board scores 1, 0 or a half. For any other position the net
    gives a value. If the graph has room, the search also gets a prior for every legal move.
    It divides the legal policy logits by `--policy-temperature` before the softmax. At
@@ -154,13 +153,21 @@ log](research-log.md), 2026-12-16). `c` from 0.5 to 2 played alike (48.0% to 50.
 1 when both had the reduction. The reduction helped up to about 0.4 (0.2 scored 53.0%, 0.4 54.0%,
 0.8 49.5%, and 1 45.8%), but it keeps a search on the moves the net prefers, and with a net whose
 priors are worse the search collapses onto them: with `mcts2/g000` on both sides 0.1 scored 53.0%,
-0.2 52.0%, 0.3 37.2%, and 0.4 25.5%. So the default is 0.2, which also scored 52.6% on other
+0.2 52.0%, 0.3 37.2%, and 0.4 25.5%. The linear policies keep 0.2, which also scored 52.6% on other
 openings, 51.2% on four threads each, and 50.5% at 500 ms a move, and won its `mcts-gate` against
 0.21.0 on shuffled `holdout-v3` at 7 points with 53.1% (168-141-123, 432 games, 95% confidence
 sequence 50.2% to 56.2%, nElo +55, `accept_alt`). Its simulations go deeper (after
 `d4 c3`, 500,000 of them average 34 moves where they averaged 24), and the root's mean follows its
 best line more closely: after `d4 c3`, 20,000 simulations give Player 1 0.765 against 7 points,
 where 0.21.0 gave 0.674. Self-play searches with no reduction unless it is given one.
+
+With a residual policy (`mcts-v4` or `mcts-v5`), play defaults to a first-play reduction of
+0.3 and policy temperature of 1.25. The higher reduction makes a move harder to try for the
+first time. The softer priors spread the exploration bonus across more moves. Together they
+beat 0.2 and 1 with `mcts9/g000` in a same-build gate at 100 ms on shuffled `holdout-v3` at
+7 points (51.14% over 658 games, +36.9 normalized Elo, [research log](research-log.md),
+2026-12-19). With the linear policies (`mcts-v0` through `mcts-v3`), play keeps 0.2 and 1.
+Each option overrides just its own setting, regardless of where `--net` appears.
 
 With a net the search draws no random numbers, so a search with a simulation limit gives the same
 result for a position whatever the seed. It keeps no margins: the root moves' mean margins and the
@@ -178,8 +185,8 @@ highest prior.
 | `--selection ucb1\|puct` | `puct` | how a simulation chooses among a node's children |
 | `--exploration <c>` | 0.5 | UCB1's constant `c` above, any number from 0; 0 always takes the best mean |
 | `--puct <c>` | 1 | PUCT's constant `c`, any number from 0 |
-| `--first-play-reduction <r>` | 0.2 | what PUCT takes from a parent's mean for a child not yet visited, 0 through 1; 0 by default through 0.21.0 |
-| `--policy-temperature <t>` | 1 | temperature of the policy used by PUCT, any positive finite number |
+| `--first-play-reduction <r>` | 0.3 for v4/v5, otherwise 0.2 | what PUCT takes from a parent's mean for a child it has yet to visit, 0 through 1 |
+| `--policy-temperature <t>` | 1.25 for v4/v5, otherwise 1 | temperature of the policy used by PUCT, any positive finite number |
 | `--seed <n>` | 1 | the seed of the random numbers, 0 through 2^64 − 1 |
 | `--tree-mb <size>` | 256 | the most memory the tree may take, 1 through 65536 MiB |
 | `--tree-reuse on\|off` | `on` | whether a search continues the tree of the search before it ([Tree reuse](#tree-reuse)) |
@@ -426,7 +433,8 @@ is the most it may hold; their edges take the rest of its memory ([Memory](#memo
 
 The handshake and `--version` report `version`, `objective`, `value`, `net` (with the net value:
 its name, ID, and SHA-256, as minimax reports it), `selection`, then UCB1's `exploration` or
-PUCT's `puct` and `first-play-reduction`, then `seed`, `tree-bytes`, `tree-reuse`, and `threads`.
+PUCT's `puct`, `first-play-reduction` and `policy-temperature`, then `seed`, `tree-bytes`,
+`tree-reuse`, and `threads`.
 
 ## Nets
 
@@ -644,7 +652,7 @@ release build on the development machine, searches of one second against 7 point
 medians of 5, 2026-12-16). Two, four, and eight threads with the built-in net run 0.76, 1.11, and
 1.23 million after `d4 c3` and 0.90, 1.36, and 1.60 million after 10 stones, 1.3, 1.9, and 2.1 times
 one thread and 1.2, 1.9, and 2.2 times. Those figures are without a first-play reduction, as through
-0.21.0. With the default 0.2 one thread runs 0.94 times as many after `d4 c3` and 1.02 times after 10
+0.21.0. With the linear policy's 0.2 one thread runs 0.94 times as many after `d4 c3` and 1.02 times after 10
 stones (0.554 and 0.746 million against 0.590 and 0.730), and four threads 0.98 and 1.00 times
 (medians of 7 alternating one-second searches, 2026-12-16): the same code, but the simulations go
 deeper, so each takes more selections, and more of them end on a position the graph already holds

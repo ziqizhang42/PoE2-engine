@@ -416,11 +416,13 @@ template <int N>
   if (evaluator == MctsEvaluator::kRandomPlayouts) {
     return mcts::SearchOptions{.tree_bytes = tree_bytes, .threads = threads};
   }
+  const mcts::PuctPlaySettings play = mcts::puct_play_settings(*net);
   return mcts::SearchOptions{
       .value = mcts::Value::kNet,
       .selection = mcts::Selection::kPuct,
       .mcts_net = std::move(net),
-      .first_play_reduction = mcts::kEngineFirstPlayReduction,
+      .first_play_reduction = play.first_play_reduction,
+      .policy_temperature = play.policy_temperature,
       .tree_bytes = tree_bytes,
       .threads = threads,
   };

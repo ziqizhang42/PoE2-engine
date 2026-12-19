@@ -33,13 +33,13 @@ namespace {
 [[nodiscard]] std::optional<poe2::mcts::SearchOptions> parse(
     std::initializer_list<std::string_view> arguments, std::string& error) {
   const std::vector<std::string_view> values{arguments};
-  return poe2::mcts::parse_search_options(values, poe2::mcts::SearchOptions{}, error);
+  return poe2::mcts::parse_search_options(values, poe2::mcts::SearchDefaults::kSelfplay, error);
 }
 
 [[nodiscard]] std::optional<poe2::mcts::SearchOptions> parse_engine(
     std::initializer_list<std::string_view> arguments, std::string& error) {
   const std::vector<std::string_view> values{arguments};
-  return poe2::mcts::parse_search_options(values, poe2::mcts::engine_defaults(), error);
+  return poe2::mcts::parse_search_options(values, poe2::mcts::SearchDefaults::kEngine, error);
 }
 
 void require_rejected(std::initializer_list<std::string_view> arguments,
@@ -98,10 +98,39 @@ TEST_CASE("the mcts engine searches with puct and its built-in net by default", 
   REQUIRE(options->mcts_net == poe2::mcts::built_in_net());
   REQUIRE(options->net == nullptr);
   REQUIRE(options->puct == 1.0);
-  REQUIRE(options->first_play_reduction == poe2::mcts::kEngineFirstPlayReduction);
-  REQUIRE(poe2::mcts::kEngineFirstPlayReduction == 0.2);
+  const auto play = poe2::mcts::puct_play_settings(*options->mcts_net);
+  REQUIRE(options->first_play_reduction == play.first_play_reduction);
+  REQUIRE(options->policy_temperature == play.policy_temperature);
   REQUIRE(options->threads == 1);
   REQUIRE(error.empty());
+}
+
+TEST_CASE("puct play defaults follow the loaded policy and leave self-play alone", "[mcts][cli]") {
+  for (const auto design :
+       {poe2::mcts::kMctsV0Design, poe2::mcts::kMctsV1Design, poe2::mcts::kMctsV2Design,
+        poe2::mcts::kMctsV3Design, poe2::mcts::kMctsV4Design, poe2::mcts::kMctsV5Design}) {
+    CAPTURE(design);
+    std::string error;
+    const std::string net = reference_mcts_net(design);
+    const bool residual =
+        design == poe2::mcts::kMctsV4Design || design == poe2::mcts::kMctsV5Design;
+    const auto play = parse_engine({"--net", net}, error);
+    const auto raw = parse_engine({"--policy-temperature", "1", "--net", net}, error);
+    const auto zero = parse_engine({"--net", net, "--first-play-reduction", "0"}, error);
+    const auto teacher = parse({"--value", "net", "--net", net, "--selection", "puct"}, error);
+    if (!play || !raw || !zero || !teacher) {
+      FAIL("the engine and self-play settings should parse");
+      return;
+    }
+    REQUIRE(play->first_play_reduction == (residual ? 0.3 : 0.2));
+    REQUIRE(play->policy_temperature == (residual ? 1.25 : 1.0));
+    REQUIRE(raw->policy_temperature == 1.0);
+    REQUIRE(raw->first_play_reduction == play->first_play_reduction);
+    REQUIRE(zero->policy_temperature == play->policy_temperature);
+    REQUIRE(zero->first_play_reduction == 0.0);
+    REQUIRE(teacher->first_play_reduction == 0.0);
+    REQUIRE(teacher->policy_temperature == 1.0);
+  }
 }
 
 TEST_CASE("the built-in mcts net is the net file in the repository", "[mcts][cli]") {

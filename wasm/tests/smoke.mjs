@@ -694,19 +694,18 @@ assert.deepEqual(
   [mctsV4Result.ok, mctsV4Result.bestMove, mctsV4Result.nodes, ...mctsV4Result.principalVariation],
   [
     true,
-    "c7",
+    "e2",
     2000,
-    "c7", "d6", "b6", "b7", "c6", "b3", "e6", "a4", "c2", "e3", "e4", "b4", "f4", "d3", "e2", "a3",
-    "d2", "g4", "g7", "a6", "g2", "d5", "a2", "b5", "g6", "b2", "f5",
+    "e2", "g4", "f3", "d5", "e4", "c5", "f5", "c3", "b3", "a4", "f6", "f4", "b4", "e7", "c2",
   ],
 );
-assert(Math.abs(mctsV4Result.lines[0].winRate - (1 - 0.5357)) <= 0.5e-4);
+assert(Math.abs(mctsV4Result.lines[0].winRate - (1 - 0.5298)) <= 0.5e-4);
 mctsV4Engine.reset();
-// At 1,107 visits e2 leads by visits and e7 by mean. The play score favors c7.
-const choice = mctsV4Engine.analyze({ ...mctsRequest, maxNodes: 1107, handicapHalfPoints: 14 });
-assert.equal(choice.bestMove, "c7");
+// At 2,654 visits e2 leads by visits and b5 by mean. The play score favors f7.
+const choice = mctsV4Engine.analyze({ ...mctsRequest, maxNodes: 2654, handicapHalfPoints: 14 });
+assert.equal(choice.bestMove, "f7");
 assert.deepEqual(choice.principalVariation, choice.lines[0].principalVariation);
-assert.deepEqual(choice.lines.slice(0, 2).map((line) => [line.move, line.visits]), [["c7", 273], ["e2", 293]]);
+assert.deepEqual(choice.lines.slice(0, 2).map((line) => [line.move, line.visits]), [["f7", 477], ["e2", 485]]);
 assert(playScore(choice.lines[0]) > playScore(choice.lines[1]));
 mctsV4Engine.dispose();
 
@@ -722,7 +721,7 @@ assert.deepEqual(
   [mixed.ok, mixed.bestMove, mixed.nodes, ...mixed.principalVariation],
   [true, "g4", 2000, "g4", "c5", "e6", "g6", "b3", "e3", "c6", "d5", "f3", "a4", "e4", "c3", "d6", "a3"],
 );
-assert(Math.abs(mixed.lines[0].winRate - (1 - 0.5453)) <= 0.5e-4);
+assert(Math.abs(mixed.lines[0].winRate - (1 - 0.5468)) <= 0.5e-4);
 mctsV5Engine.dispose();
 
 // A net is read by its own engine's search only.

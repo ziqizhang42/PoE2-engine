@@ -110,7 +110,7 @@ tables of the same names override them key by key:
 | | `late_temperature`, `late_temperature_halflife`, `late_temperature_positions` | 0, 0, `all` | the temperature of moves from `temperature_plies` on, decaying to it from 1 with a half-life in plies (`close` applies it only while the root value is close, playing the most visited in decided positions); 0 plays the most visited |
 | `search` | `selection` | `puct` | how a net searches, in self-play and in gates: `puct` with its priors and values, or `ucb1` with its values ([mcts.md](mcts.md#search)) |
 | | `puct` | 1.0 | PUCT's constant |
-| | `first_play_reduction` | 0 | PUCT's first-play reduction. 0 is not passed to the tools, so self-play (`poe2_mcts_data`) searches with none and a candidate's searches and its gate (`poe2_mcts`) with the engine's default, 0.2 after 0.21.0 ([mcts.md](mcts.md#puct)) |
+| | `first_play_reduction` | 0 | PUCT's first-play reduction. 0 omits the flag, so self-play uses none and the engine uses its [play defaults](mcts.md#puct) for the net. Self-play always uses policy temperature 1. |
 | | `exploration` | 0.5 | UCB1's constant |
 | `training` | `design` | `mcts-v0` | the net's design ([mcts.md](mcts.md#nets)) |
 | | `l2` | `[1e-6, 1e-4, 1e-2]` | L2 strengths tried; validation loss picks one |

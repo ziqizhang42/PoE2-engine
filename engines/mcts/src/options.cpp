@@ -179,20 +179,17 @@ template <typename Number>
 
 }  // namespace
 
-SearchOptions engine_defaults() {
-  return SearchOptions{.value = Value::kNet,
-                       .selection = Selection::kPuct,
-                       .first_play_reduction = kEngineFirstPlayReduction};
-}
-
 std::optional<SearchOptions> parse_search_options(std::span<const std::string_view> arguments,
-                                                  const SearchOptions& defaults,
-                                                  std::string& error) {
+                                                  SearchDefaults defaults, std::string& error) {
   constexpr std::array<std::string_view, 12> kOptions{
       {"--objective", "--value", "--net", "--selection", "--exploration", "--puct",
        "--first-play-reduction", "--policy-temperature", "--seed", "--tree-mb", "--tree-reuse",
        "--threads"}};
-  SearchOptions options = defaults;
+  SearchOptions options;
+  if (defaults == SearchDefaults::kEngine) {
+    options.value = Value::kNet;
+    options.selection = Selection::kPuct;
+  }
   std::vector<std::string_view> given;
   error.clear();
 
@@ -296,13 +293,18 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
   if (options.value == Value::kNet && options.net == nullptr && options.mcts_net == nullptr) {
     options.mcts_net = built_in_net();
   }
-  // A first-play reduction is PUCT's alone, so UCB1 does not keep one the defaults gave PUCT.
-  if (options.selection != Selection::kPuct) {
-    options.first_play_reduction = SearchOptions{}.first_play_reduction;
-  }
   error = combination_error(options, given);
   if (!error.empty()) {
     return std::nullopt;
+  }
+  if (defaults == SearchDefaults::kEngine && options.selection == Selection::kPuct) {
+    const PuctPlaySettings play = puct_play_settings(*options.mcts_net);
+    if (std::ranges::find(given, "--first-play-reduction") == given.end()) {
+      options.first_play_reduction = play.first_play_reduction;
+    }
+    if (std::ranges::find(given, "--policy-temperature") == given.end()) {
+      options.policy_temperature = play.policy_temperature;
+    }
   }
   return options;
 }

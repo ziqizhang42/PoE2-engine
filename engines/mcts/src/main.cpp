@@ -27,7 +27,7 @@ int run(int argc, char* argv[]) {
 
   std::string error;
   const std::optional<poe2::mcts::SearchOptions> options =
-      poe2::mcts::parse_search_options(arguments, poe2::mcts::engine_defaults(), error);
+      poe2::mcts::parse_search_options(arguments, poe2::mcts::SearchDefaults::kEngine, error);
   if (!options.has_value()) {
     std::cerr << "error " << error << '\n';
     return 2;

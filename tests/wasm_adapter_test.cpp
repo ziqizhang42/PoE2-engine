@@ -802,11 +802,13 @@ TEST_CASE("WASM adapter's MCTS searches by PUCT with the built-in MCTS net by de
 
   const poe2::Position position = position_after({"d4", "a1", "c4"});
   const auto direct = [&position](std::shared_ptr<const poe2::mcts::MctsNet> net) {
+    const auto play = poe2::mcts::puct_play_settings(*net);
     poe2::mcts::Search search{poe2::mcts::SearchOptions{
         .value = poe2::mcts::Value::kNet,
         .selection = poe2::mcts::Selection::kPuct,
         .mcts_net = std::move(net),
-        .first_play_reduction = poe2::mcts::kEngineFirstPlayReduction,
+        .first_play_reduction = play.first_play_reduction,
+        .policy_temperature = play.policy_temperature,
         .tree_bytes = poe2::wasm::kDefaultHashBytes,
     }};
     return search.search(position, poe2::engine::EngineLimits{.nodes = 20000});

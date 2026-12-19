@@ -4,6 +4,109 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-19 — how should PUCT explore with a sharper policy?
+
+Use a policy temperature of **1.25** and a first-play reduction of **0.3** with
+the residual policies (v4 and v5). Keep c = 1, the penalized final choice, and
+the original net. Dividing logits by 1.25 makes less likely moves easier to
+explore. The larger reduction makes the search more selective about when
+to try a new move. Leave the linear policies and training self-play alone.
+
+**Gate.** Use the same release executable `000448-687684399eaf` and built-in
+`mcts9/g000` on both sides. Set both options explicitly against 1 and 0.2.
+On shuffled holdout-v3 at 7 points, 100 ms a move, one thread, 256 MiB, six
+workers, the new settings scored **51.14%** (244–229–185, 658 games, **+36.9**
+normalized Elo). Of the 329 pairs, 1 was won twice, 20 went win–draw, 301
+broke even, 7 went loss–draw and none was lost twice. The sequential test of
+0 against +20 accepted the alternative (LLR 3.055, boundary 2.944). The
+separate paired 95% score confidence sequence still includes 50% (49.88–52.59%).
+Against minimax with `run2/g000` on shuffled development-v3 at 7 points and
+100 ms the score was 71% in 100 games (64–22–14, 61.53–80.31%).
+
+**Selection on development-v3.** Same handicap, one thread, reuse on, shuffled
+openings played in both colors. Limits in visits include reused root visits.
+Screen 12 settings for c, reduction and multipliers on the policy and value
+logits with `mcts9/g000`. At 4,000 visits (400 pairs) softening the policy with
+c = 0.7 scored 52.19%, but on 800 new pairs at 16,000 visits it scored 49.97%.
+Softening it with reduction 0.3 scored 51.44% then 50.44%. Choose only that
+combination for timed confirmation. Exclude both screens and integration games.
+
+| Change at 100 ms | Opening pairs | Score | Paired 95% sequence |
+|---|---:|---:|---:|
+| Both settings, first sample | 1,000 | 50.90% | 50.30–51.61% |
+| Both settings, new sample | 1,000 | 50.88% | 50.29–51.58% |
+| Temperature only, same new sample | 1,000 | 50.28% | 49.60–51.00% |
+| Reduction only, same new sample | 1,000 | 50.10% | 49.40–50.77% |
+
+The two disjoint samples together scored **50.89%** (1,465–1,394–1,141,
+50.46–51.38%, +32.7 normalized Elo). The components alone were less convincing.
+Shorter checks of both settings gave 51.75% with 64 MiB (400 games), 50.50%
+on four threads (300 games), and 51.75% at 500 ms (200 games). Each interval
+includes 50%. With `mcts2/g000` on both sides, the new settings scored only **28.92%**
+at 16,000 visits (600 games) and **37.63%** at 100 ms (400 games). In the
+400-game timed tests with `mcts4/g000`, `mcts5/g002` and `mcts10/g000` the
+change scored 50.25%, 49.75% and 50.50%. Only the installed v4 has a gate.
+
+**Cost.** On 24 fresh development-v3 positions at 7 points, the median over
+eight rounds was 82,264 simulations per 100 ms before the CLI change, 82,380
+with the old settings and 78,984 with both new ones. At 80,000 visits the new
+search reached more distinct nodes (73,841 vs 71,655) and averaged 21.40 plies
+vs 23.01. On the same 4,096 validation positions, evaluating the net and
+computing priors took 673.6 vs 671.7 ns (ten rounds). The cost in visits thus
+comes with a change in where the search spends them. The timed games include it.
+Local records in `build/mcts-v5/` include `protocol.md`, `combined.json`,
+`settingstime.json`, `geometry.json` and `searchgate.sh`.
+
+**Adoption.** Compare the new defaults with the gate executable given the
+respective settings above. For each of `mcts2/g000`, `mcts4/g000`, `mcts5/g002`,
+`mcts9/g000` and `mcts10/g000`, search 64 development-v3 openings at 7 points
+to 4,000 visits, then continue to 16,000, once each at 1 and 256 MiB. All
+1,280 searches agreed. Replaying the first 2,000 games each of `mcts9/g000`
+and `mcts10/g000` reproduced all 172,672 self-play records. Only the build
+identity and dirty flag differed. Minimax in the local WebAssembly package
+matched 0.23.0 on 66 requests and 188 progress reports. The package passed
+checks with and without isolation in Chromium 151, Firefox 153 and WebKit 26.5.
+
+**Browser cost.** In Chromium 151 with 64 MiB, median over nine one-second
+rounds, throughput relative to 0.23.0 was 1.014 and 1.004 for minimax and
+1.058 and **0.863** for MCTS, respectively on `d4 c3` and
+`a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`. The latter loss follows the new settings.
+Use a single WebAssembly build that can switch between them. Verify 32
+searches from 20,000 to 800,000 visits against the corresponding packages.
+In seven one-second rounds on the ten-stone position the switch took
+throughput from 0.79 to 0.67 million visits/s at both 64 and 256 MiB. The
+old settings were within 0.4% of the build before the temperature option.
+On `d4 c3` the same switch cost about 1%.
+
+Count the work natively at 800,000 visits on the ten-stone position. With
+64 MiB the two searches reached 203,412 and 314,153 nonterminal leaves,
+respectively, evaluating 2.02 and 3.22 million legal moves. More visits
+needed the net instead of a terminal score. Prunings rose from one to two.
+Even at 256 MiB with no pruning, nonterminal leaves rose from 183,776 to
+240,407. Both searches chose e4. See `build/mcts-v5/attribution/counts.txt`,
+`attribute.log` and `browsercost.log`.
+
+## 2026-12-19 — do better replies deserve more weight in the search?
+
+Keep the graph's original backup and exploration formula. Two ideas looked
+promising at fixed visits and lost the advantage at fixed time. These probes
+preceded the temperature change. All used `mcts9/g000` on shuffled development-v3
+at 7 points, reuse on, one thread, 256 MiB. Screen at 4,000 total root visits
+on 500 pairs, check leaders at 16,000 on 1,000 new pairs, and time one from
+each family at 100 ms on another 1,000 pairs.
+
+- Of 21 selection variants, gradually increasing the exploration bonus by
+  multiplying it by `1 − 128 / (256 + parent visits)` scored 50.75% at both
+  visit limits. At 100 ms it scored 50.08% (49.42–50.75%).
+- Of ten variants of backup, the most promising estimated an internal node
+  for the player to move as the higher of its mean and the best reply's
+  `Q − 1 / sqrt(visits)`. Use this estimate on incoming edges, including when
+  refreshing shared children. It scored 51.05% at 16,000 (50.33–51.85%, +32.9
+  normalized Elo). Even the faster version managed 69,873 simulations per
+  100 ms on the positions above, about 15% below the control. In timed games it
+  scored 49.70% (49.08–50.27%). See `choice.py`, `replycopy.py`, `fastreply.py`,
+  `ramptime-low.json` and `replyclock-q1.json` in `build/mcts-v5/`.
+
 ## 2026-12-19 — did v5 lose because of the teacher or the policy?
 
 Both changes made the policy more confident on contested positions. Calibrating
