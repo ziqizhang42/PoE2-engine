@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `poe2_mcts` accepts `--policy-temperature` to adjust how strongly PUCT favors the
+  network's preferred moves. Training self-play continues to use the original priors.
 - Added training and native and browser inference for `mcts-v5`. Its policy can use
   features of other legal moves on the same scoring lines. The built-in net is unchanged.
 - PUCT in `poe2_mcts` and the browser package now chooses the move with the highest mean

@@ -15,7 +15,8 @@ PUCT when an engine is created with `search: "mcts"`
 cmake --build --preset release --target poe2_mcts
 build/release/engines/mcts/poe2_mcts [--objective win|margin] [--value playout|net] \
   [--net <file>] [--selection ucb1|puct] [--exploration <c>] [--puct <c>] \
-  [--first-play-reduction <r>] [--seed <n>] [--tree-mb <size>] [--tree-reuse on|off] \
+  [--first-play-reduction <r>] [--policy-temperature <t>] [--seed <n>] \
+  [--tree-mb <size>] [--tree-reuse on|off] \
   [--threads <n>]
 build/release/engines/mcts/poe2_mcts --version [options]
 build/release/engines/mcts/poe2_mcts_infer --net <file> [--iterations <passes>] < positions.txt
@@ -112,6 +113,10 @@ build/release/engines/mcts/poe2_mcts --net <file>
    square index wins.
 2. **Judge and expand.** A full board scores 1, 0 or a half. For any other position the net
    gives a value. If the graph has room, the search also gets a prior for every legal move.
+   It divides the legal policy logits by `--policy-temperature` before the softmax. At
+   1.25 this multiplies logit differences by 0.8 and gives lower-ranked moves more prior
+   weight. The value, the net file and raw inference stay the same. Self-play always uses
+   1 for these priors, independently of the temperatures for sampling moves.
    On one thread it can defer storing some moves until it needs them ([Memory](#memory)).
 3. **Back up** through every move on the way down.
 
@@ -174,13 +179,14 @@ highest prior.
 | `--exploration <c>` | 0.5 | UCB1's constant `c` above, any number from 0; 0 always takes the best mean |
 | `--puct <c>` | 1 | PUCT's constant `c`, any number from 0 |
 | `--first-play-reduction <r>` | 0.2 | what PUCT takes from a parent's mean for a child not yet visited, 0 through 1; 0 by default through 0.21.0 |
+| `--policy-temperature <t>` | 1 | temperature of the policy used by PUCT, any positive finite number |
 | `--seed <n>` | 1 | the seed of the random numbers, 0 through 2^64 − 1 |
 | `--tree-mb <size>` | 256 | the most memory the tree may take, 1 through 65536 MiB |
 | `--tree-reuse on\|off` | `on` | whether a search continues the tree of the search before it ([Tree reuse](#tree-reuse)) |
 | `--threads <n>` | 1 | the threads that search each position together, 1 through 256 ([Threads](#threads)) |
 
-Each selection takes only its own constants: `--exploration` with PUCT, or `--puct` or
-`--first-play-reduction` with UCB1, is refused, and so is a net of an MCTS design without
+Only UCB1 takes `--exploration`. Only PUCT takes `--puct`, `--first-play-reduction` or
+`--policy-temperature`. The engine refuses a net of an MCTS design without
 `--value net` and `--objective win`. Random playouts need `--selection ucb1`: `--value playout`
 alone is refused, not searched by UCB1 in its place. The last `--net` given counts.
 

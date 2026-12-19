@@ -1175,6 +1175,9 @@ void validate(const SelfplayOptions& options) {
   if (options.workers == 0) {
     throw std::invalid_argument{"self-play needs at least one worker"};
   }
+  if (options.search.policy_temperature != 1.0) {
+    throw std::invalid_argument{"self-play uses the net's policy at temperature 1"};
+  }
   if (options.handicap_core_percent > 0 &&
       (options.handicap_core_percent > 100 ||
        options.handicap_core_min_half_points < options.handicap_min_half_points ||

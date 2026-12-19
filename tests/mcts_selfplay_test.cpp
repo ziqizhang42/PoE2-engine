@@ -947,6 +947,7 @@ TEST_CASE("the new self-play settings are checked and off by default", "[mcts][s
   CHECK(refused([](auto& options) { options.root_noise_alpha = 0.0; }));
   CHECK(refused([](auto& options) { options.forced_playouts = -1.0; }));
   CHECK(refused([](auto& options) { options.root_first_play_reduction = 1.5; }));
+  CHECK(refused([](auto& options) { options.search.policy_temperature = 1.25; }));
   CHECK(refused([](auto& options) { options.search.threads = 2; }));
   CHECK(refused([](auto& options) { options.search = playout_options(1).search; }));
   CHECK_FALSE(refused([](auto& options) {

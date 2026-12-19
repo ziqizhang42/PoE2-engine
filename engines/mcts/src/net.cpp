@@ -850,26 +850,28 @@ template <std::size_t KnotCount>
   return negative ? -rounded : rounded;
 }
 
-// Exact lookup table of std::exp(-delta / kLogitScale) for delta in [0, kExpNegTableSize),
-// initialized once with std::exp so every entry matches it bit-for-bit on this platform.
+// Cache the common temperatures. Use the same arithmetic in and beyond the table.
 constexpr std::size_t kExpNegTableSize = 4096;
 
-[[nodiscard]] const std::array<double, kExpNegTableSize>& exp_neg_table() noexcept {
-  static const std::array<double, kExpNegTableSize> table = [] {
-    std::array<double, kExpNegTableSize> values{};
-    for (std::size_t delta = 0; delta < kExpNegTableSize; ++delta) {
-      values[delta] = std::exp(-static_cast<double>(delta) / kLogitScale);
-    }
-    return values;
-  }();
-  return table;
+template <bool Soft>
+[[nodiscard]] inline double logit_weight(std::int64_t delta) noexcept {
+  constexpr double multiplier = Soft ? 1.0 / kSoftPolicyTemperature : 1.0;
+  return std::exp((-static_cast<double>(delta) / kLogitScale) * multiplier);
 }
 
+template <bool Soft = false>
 [[nodiscard]] inline double exp_neg_logit(std::int64_t delta) noexcept {
   if (delta >= 0 && delta < static_cast<std::int64_t>(kExpNegTableSize)) [[likely]] {
-    return exp_neg_table()[static_cast<std::size_t>(delta)];
+    static const std::array<double, kExpNegTableSize> table = [] {
+      std::array<double, kExpNegTableSize> values{};
+      for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = logit_weight<Soft>(static_cast<std::int64_t>(i));
+      }
+      return values;
+    }();
+    return table[static_cast<std::size_t>(delta)];
   }
-  return std::exp(-static_cast<double>(delta) / kLogitScale);
+  return logit_weight<Soft>(delta);
 }
 
 // Accumulates directional gains for empty cells in `adj` adjacent to `stones_line` along a line.
@@ -2552,11 +2554,34 @@ void MctsNet::evaluate(std::span<const Position> positions, std::span<NetOutput>
 
 namespace {
 
+inline void leaf_priors(const std::array<std::int32_t, kCellCount>& logits, std::size_t count,
+                        std::int32_t highest, double temperature,
+                        std::array<float, kCellCount>& priors) noexcept {
+  std::array<double, kCellCount> weights;
+  double total = 0.0;
+  const auto fill = [&](auto weight) {
+    for (std::size_t i = 0; i < count; ++i) {
+      weights[i] = weight(std::int64_t{highest} - logits[i]);
+      total += weights[i];
+    }
+  };
+  if (temperature == 1.0) {
+    fill(exp_neg_logit<false>);
+  } else if (temperature == kSoftPolicyTemperature) {
+    fill(exp_neg_logit<true>);
+  } else {
+    fill([temperature](std::int64_t delta) {
+      return std::exp((-static_cast<double>(delta) / kLogitScale) / temperature);
+    });
+  }
+  normalize_priors(weights, count, total, priors);
+}
+
 template <bool ValuePatterns, bool WithPolicy, bool PolicyPatterns, typename Tables>
 inline void evaluate_leaf_impl(Bitboard player_one, Bitboard player_two, Player side_to_move,
                                int ply, int handicap_half_points,
                                const MctsNetParameters& parameters, const Tables& tables,
-                               LeafEvaluation& out) noexcept {
+                               LeafEvaluation& out, double policy_temperature) noexcept {
   const Bitboard legal_moves = kBoardMask & ~(player_one | player_two);
   assert(legal_moves != 0);
   const bool is_p1 = side_to_move == Player::kOne;
@@ -2608,14 +2633,7 @@ inline void evaluate_leaf_impl(Bitboard player_one, Bitboard player_two, Player 
       highest = std::max(highest, logit);
       ++move_count;
     }
-    std::array<double, kCellCount> weights;
-    double total = 0.0;
-    for (std::size_t i = 0; i < move_count; ++i) {
-      const double w = exp_neg_logit(std::int64_t{highest} - std::int64_t{logits[i]});
-      weights[i] = w;
-      total += w;
-    }
-    normalize_priors(weights, move_count, total, out.priors);
+    leaf_priors(logits, move_count, highest, policy_temperature, out.priors);
   }
   out.move_count = move_count;
 
@@ -2641,10 +2659,11 @@ template <typename Tables>
                                                           Player side_to_move, int ply,
                                                           int handicap_half_points,
                                                           const MctsNetParameters& parameters,
-                                                          const Tables& tables,
-                                                          LeafEvaluation& out) noexcept {
+                                                          const Tables& tables, LeafEvaluation& out,
+                                                          double policy_temperature) noexcept {
   evaluate_leaf_impl<true, true, true>(player_one, player_two, side_to_move, ply,
-                                       handicap_half_points, parameters, tables, out);
+                                       handicap_half_points, parameters, tables, out,
+                                       policy_temperature);
 }
 
 // mcts-v3's leaf, out of line, keeping mcts-v0/v1/v2's code generation unchanged.
@@ -2652,7 +2671,7 @@ template <bool WithPolicy, typename Tables>
 [[gnu::noinline]] void evaluate_leaf_v3(Bitboard player_one, Bitboard player_two,
                                         Player side_to_move, int ply, int handicap_half_points,
                                         const MctsNetParameters& parameters, const Tables& tables,
-                                        LeafEvaluation& out) noexcept {
+                                        LeafEvaluation& out, double policy_temperature) noexcept {
   const Bitboard legal_moves = kBoardMask & ~(player_one | player_two);
   assert(legal_moves != 0);
   const bool is_p1 = side_to_move == Player::kOne;
@@ -2698,14 +2717,7 @@ template <bool WithPolicy, typename Tables>
       highest = std::max(highest, logit);
       ++move_count;
     }
-    std::array<double, kCellCount> weights;
-    double total = 0.0;
-    for (std::size_t i = 0; i < move_count; ++i) {
-      const double w = exp_neg_logit(std::int64_t{highest} - std::int64_t{logits[i]});
-      weights[i] = w;
-      total += w;
-    }
-    normalize_priors(weights, move_count, total, out.priors);
+    leaf_priors(logits, move_count, highest, policy_temperature, out.priors);
   } else {
     for (Bitboard squares = legal_moves; squares != 0; squares &= squares - 1) {
       const auto sq = static_cast<std::size_t>(std::countr_zero(squares));
@@ -2733,7 +2745,7 @@ template <typename Tables>
 [[gnu::noinline]] void evaluate_leaf_v4(Bitboard player_one, Bitboard player_two,
                                         Player side_to_move, int ply, int handicap_half_points,
                                         const MctsNetParameters& parameters, const Tables& tables,
-                                        LeafEvaluation& out) noexcept {
+                                        LeafEvaluation& out, double policy_temperature) noexcept {
   const Bitboard legal_moves = kBoardMask & ~(player_one | player_two);
   assert(legal_moves != 0);
   const bool is_p1 = side_to_move == Player::kOne;
@@ -2796,33 +2808,26 @@ template <typename Tables>
   for (std::size_t i = 0; i < move_count; ++i) {
     highest = std::max(highest, logits[i]);
   }
-  std::array<double, kCellCount> weights;
-  double total = 0.0;
-  for (std::size_t i = 0; i < move_count; ++i) {
-    const double w = exp_neg_logit(std::int64_t{highest} - std::int64_t{logits[i]});
-    weights[i] = w;
-    total += w;
-  }
-  normalize_priors(weights, move_count, total, out.priors);
+  leaf_priors(logits, move_count, highest, policy_temperature, out.priors);
 }
 
 }  // namespace
 
 void MctsNet::evaluate_leaf(Bitboard player_one, Bitboard player_two, Player side_to_move, int ply,
-                            int handicap_half_points, bool with_policy,
-                            LeafEvaluation& out) const noexcept {
+                            int handicap_half_points, bool with_policy, LeafEvaluation& out,
+                            double policy_temperature) const noexcept {
   if (tables_.v3 != nullptr) {
     if (with_policy) [[likely]] {
       if (tables_.v4 != nullptr) {
         evaluate_leaf_v4(player_one, player_two, side_to_move, ply, handicap_half_points,
-                         parameters_, tables_, out);
+                         parameters_, tables_, out, policy_temperature);
         return;
       }
       evaluate_leaf_v3<true>(player_one, player_two, side_to_move, ply, handicap_half_points,
-                             parameters_, tables_, out);
+                             parameters_, tables_, out, policy_temperature);
     } else {
       evaluate_leaf_v3<false>(player_one, player_two, side_to_move, ply, handicap_half_points,
-                              parameters_, tables_, out);
+                              parameters_, tables_, out, policy_temperature);
     }
     return;
   }
@@ -2830,21 +2835,26 @@ void MctsNet::evaluate_leaf(Bitboard player_one, Bitboard player_two, Player sid
     if (with_policy) [[likely]] {
       if (parameters_.policy_patterns.has_value()) {
         evaluate_leaf_with_policy_patterns(player_one, player_two, side_to_move, ply,
-                                           handicap_half_points, parameters_, tables_, out);
+                                           handicap_half_points, parameters_, tables_, out,
+                                           policy_temperature);
         return;
       }
       evaluate_leaf_impl<true, true, false>(player_one, player_two, side_to_move, ply,
-                                            handicap_half_points, parameters_, tables_, out);
+                                            handicap_half_points, parameters_, tables_, out,
+                                            policy_temperature);
     } else {
       evaluate_leaf_impl<true, false, false>(player_one, player_two, side_to_move, ply,
-                                             handicap_half_points, parameters_, tables_, out);
+                                             handicap_half_points, parameters_, tables_, out,
+                                             policy_temperature);
     }
   } else if (with_policy) {
     evaluate_leaf_impl<false, true, false>(player_one, player_two, side_to_move, ply,
-                                           handicap_half_points, parameters_, tables_, out);
+                                           handicap_half_points, parameters_, tables_, out,
+                                           policy_temperature);
   } else {
     evaluate_leaf_impl<false, false, false>(player_one, player_two, side_to_move, ply,
-                                            handicap_half_points, parameters_, tables_, out);
+                                            handicap_half_points, parameters_, tables_, out,
+                                            policy_temperature);
   }
 }
 

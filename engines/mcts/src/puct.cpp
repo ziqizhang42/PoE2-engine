@@ -575,7 +575,7 @@ class PuctSearch final {
       const bool expand = has_room(count + 1);
       LeafEvaluation eval;
       net_.evaluate_leaf(root_bits_[0], root_bits_[1], player_of(root_mover_), ply,
-                         handicap_half_points_, expand, eval);
+                         handicap_half_points_, expand, eval, options_.policy_temperature);
       if (expand) {
         const std::uint32_t first = claim_edges(count + 1);
         add_edges_sorted(graph_.root, eval, first);
@@ -1105,8 +1105,8 @@ class PuctSearch final {
     const auto count = static_cast<std::uint32_t>(kCellCount - ply);
     const bool expand = fits(graph_.allocation, count + 1);
     LeafEvaluation eval;
-    net_.evaluate_leaf(bits[0], bits[1], player_of(mover), ply, handicap_half_points_, expand,
-                       eval);
+    net_.evaluate_leaf(bits[0], bits[1], player_of(mover), ply, handicap_half_points_, expand, eval,
+                       options_.policy_temperature);
     if (expand) {
       static_cast<void>(claim_edges(count + 1));
       if (node == graph_.root || count <= kPrefix || !add_compact(node, eval)) {
@@ -1137,7 +1137,7 @@ class PuctSearch final {
     }
     LeafEvaluation eval;
     net_.evaluate_leaf(bits[0], bits[1], player_of(mover), ply, handicap_half_points_,
-                       first != kNoNode, eval);
+                       first != kNoNode, eval, options_.policy_temperature);
     if (first != kNoNode) {
       add_edges_unsorted(node, eval, first);
       first_edge.store(first, std::memory_order_release);
@@ -1247,7 +1247,8 @@ class PuctSearch final {
     const auto old = owner.first_edge;
     const auto count = owner.edge_count();
     LeafEvaluation eval;
-    net_.evaluate_leaf(bits[0], bits[1], player_of(mover), ply, handicap_half_points_, true, eval);
+    net_.evaluate_leaf(bits[0], bits[1], player_of(mover), ply, handicap_half_points_, true, eval,
+                       options_.policy_temperature);
     const bool sweep = graph_.packed_low - graph_.edge_low() < count + 1;
     std::array<PuctEdge, kPrefix + 1> saved;
     const PuctEdge* prefix = &edges_[old];

@@ -52,6 +52,7 @@ inline constexpr std::size_t kValuePlyCount = kCellCount;
 // A logit counts 2^-10: a weight of 1024 adds 1 to a logit.
 inline constexpr int kLogitFractionalBits = 10;
 inline constexpr double kLogitScale = 1 << kLogitFractionalBits;
+inline constexpr double kSoftPolicyTemperature = 1.25;
 // Keeps every logit well inside 32 bits (see net.cpp).
 inline constexpr std::int32_t kMaximumValueIntercept = std::int32_t{1} << 24;
 
@@ -273,10 +274,11 @@ class MctsNet final {
                 int handicap_half_points = kStandardHandicapHalfPoints) const;
 
   // Evaluates one position from its bitboards alone. When `with_policy` is true, populates
-  // `out.moves` and `out.priors` in ascending square order.
+  // `out.moves` and `out.priors` in ascending square order. The positive, finite
+  // temperature applies only to the softmax over the legal moves.
   void evaluate_leaf(Bitboard player_one, Bitboard player_two, Player side_to_move, int ply,
-                     int handicap_half_points, bool with_policy,
-                     LeafEvaluation& out) const noexcept;
+                     int handicap_half_points, bool with_policy, LeafEvaluation& out,
+                     double policy_temperature = 1.0) const noexcept;
 
  private:
   struct LineWeightPair {

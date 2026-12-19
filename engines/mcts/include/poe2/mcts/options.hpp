@@ -19,9 +19,9 @@ inline constexpr std::size_t kMaximumTreeMegabytes = 65536;
 [[nodiscard]] SearchOptions engine_defaults();
 
 // Parses --objective, --value, --net, --selection, --exploration, --puct,
-// --first-play-reduction, --seed, --tree-mb, --tree-reuse, and --threads over `defaults`, the
-// settings the arguments do not name. The net value reads the built-in MCTS net unless --net
-// names another, and UCB1 keeps no first-play reduction from the defaults. Returns nullopt and
+// --first-play-reduction, --policy-temperature, --seed, --tree-mb, --tree-reuse, and --threads
+// over `defaults`. The net value reads the built-in MCTS net unless --net names another.
+// UCB1 keeps no first-play reduction from the defaults. Returns nullopt and
 // sets error for anything else, a malformed value, a net file that does not load, or settings that
 // do not go together: PUCT takes an MCTS net, the net value, and the win objective, and each
 // selection only its own constants.

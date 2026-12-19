@@ -726,6 +726,24 @@ TEST_CASE("mcts with puct plays the net's favourite move after one simulation",
   }
 }
 
+TEST_CASE("puct applies policy temperature at the root and below it", "[mcts][search][puct]") {
+  SearchOptions options = puct();
+  const Position position = random_position(10, 12);
+  const EngineLimits limits{.nodes = 1000};
+  const SearchResult raw = Search{options}.search(position, limits);
+  options.policy_temperature = 1.25;
+  Search search{options};
+  const SearchResult warm = search.search(position, limits);
+  CHECK(warm != raw);
+  CHECK(warm == Search{options}.search(position, limits));
+  CHECK(search.check_graph().failure.empty());
+  for (const double invalid : {0.0, -1.0, std::numeric_limits<double>::infinity(),
+                               std::numeric_limits<double>::quiet_NaN()}) {
+    options.policy_temperature = invalid;
+    REQUIRE_THROWS_AS(Search{options}, std::invalid_argument);
+  }
+}
+
 TEST_CASE("mcts with puct visits a move the net likes more first", "[mcts][search][puct]") {
   SearchOptions options = puct();
   const Position position = random_position(10, 12);

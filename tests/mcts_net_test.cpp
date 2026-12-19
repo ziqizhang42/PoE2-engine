@@ -634,6 +634,39 @@ TEST_CASE("an mcts net judges a leaf from its bitboards as it evaluates the posi
   }
 }
 
+TEST_CASE("policy temperature scales only the legal logits in the leaf softmax", "[mcts][net]") {
+  const std::string_view design = GENERATE(from_range(poe2::mcts::supported_mcts_net_designs()));
+  const auto net = reference_net(design);
+  for (const Position& position : random_positions(15, 30)) {
+    const NetOutput output = evaluate(*net, position);
+    for (const double temperature : {0.5, 1.0, 1.25, 2.0}) {
+      poe2::mcts::LeafEvaluation leaf;
+      net->evaluate_leaf(position.board().bits(poe2::Player::kOne),
+                         position.board().bits(poe2::Player::kTwo), position.side_to_move(),
+                         position.ply(), poe2::kStandardHandicapHalfPoints, true, leaf,
+                         temperature);
+      REQUIRE(leaf.value_logit == output.value_logit);
+      REQUIRE(leaf.move_count == static_cast<std::size_t>(std::popcount(position.legal_moves())));
+      const auto logit = [&](std::size_t i) { return output.policy_logits[leaf.moves[i]]; };
+      auto largest = logit(0);
+      for (std::size_t i = 1; i < leaf.move_count; ++i) {
+        largest = std::max(largest, logit(i));
+      }
+      const auto weight = [&](std::size_t i) {
+        return std::exp((static_cast<double>(logit(i)) - largest) /
+                        (poe2::mcts::kLogitScale * temperature));
+      };
+      double total = 0.0;
+      for (std::size_t i = 0; i < leaf.move_count; ++i) {
+        total += weight(i);
+      }
+      for (std::size_t i = 0; i < leaf.move_count; ++i) {
+        REQUIRE(leaf.priors[i] == static_cast<float>(weight(i) / total));
+      }
+    }
+  }
+}
+
 TEST_CASE("an mcts-v1 net numbers line patterns as minimax's pattern-gain does", "[mcts][net]") {
   // A pattern-gain net whose first knot's weight for each orbit is the orbit's number shows its
   // numbering in its lookup table at ply 0, which holds 28 times that knot's weight.

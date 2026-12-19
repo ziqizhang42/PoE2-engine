@@ -122,6 +122,7 @@ TEST_CASE("mcts with puct reports its net and constants", "[mcts][engine][puct]"
               "selection puct",
               "puct 1.5",
               "first-play-reduction 0.25",
+              "policy-temperature 1",
               "seed 1",
               "tree-bytes 65536",
               "tree-reuse on",

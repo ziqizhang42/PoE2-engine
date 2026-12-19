@@ -99,6 +99,9 @@ struct SearchOptions {
   // Self-play keeps 0, which the MCTS recipes' commands rely on; poe2_mcts and the browser package
   // search with kEngineFirstPlayReduction.
   double first_play_reduction = 0.0;
+  // Divide policy logits by this before computing PUCT's priors. Raw inference and
+  // self-play use the trained distribution.
+  double policy_temperature = 1.0;
   // Each search draws from this seed and the position's hash, so a search of one position for the
   // same number of simulations, from a new tree or from the same reused one, gives the same result.
   std::uint64_t seed = 1;

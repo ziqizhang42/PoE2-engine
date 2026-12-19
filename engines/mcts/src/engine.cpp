@@ -82,6 +82,7 @@ std::vector<std::string> engine_identity(const Search& search) {
   if (options.selection == Selection::kPuct) {
     lines.push_back("puct " + format_shortest(options.puct));
     lines.push_back("first-play-reduction " + format_shortest(options.first_play_reduction));
+    lines.push_back("policy-temperature " + format_shortest(options.policy_temperature));
   } else {
     lines.push_back("exploration " + format_shortest(options.exploration));
   }

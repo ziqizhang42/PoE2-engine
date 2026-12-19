@@ -1135,6 +1135,9 @@ namespace {
   if (options.selection == Selection::kPuct && options.mcts_net == nullptr) {
     throw std::invalid_argument{"PUCT needs an MCTS net"};
   }
+  if (options.policy_temperature <= 0.0 || !std::isfinite(options.policy_temperature)) {
+    throw std::invalid_argument{"policy temperature must be positive and finite"};
+  }
   if (options.threads < 1 || options.threads > kMaximumThreads) {
     throw std::invalid_argument{"threads must be from 1 through " +
                                 std::to_string(kMaximumThreads)};

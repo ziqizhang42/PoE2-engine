@@ -126,7 +126,8 @@ template <typename Number>
     }
     return {};
   }
-  for (const std::string_view option : {"--puct", "--first-play-reduction"}) {
+  for (const std::string_view option :
+       {"--puct", "--first-play-reduction", "--policy-temperature"}) {
     if (was_given(option)) {
       return std::string{option} + " is a setting of --selection puct";
     }
@@ -187,9 +188,10 @@ SearchOptions engine_defaults() {
 std::optional<SearchOptions> parse_search_options(std::span<const std::string_view> arguments,
                                                   const SearchOptions& defaults,
                                                   std::string& error) {
-  constexpr std::array<std::string_view, 11> kOptions{
+  constexpr std::array<std::string_view, 12> kOptions{
       {"--objective", "--value", "--net", "--selection", "--exploration", "--puct",
-       "--first-play-reduction", "--seed", "--tree-mb", "--tree-reuse", "--threads"}};
+       "--first-play-reduction", "--policy-temperature", "--seed", "--tree-mb", "--tree-reuse",
+       "--threads"}};
   SearchOptions options = defaults;
   std::vector<std::string_view> given;
   error.clear();
@@ -250,6 +252,14 @@ std::optional<SearchOptions> parse_search_options(std::span<const std::string_vi
         return std::nullopt;
       }
       options.first_play_reduction = *reduction;
+    } else if (argument == "--policy-temperature") {
+      const auto temperature =
+          parse_constant(value, argument, std::numeric_limits<double>::denorm_min(),
+                         std::numeric_limits<double>::max(), "a positive finite number", error);
+      if (!temperature.has_value()) {
+        return std::nullopt;
+      }
+      options.policy_temperature = *temperature;
     } else if (argument == "--exploration") {
       const std::optional<double> exploration = parse_exploration(value, error);
       if (!exploration.has_value()) {

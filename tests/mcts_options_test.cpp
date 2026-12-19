@@ -78,6 +78,7 @@ TEST_CASE("mcts options have stable defaults", "[mcts][cli]") {
   REQUIRE(value.mcts_net == nullptr);
   REQUIRE(value.puct == 1.0);
   REQUIRE(value.first_play_reduction == 0.0);
+  REQUIRE(value.policy_temperature == 1.0);
   REQUIRE(value.tree_reuse);
   REQUIRE(value.threads == 1);
   REQUIRE(error.empty());
@@ -215,6 +216,7 @@ TEST_CASE("mcts options reject unknown arguments and missing values", "[mcts][cl
   require_rejected({"--selection"}, "missing value for --selection");
   require_rejected({"--puct"}, "missing value for --puct");
   require_rejected({"--first-play-reduction"}, "missing value for --first-play-reduction");
+  require_rejected({"--policy-temperature"}, "missing value for --policy-temperature");
 }
 
 TEST_CASE("mcts options reject malformed values", "[mcts][cli]") {
@@ -246,6 +248,11 @@ TEST_CASE("mcts options reject malformed values", "[mcts][cli]") {
   require_rejected(
       {"--selection", "puct", "--value", "net", "--net", net, "--first-play-reduction", "-0.1"},
       "--first-play-reduction must be a number from 0 through 1: -0.1");
+  for (const std::string_view value : {"0", "-1", "nan", "inf"}) {
+    require_engine_rejected(
+        {"--policy-temperature", value},
+        "--policy-temperature must be a positive finite number: " + std::string{value});
+  }
 }
 
 TEST_CASE("mcts options read puct and its net", "[mcts][cli][puct]") {
@@ -253,7 +260,7 @@ TEST_CASE("mcts options read puct and its net", "[mcts][cli][puct]") {
   const std::string net = reference_mcts_net();
   const std::optional<poe2::mcts::SearchOptions> options =
       parse({"--value", "net", "--net", net, "--selection", "puct", "--puct", "2.5",
-             "--first-play-reduction", "0.25"},
+             "--first-play-reduction", "0.25", "--policy-temperature", "1.5"},
             error);
 
   if (!options.has_value()) {
@@ -266,6 +273,7 @@ TEST_CASE("mcts options read puct and its net", "[mcts][cli][puct]") {
   REQUIRE(options->net == nullptr);
   REQUIRE(options->puct == 2.5);
   REQUIRE(options->first_play_reduction == 0.25);
+  REQUIRE(options->policy_temperature == 1.5);
   REQUIRE(error.empty());
 
   const std::optional<poe2::mcts::SearchOptions> bounds =
@@ -315,6 +323,8 @@ TEST_CASE("mcts options refuse settings that do not go together", "[mcts][cli][p
   require_rejected({"--puct", "1"}, "--puct is a setting of --selection puct");
   require_rejected({"--selection", "ucb1", "--first-play-reduction", "0"},
                    "--first-play-reduction is a setting of --selection puct");
+  require_rejected({"--selection", "ucb1", "--policy-temperature", "1"},
+                   "--policy-temperature is a setting of --selection puct");
 
   // The last --net counts.
   std::string error;
