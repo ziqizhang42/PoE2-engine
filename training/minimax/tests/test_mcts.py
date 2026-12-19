@@ -593,6 +593,39 @@ class MctsTrainingTest(unittest.TestCase):
             for key in mcts_training.V3_VALUE_PARAMETER_SHAPES:
                 self.assertEqual(getattr(learned, key), getattr(parent.parameters, key))
 
+    def test_uniform_value_weights_preserve_scaling_targets_and_policy_weights(self) -> None:
+        parent = read_mcts_net(MCTS_FIXTURES / MCTS_V4_DESIGN / "reference.poe2net")
+        data = planted_records(parent.parameters, 150, 84)
+        split = data["split"]
+        with repository_temporary_directory() as temporary:
+            root = Path(temporary)
+            write_features(root / "features", data)
+
+            def fit(weighting: str) -> dict:
+                return train(root / "features", root / weighting, threads=1, device="cpu",
+                             design=MCTS_V5_DESIGN, l2_grid=(1e-4,), max_iterations=4,
+                             value_epochs=2, value_batch_size=32, residual_epochs=1,
+                             value_root_weight=0.5, value_weighting=weighting)
+
+            with mock.patch.object(mcts_training, "fit_value_v3",
+                                   wraps=mcts_training.fit_value_v3) as fit_value:
+                counted = fit("count")
+                uniform = fit("uniform")
+            first, second = fit_value.call_args_list
+            full, equal = first.args[1], second.args[1]
+            for key in ("board_norm", "target", "orbits"):
+                self.assertTrue(torch.equal(full[key], equal[key]))
+            self.assertEqual(full["weight"].sum().item(), data["count"][split == 0].sum())
+            self.assertTrue(torch.all(equal["weight"] == 1))
+            self.assertTrue(torch.equal(first.args[2]["weight"], second.args[2]["weight"]))
+            self.assertNotIn("value_weighting", counted["settings"])
+            self.assertEqual(uniform["settings"]["value_weighting"], "uniform")
+            self.assertEqual(uniform["fits"], counted["fits"])
+            self.assertEqual(uniform["value_fits"][0]["train"]["weight"], (split == 0).sum())
+            self.assertEqual(uniform["quantized"]["train"]["weight"], full["weight"].sum().item())
+            self.assertNotEqual(uniform["parameters"]["w1_board"],
+                                counted["parameters"]["w1_board"])
+
     def test_frozen_value_needs_nnue_and_excludes_value_training(self) -> None:
         args = dict(l2_grid=(1e-5,), max_iterations=1, threads=1, device="cpu")
         with self.assertRaisesRegex(MctsDataError, "NNUE net"):
@@ -602,6 +635,11 @@ class MctsTrainingTest(unittest.TestCase):
                   frozen_value_net=MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net", **args)
         with self.assertRaisesRegex(MctsDataError, "residual policy"):
             train(Path(), Path(), design=MCTS_V3_DESIGN, policy_weighting="uniform", **args)
+        with self.assertRaisesRegex(MctsDataError, "trainable NNUE"):
+            train(Path(), Path(), design=MCTS_V5_DESIGN, value_weighting="uniform",
+                  frozen_value_net=REFERENCE_NET, **args)
+        with self.assertRaisesRegex(MctsDataError, "trainable NNUE"):
+            train(Path(), Path(), design=MCTS_V2_DESIGN, value_weighting="uniform", **args)
 
     def check_residual_training(self, design: str) -> None:
         planted = read_mcts_net(MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net").parameters

@@ -4,6 +4,108 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-19 — does equal weighting help the value too?
+
+It recovered the loss from fitting a new value by count at fixed visits.
+At 100 ms the extra gain over freezing the old value was small.
+
+**Value alone.** Train three values on the same `mcts10/g000` data, giving
+a merged training row weight equal to its occurrence count, the square
+root of the count, or one. Use the same starting parameters and batch
+orders (checked by digest), occurrence-weighted feature scaling, 50% root
+value targets, AdamW at 0.003 with decay 0.03 and the best validation loss
+in 40 epochs. Use fresh fits in all arms. The count fit had validation loss
+0.25160 against the blended target before quantization, close to the archived
+fit's 0.25152, but produced different tables.
+
+Keep the installed policy and its own hidden inputs throughout. Replace only
+the value passed back through the search. Check both identity substitutions
+against ordinary search on 256 fixed-visit traces, and each quantized net
+against the integer reference on 2,048 validation positions. The following
+games used the same 800 opening pairs on shuffled development-v3 at 7 points,
+16,000 total root visits including reuse, 256 MiB, one thread, temperature
+1.25, first-play reduction 0.3, c = 1. The two loss columns score native
+integer predictions against game outcomes on the same validation split,
+weighting respectively by occurrences and by distinct positions.
+
+| Value | By occurrence | By position | Score vs installed value | Paired 95% sequence |
+|---|---:|---:|---:|---:|
+| Installed | 0.24309 | 0.13589 | — | — |
+| Count | 0.22843 | 0.13520 | 48.69% | 47.46–49.87% |
+| Square root | 0.22710 | 0.12899 | 49.97% | 48.84–51.10% |
+| One | 0.23005 | 0.12754 | 50.81% | 49.75–51.95% |
+
+Against the count fit, square root scored 51.13% (50.13–52.18%) and equal
+weights scored **52.03%** (51.04–53.14%). Behind the policy-only v5 with
+its context still frozen, the last value scored 50.16% (49.05–51.25%)
+against the old value. The crossed heads need a second evaluation per leaf.
+
+**Ordinary v5.** Now train a policy in each value's own context using the
+same equal-weight linear fit, starting residual parameters, training order
+and validation rule as the policy-only v5. The engine evaluates each leaf
+once. Play all fixed-visit games on the same 800 pairs. For the timed games
+exclude those pairs and the 2,000 pairs from the earlier timed policy trials.
+Play both matches on 1,000 more pairs with seed 2026121964.
+
+| Equal weights in both heads against | Limit | Games | Score | Paired 95% sequence |
+|---|---:|---:|---:|---:|
+| Count-weighted value | 16k | 1,600 | 52.38% | 51.22–53.59% |
+| Square-root-weighted value | 16k | 1,600 | 50.94% | 50.00–52.00% |
+| Frozen value | 16k | 1,600 | 50.88% | 49.69–52.10% |
+| Installed `mcts9/g000` | 16k | 1,600 | 51.91% | 50.75–53.13% |
+| Frozen value | 100 ms | 2,000 | 50.13% | 49.46–50.80% |
+| Installed `mcts9/g000` | 100 ms | 2,000 | 50.58% | 49.86–51.36% |
+
+The first fit cleared the thresholds for a repeat (above 50% against the
+count value at 16k and the frozen value at 100 ms, at least 50.4% against
+installed at 100 ms). Change both training seeds from 0 to 1. Against
+installed, the second fit scored 51.09% (49.86–52.36%) at 16k on 800 pairs
+and 50.625% (49.96–51.36%, 747–722–531) at 100 ms on another 1,000.
+The four samples within this two-head test are disjoint, though the
+development book was used for other tests too. Both seeds scored above
+even at both budgets. Keep seed 0 for the [mcts12 gate](../training/minimax/recipes/mcts12.toml).
+This measures a new fit against the installed player. The two timed results
+by themselves leave substantial uncertainty about the size of the gain.
+See `valuefit.py`, `valuegames.py`, `jointfit.py`, `jointgames.py` and
+`confirmjoint.py` in `build/mcts-v5/`.
+
+## 2026-12-19 — can v5 win with the previous value and one policy vote per position?
+
+The [mcts11 recipe](../training/minimax/recipes/mcts11.toml) reached the
+2,000-game cap without a decision. **Keep `mcts9/g000`**. The result is
+encouraging for the weighting change but cannot establish an advantage for
+the new layer on its own.
+
+Use the same teacher, seed and 60,000-game settings as `mcts10/g000`. The
+686,797,664 bytes of features matched exactly. The policy gets one vote per
+merged training position as in the development test below. The nine value
+tables, including the context used for the policy, match `mcts9/g000` exactly.
+On the RX 6800 XT the policy refit again selected epoch 7 but did not reproduce
+the development model bit for bit. Validation cross-entropy after quantization
+was 1.08263 vs 1.08215. No parameters clipped. Candidate `eaed0a8a69d0` passed
+the rule, integer and symmetry checks on 2,048 positions.
+
+On build `000451-329ede088191`, set temperature 1.25, first-play reduction
+0.3 and c = 1 explicitly for both players. Shuffled holdout-v3 at 7 points,
+100 ms per move, one thread, six workers. Score **50.525%** (729–708–563,
++18.2 normalized Elo, paired 95% sequence 49.9–51.2%). Of 1,000 opening
+pairs, 51 went win–draw, 30 went loss–draw and 919 broke even. The
+sequential test of 0 against +20 ended at LLR 2.725, short of 2.944
+(`continue`). Against minimax with `run2/g000` on shuffled development-v3
+at 7 points and 100 ms the score was 68% (61–25–14, 59.0–77.2%). Local
+checks in `build/mcts-v5/` include `formal11.log` and `mcts11-check.json`.
+
+**Inference cost.** Eleven native variants tried sharing line lookups
+between the linear policy and residual, AVX-512BW across the 32 units,
+integer dot products in the policy context and 16-bit squaring in the
+extra eight units. Each reproduced all move indices, prior bits and values
+on 4,096 validation boards at three temperatures with four nets including
+extreme weights. Twelve rotations on this machine gave 678 ns per leaf
+with priors for `mcts9/g000` and 776 ns for `mcts11/g000`. Even taking the
+fastest median for each, the results were 672 and 768 ns. Leave the code
+as it is. See `build/mcts-v5/variants.py`, `leafbench.py` and
+`fastleaf/timing.json`.
+
 ## 2026-12-19 — how much should a repeated position count for policy?
 
 Give each merged training row one vote. In the training split of `mcts10/g000`,

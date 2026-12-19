@@ -1139,6 +1139,7 @@ def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence
             value_batch_size: int, value_lr: float, value_weight_decay: tuple[float, ...],
             value_seed: int, device: str,
             value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT,
+            value_weighting: str = "count",
             policy_data: Sequence[Tensors] | None = None,
             frozen_value: MctsNetFile | None = None) -> V3Fit:
     if policy_data is None:
@@ -1193,6 +1194,10 @@ def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence
         weights=weights_np)
     train_pack = _v3_value_pack(torch, train_data, sum_std, rank_std, value_device,
                                 value_root_weight=value_root_weight)
+    # Keep scaling, target averages and validation on the original occurrence counts.
+    if value_weighting == "uniform":
+        train_pack["weight"] = torch.ones_like(train_pack["weight"])
+        train_pack["weight_np"] = np.ones_like(train_pack["weight_np"])
     val_pack = _v3_value_pack(torch, validation_data, sum_std, rank_std, value_device,
                               value_root_weight=value_root_weight)
 
@@ -1222,6 +1227,7 @@ def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence
         "value_lr": value_lr,
         "value_weight_decay": list(value_weight_decay),
         "value_seed": value_seed,
+        **({"value_weighting": value_weighting} if value_weighting != "count" else {}),
         **({"value_root_weight": value_root_weight} if value_root_weight > 0.0 else {}),
         "gain_standardization": {"center": sum_std.center.tolist(),
                                  "scale": sum_std.scale.tolist()},
@@ -1267,12 +1273,13 @@ def _train_v3(torch: Any, root: Path, train_data: Sequence[Tensors],
               earlier: list[dict[str, Any]], *, l2_grid: tuple[float, ...],
               max_iterations: int, threads: int, value_epochs: int, value_batch_size: int,
               value_lr: float, value_weight_decay: tuple[float, ...], value_seed: int,
-              device: str, value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT) -> dict[str, Any]:
+              device: str, value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT,
+              value_weighting: str = "count") -> dict[str, Any]:
     fitted = _fit_v3(torch, train_data, validation_data, l2_grid=l2_grid,
                      max_iterations=max_iterations, value_epochs=value_epochs,
                      value_batch_size=value_batch_size, value_lr=value_lr,
                      value_weight_decay=value_weight_decay, value_seed=value_seed, device=device,
-                     value_root_weight=value_root_weight)
+                     value_root_weight=value_root_weight, value_weighting=value_weighting)
     integers = MctsNetParameters(**fitted.policy_int, **fitted.value_int)
     report = _v3_report(torch, MCTS_V3_DESIGN, fitted, integers,
                         fitted.clipped_policy + fitted.clipped_value, fitted.settings, train_data,
@@ -1501,7 +1508,7 @@ def _train_residual(
     device: str, value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT,
     residual_epochs: int, residual_batch_size: int, residual_lr: float,
     residual_linear_lr: float, residual_weight_decay: float, residual_seed: int,
-    policy_weighting: str, frozen_value: MctsNetFile | None,
+    policy_weighting: str, value_weighting: str, frozen_value: MctsNetFile | None,
 ) -> dict[str, Any]:
     # Keep merged visit shares, outcome targets and all evaluation weights intact.
     policy_data = (tuple(replace(chunk, weight=torch.ones_like(chunk.weight))
@@ -1510,7 +1517,8 @@ def _train_residual(
                      max_iterations=max_iterations, value_epochs=value_epochs,
                      value_batch_size=value_batch_size, value_lr=value_lr,
                      value_weight_decay=value_weight_decay, value_seed=value_seed, device=device,
-                     value_root_weight=value_root_weight, policy_data=policy_data,
+                     value_root_weight=value_root_weight, value_weighting=value_weighting,
+                     policy_data=policy_data,
                      frozen_value=frozen_value)
     train_pack = _v4_pack(torch, policy_data, fitted.value_int, fitted.device)
     validation_pack = _v4_pack(torch, validation_data, fitted.value_int, fitted.device)
@@ -1557,13 +1565,17 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
           residual_linear_lr: float = DEFAULT_RESIDUAL_LINEAR_LR,
           residual_weight_decay: float = DEFAULT_RESIDUAL_WEIGHT_DECAY,
           residual_seed: int = DEFAULT_RESIDUAL_SEED, policy_weighting: str = "count",
-          frozen_value_net: Path | None = None) -> dict[str, Any]:
+          value_weighting: str = "count", frozen_value_net: Path | None = None) -> dict[str, Any]:
     """Train on the train split, and those of earlier features if any, pick L2 by validation loss
     on the features' own validation split, and write the training report."""
     import torch
 
     _require(design in MCTS_DESIGNS, f"unknown MCTS net design: {design}")
     _require(policy_weighting in ("count", "uniform"), "unknown MCTS policy weighting")
+    _require(value_weighting in ("count", "uniform"), "unknown MCTS value weighting")
+    _require(value_weighting == "count" or
+             (design in NNUE_DESIGNS and frozen_value_net is None),
+             "uniform value weighting needs a trainable NNUE value")
     _require(design in RESIDUAL_DESIGNS or
              (policy_weighting == "count" and frozen_value_net is None),
              "uniform policy weighting and frozen value need a residual policy")
@@ -1602,7 +1614,7 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
             l2_grid=l2_grid, max_iterations=max_iterations, threads=threads,
             value_epochs=value_epochs, value_batch_size=value_batch_size, value_lr=value_lr,
             value_weight_decay=value_weight_decay, value_seed=value_seed, device=device,
-            value_root_weight=value_root_weight)
+            value_root_weight=value_root_weight, value_weighting=value_weighting)
     if design in RESIDUAL_DESIGNS:
         return _train_residual(
             torch, root, design, train_data, validation_data, described, earlier,
@@ -1613,7 +1625,8 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
             residual_epochs=residual_epochs, residual_batch_size=residual_batch_size,
             residual_lr=residual_lr, residual_linear_lr=residual_linear_lr,
             residual_weight_decay=residual_weight_decay, residual_seed=residual_seed,
-            policy_weighting=policy_weighting, frozen_value=frozen_value)
+            policy_weighting=policy_weighting, value_weighting=value_weighting,
+            frozen_value=frozen_value)
     scaling = (gain_scaling(torch, train_data) if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN)
                else None)
     fits = []
@@ -1705,6 +1718,7 @@ def main(argv: list[str] | None = None) -> int:
                         default=DEFAULT_RESIDUAL_WEIGHT_DECAY)
     parser.add_argument("--residual-seed", type=int, default=DEFAULT_RESIDUAL_SEED)
     parser.add_argument("--policy-weighting", choices=("count", "uniform"), default="count")
+    parser.add_argument("--value-weighting", choices=("count", "uniform"), default="count")
     parser.add_argument("--frozen-value-net", type=Path)
     arguments = parser.parse_args(argv)
     report = train(arguments.features, arguments.output_dir, l2_grid=arguments.l2,
@@ -1721,6 +1735,7 @@ def main(argv: list[str] | None = None) -> int:
                    residual_weight_decay=arguments.residual_weight_decay,
                    residual_seed=arguments.residual_seed,
                    policy_weighting=arguments.policy_weighting,
+                   value_weighting=arguments.value_weighting,
                    frozen_value_net=arguments.frozen_value_net)
     selected = next(item for item in report["fits"] if item["l2"] == report["selected_l2"])
     validation = report["quantized"]["validation"]

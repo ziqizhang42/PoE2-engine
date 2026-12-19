@@ -189,7 +189,8 @@ class MctsRecipeTest(MctsRecipeFixture):
         named = CHAIN.replace("puct = 1.5", 'puct = 1.5\nselection = "puct"\nexploration = 0.5')
         named = named.replace("chunk_games = 20", "chunk_games = 20\nstart_plies = 0")
         named += ('\n[defaults.training]\ndesign = "mcts-v0"\nwindow = 1\n'
-                  'freeze_parent_value = false\npolicy_weighting = "count"\n')
+                  'freeze_parent_value = false\npolicy_weighting = "count"\n'
+                  'value_weighting = "count"\n')
         self.assertEqual(stage_fingerprints(self.chain(named)), before)
 
     def test_play_settings_change_candidates_and_gates_but_leave_the_teacher_alone(self) -> None:
@@ -237,6 +238,21 @@ class MctsRecipeTest(MctsRecipeFixture):
             with self.subTest(body=body), self.assertRaises(MctsWorkflowError):
                 self.chain(body)
 
+    def test_uniform_value_weights_affect_only_nnue_training(self) -> None:
+        child = CHAIN + '\n[generations.training]\n'
+        change = 'value_weighting = "uniform"\n'
+        for version in (3, 4, 5):
+            base = child + f'design = "mcts-v{version}"\n'
+            before = stage_fingerprints(self.chain(base))
+            after = stage_fingerprints(self.chain(base + change))
+            self.assertEqual({key for key in before if before[key] != after[key]},
+                             {"iteration:g001:training"})
+        for body in (child + change, child + 'design = "mcts-v3"\nvalue_weighting = "other"\n',
+                     CHAIN + '\n[defaults.training]\ndesign = "mcts-v5"\n'
+                     '\n[generations.training]\nfreeze_parent_value = true\n' + change):
+            with self.subTest(body=body), self.assertRaises(MctsWorkflowError):
+                self.chain(body)
+
     def test_training_must_keep_the_exact_parent_value_and_the_specified_weighting(self) -> None:
         from poe2_training.mcts_net import read_mcts_net
         from poe2_training.mcts_training import V3_VALUE_PARAMETER_SHAPES
@@ -257,6 +273,10 @@ class MctsRecipeTest(MctsRecipeFixture):
             with self.assertRaisesRegex(MctsWorkflowError, "training settings"):
                 authenticate_training(child, FEATURES, [], teacher)
             settings["policy_weighting"] = "uniform"
+            settings["value_weighting"] = "uniform"
+            with self.assertRaisesRegex(MctsWorkflowError, "training settings"):
+                authenticate_training(child, FEATURES, [], teacher)
+            del settings["value_weighting"]
             settings["frozen_value_sha256"] = "0" * 64
             with self.assertRaisesRegex(MctsWorkflowError, "parent's value"):
                 authenticate_training(child, FEATURES, [], teacher)

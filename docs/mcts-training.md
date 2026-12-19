@@ -120,6 +120,7 @@ tables of the same names override them key by key:
 | | `threads` | 8 | PyTorch threads |
 | | `window` | 1 | the generation's own games and those of up to `window` - 1 ancestors ([Window](#window)) |
 | | `policy_weighting` | `count` | for v4 and v5, weight policy examples by occurrences (`count`) or once per merged position (`uniform`) |
+| | `value_weighting` | `count` | from v3 onward, weight value examples by occurrences (`count`) or once per merged position (`uniform`) |
 | | `freeze_parent_value` | false | for v4 and v5, copy the parent's NNUE value and train only the policy |
 | | `value_root_weight` | 0.0 | from `mcts-v3` onward, the share of the teacher's `root_value` blended with the game's result `(1 - w) * result + w * root_value` for value training |
 | `candidate_validation` | `samples` | 2048 | test positions compared with the engine |
@@ -136,7 +137,7 @@ the stages where a net searches: every candidate and gate, and the self-play of 
 taught by a net. The `match_*` settings affect only candidate checks and gates. A recipe
 may not set the constants of the selection it does not use. The settings added after
 `mcts1` (`selection`, `exploration`, both match settings, `design`, `policy_weighting`,
-`freeze_parent_value`, the `mcts-v3` value training
+`freeze_parent_value`, `value_weighting`, the `mcts-v3` value training
 settings `value_epochs`, `value_batch_size`, `value_lr`, `value_weight_decay`, `value_seed`,
 `value_root_weight`, and `device`, the gate's `handicap_half_points`, self-play's handicap range,
 which enters both as a
@@ -190,7 +191,15 @@ merged board and handicap gets one vote per corpus both in the linear fit
 and in the residual fit. The visits of all occurrences still determine the
 target distribution. Separate corpora in a window can each contribute a vote
 for the same position. Validation, test and reported quantized metrics keep
-their occurrence weights. Value training also keeps its original weights.
+their occurrence weights.
+
+For an NNUE value, `value_weighting = "uniform"` gives each merged training
+row the same weight in the value loss. All occurrences still contribute to the
+target averages and to feature standardization. The standalone flag is
+`--value-weighting uniform`. The [mcts12 recipe](../training/minimax/recipes/mcts12.toml)
+sets both heads to `uniform`. In training reports the two head settings override
+the base `weighting = "count"` for fitting only. Omitted settings inherit
+the base weighting.
 
 With `freeze_parent_value = true`, the trainer copies all nine integer
 tables of the parent's NNUE value, including the features the policy sees.

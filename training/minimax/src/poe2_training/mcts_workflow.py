@@ -295,6 +295,7 @@ class TrainingSettings:
     value_weight_decay: tuple[float, ...] = (3e-4,)
     value_seed: int = 0
     value_root_weight: float = 0.0
+    value_weighting: str = "count"
     device: str = "auto"
     policy_weighting: str = "count"
     freeze_parent_value: bool = False
@@ -305,7 +306,7 @@ class TrainingSettings:
 _LATER_SEARCH_SETTINGS = ("selection", "exploration", "match_first_play_reduction",
                           "match_policy_temperature")
 _V3_TRAINING_SETTINGS = ("value_epochs", "value_batch_size", "value_lr", "value_weight_decay",
-                         "value_seed", "value_root_weight", "device")
+                         "value_seed", "value_root_weight", "value_weighting", "device")
 _LATER_TRAINING_SETTINGS = ("design", *_V3_TRAINING_SETTINGS, "policy_weighting",
                             "freeze_parent_value")
 
@@ -753,6 +754,8 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  f"{label}.training.design must be one of {', '.join(MCTS_DESIGNS)}")
         _require(training.policy_weighting in ("count", "uniform"),
                  f"{label}.training.policy_weighting must be count or uniform")
+        _require(training.value_weighting in ("count", "uniform"),
+                 f"{label}.training.value_weighting must be count or uniform")
         _require(training.design in RESIDUAL_DESIGNS or
                  (training.policy_weighting == "count" and not training.freeze_parent_value),
                  f"{label}.training needs a residual policy for uniform weights or frozen value")
@@ -1125,6 +1128,7 @@ def authenticate_training(generation: Generation, features: dict[str, Any],
     _require(settings["l2_grid"] == list(generation.training.l2) and
              settings["max_iterations"] == generation.training.max_iterations and
              settings.get("policy_weighting", "count") == generation.training.policy_weighting and
+             settings.get("value_weighting", "count") == generation.training.value_weighting and
              report["design"] == generation.training.design,
              "MCTS training settings differ from the recipe")
     _require(("frozen_value_sha256" in settings) == generation.training.freeze_parent_value,
@@ -1365,6 +1369,8 @@ class MctsRunner(WorkflowRunner):
             v3_args: list[str] = []
             if settings.policy_weighting != "count":
                 v3_args += ["--policy-weighting", settings.policy_weighting]
+            if settings.value_weighting != "count":
+                v3_args += ["--value-weighting", settings.value_weighting]
             if settings.freeze_parent_value:
                 v3_args += ["--frozen-value-net", str(teacher)]
             if settings.design in NNUE_DESIGNS:
@@ -1660,6 +1666,8 @@ def print_plan(config: MctsConfig) -> None:
               f"l2 {', '.join(repr(value) for value in generation.training.l2)}{root_blend}{window}")
         if generation.training.policy_weighting == "uniform":
             print("  policy training: one vote per merged position in each corpus")
+        if generation.training.value_weighting == "uniform":
+            print("  value training: one vote per merged position in each corpus")
         if generation.training.freeze_parent_value:
             print(f"  frozen value: {teacher_name}")
         print(f"  candidate: {config.recorded_path(generation.net_path)} named "
@@ -1741,7 +1749,8 @@ def _archive_record(config: MctsConfig, generation: Generation, candidate: dict[
         "search": search_record(generation.search),
         "training": {
             "selected_l2": training["selected_l2"],
-            **{key: training["settings"][key] for key in ("policy_weighting", "frozen_value_sha256")
+            **{key: training["settings"][key]
+               for key in ("policy_weighting", "value_weighting", "frozen_value_sha256")
                if key in training["settings"]},
             "fits": [{key: item[key] for key in ("l2", "iterations", "validation")}
                      for item in training["fits"]]},
