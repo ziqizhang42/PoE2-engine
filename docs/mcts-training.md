@@ -111,12 +111,16 @@ tables of the same names override them key by key:
 | `search` | `selection` | `puct` | how a net searches, in self-play and in gates: `puct` with its priors and values, or `ucb1` with its values ([mcts.md](mcts.md#search)) |
 | | `puct` | 1.0 | PUCT's constant |
 | | `first_play_reduction` | 0 | PUCT's first-play reduction. 0 omits the flag, so self-play uses none and the engine uses its [play defaults](mcts.md#puct) for the net. Self-play always uses policy temperature 1. |
+| | `match_first_play_reduction` | unset | override the reduction in candidate checks and for both gate players, including an explicit 0 |
+| | `match_policy_temperature` | unset | set the positive policy temperature in candidate checks and for both gate players. When unset each engine uses its play default. |
 | | `exploration` | 0.5 | UCB1's constant |
 | `training` | `design` | `mcts-v0` | the net's design ([mcts.md](mcts.md#nets)) |
 | | `l2` | `[1e-6, 1e-4, 1e-2]` | L2 strengths tried; validation loss picks one |
 | | `max_iterations` | 500 | L-BFGS iterations of each fit |
 | | `threads` | 8 | PyTorch threads |
 | | `window` | 1 | the generation's own games and those of up to `window` - 1 ancestors ([Window](#window)) |
+| | `policy_weighting` | `count` | for v4 and v5, weight policy examples by occurrences (`count`) or once per merged position (`uniform`) |
+| | `freeze_parent_value` | false | for v4 and v5, copy the parent's NNUE value and train only the policy |
 | | `value_root_weight` | 0.0 | from `mcts-v3` onward, the share of the teacher's `root_value` blended with the game's result `(1 - w) * result + w * root_value` for value training |
 | `candidate_validation` | `samples` | 2048 | test positions compared with the engine |
 | | `benchmark_iterations` | 100 | passes of the inference benchmark |
@@ -129,8 +133,10 @@ tables of the same names override them key by key:
 
 Self-play by `playouts` uses no search table, so a change to `[defaults.search]` changes only
 the stages where a net searches: every candidate and gate, and the self-play of generations
-taught by a net. A recipe may not set the constants of the selection it does not use. The
-settings added after `mcts1` (`selection`, `exploration`, `design`, the `mcts-v3` value training
+taught by a net. The `match_*` settings affect only candidate checks and gates. A recipe
+may not set the constants of the selection it does not use. The settings added after
+`mcts1` (`selection`, `exploration`, both match settings, `design`, `policy_weighting`,
+`freeze_parent_value`, the `mcts-v3` value training
 settings `value_epochs`, `value_batch_size`, `value_lr`, `value_weight_decay`, `value_seed`,
 `value_root_weight`, and `device`, the gate's `handicap_half_points`, self-play's handicap range,
 which enters both as a
@@ -178,6 +184,23 @@ at zero. Only legal moves contribute to the sum over neighboring squares. The
 value tables stay frozen throughout the policy fit. The recipe
 [`mcts10.toml`](../training/minimax/recipes/mcts10.toml) starts from the archived
 `mcts9/g000` teacher and generates 60,000 games in its first window.
+
+A residual policy can also train with `policy_weighting = "uniform"`. Each
+merged board and handicap gets one vote per corpus both in the linear fit
+and in the residual fit. The visits of all occurrences still determine the
+target distribution. Separate corpora in a window can each contribute a vote
+for the same position. Validation, test and reported quantized metrics keep
+their occurrence weights. Value training also keeps its original weights.
+
+With `freeze_parent_value = true`, the trainer copies all nine integer
+tables of the parent's NNUE value, including the features the policy sees.
+The parent must be an `mcts-v3` or later net. Leave value fit settings at
+their defaults. The training report records the parent file's SHA-256 and
+validation checks the copied tables in both the report and the candidate.
+The standalone trainer takes `--policy-weighting uniform` and
+`--frozen-value-net FILE`. The [mcts11 recipe](../training/minimax/recipes/mcts11.toml)
+combines both options. It pins separate match settings for candidate checks
+and for both gate players while keeping the same teacher search as `mcts10`.
 
 ## Window
 

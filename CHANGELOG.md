@@ -8,6 +8,9 @@
   the network's preferred moves. Training self-play keeps the original priors.
 - Added training and native and browser inference for `mcts-v5`. Its policy can use
   features of other legal moves on the same scoring lines. The built-in net is unchanged.
+- MCTS recipes can give each distinct position equal weight in policy training and keep
+  the parent's value tables fixed with `mcts-v4` and `mcts-v5`. They can also set PUCT's
+  policy temperature and first-play reduction for matches separately from self-play.
 - PUCT in `poe2_mcts` and the browser package now chooses the move with the highest mean
   result for the mover minus `1 / sqrt(visits)`. The chosen move comes first in analysis,
   followed by the other moves in visit order. UCB1 and training self-play still use visits.

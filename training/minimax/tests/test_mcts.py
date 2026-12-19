@@ -553,6 +553,56 @@ class MctsTrainingTest(unittest.TestCase):
             with self.subTest(design=design):
                 self.check_residual_training(design)
 
+    def test_uniform_policy_training_preserves_value_targets_and_validation_counts(self) -> None:
+        parent_path = MCTS_FIXTURES / MCTS_V4_DESIGN / "reference.poe2net"
+        parent = read_mcts_net(parent_path)
+        data = planted_records(parent.parameters, 150, 57)
+        training = data["split"] == 0
+        validation = data["split"] == 1
+        with repository_temporary_directory() as temporary:
+            root = Path(temporary)
+            write_features(root / "merged", data)
+            single = data.copy()
+            single["count"][training] = 1
+            single["result_sum"][training] = 0
+            write_features(root / "single", single)
+
+            def fit_policy(source: str, weighting: str) -> dict:
+                return train(root / source, root / (source + weighting), design=MCTS_V5_DESIGN,
+                             threads=2, device="cpu", l2_grid=(1e-5,), max_iterations=10,
+                             residual_epochs=2, residual_batch_size=32,
+                             policy_weighting=weighting, frozen_value_net=parent_path)
+
+            with mock.patch.object(mcts_training, "fit_value_v3", side_effect=AssertionError):
+                report = fit_policy("merged", "uniform")
+                control = fit_policy("single", "count")
+                counted = fit_policy("merged", "count")
+            self.assertEqual(report["parameters"], control["parameters"])
+            self.assertNotEqual(report["parameters"], counted["parameters"])
+            self.assertEqual(report["residual_fit"], control["residual_fit"])
+            self.assertEqual(report["settings"]["frozen_value_sha256"], parent.sha256)
+            self.assertEqual(report["settings"]["policy_weighting"], "uniform")
+            self.assertNotIn("value_fits", report)
+            self.assertEqual(report["fits"][0]["train"]["weight"], training.sum())
+            self.assertEqual(report["quantized"]["validation"]["weight"],
+                             data["count"][validation].sum())
+            self.assertEqual(report["quantized"]["train"]["weight"], data["count"][training].sum())
+            self.assertEqual(report["quantized"]["train"]["value_log_loss"],
+                             counted["quantized"]["train"]["value_log_loss"])
+            learned = parameters_from_report(report)
+            for key in mcts_training.V3_VALUE_PARAMETER_SHAPES:
+                self.assertEqual(getattr(learned, key), getattr(parent.parameters, key))
+
+    def test_frozen_value_needs_nnue_and_excludes_value_training(self) -> None:
+        args = dict(l2_grid=(1e-5,), max_iterations=1, threads=1, device="cpu")
+        with self.assertRaisesRegex(MctsDataError, "NNUE net"):
+            train(Path(), Path(), design=MCTS_V4_DESIGN, frozen_value_net=REFERENCE_NET, **args)
+        with self.assertRaisesRegex(MctsDataError, "value fit"):
+            train(Path(), Path(), design=MCTS_V4_DESIGN, value_root_weight=0.5,
+                  frozen_value_net=MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net", **args)
+        with self.assertRaisesRegex(MctsDataError, "residual policy"):
+            train(Path(), Path(), design=MCTS_V3_DESIGN, policy_weighting="uniform", **args)
+
     def check_residual_training(self, design: str) -> None:
         planted = read_mcts_net(MCTS_FIXTURES / MCTS_V3_DESIGN / "reference.poe2net").parameters
         records = planted_records(planted, 1200, 17)

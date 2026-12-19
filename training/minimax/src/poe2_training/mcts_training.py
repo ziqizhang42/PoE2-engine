@@ -7,7 +7,7 @@ import json
 import math
 import warnings
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -67,10 +67,12 @@ from .mcts_net import (
     V5_MIX_SCALE,
     V5_MIX_SIZE,
     V5_POOL_SCALE,
+    MctsNetFile,
     MctsNetParameters,
     PositionInputs,
     policy_line_classes,
     policy_neighbors,
+    read_mcts_net,
     scoring_lines,
     square_classes,
     validate_parameters,
@@ -1124,7 +1126,7 @@ class V3Fit:
     selected_policy: dict[str, Any]
     policy_int: dict[str, tuple[int, ...]]
     value_fits: list[dict[str, Any]]
-    selected_value_weight_decay: float
+    selected_value_weight_decay: float | None
     value_int: dict[str, tuple[int, ...]]
     clipped_policy: int
     clipped_value: int
@@ -1136,20 +1138,51 @@ def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence
             l2_grid: tuple[float, ...], max_iterations: int, value_epochs: int,
             value_batch_size: int, value_lr: float, value_weight_decay: tuple[float, ...],
             value_seed: int, device: str,
-            value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT) -> V3Fit:
+            value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT,
+            policy_data: Sequence[Tensors] | None = None,
+            frozen_value: MctsNetFile | None = None) -> V3Fit:
+    if policy_data is None:
+        policy_data = train_data
     fits = []
     best_policy: tuple[float, float, dict[str, Any]] | None = None
     for l2 in l2_grid:
-        policy_params, iterations = fit_policy_v3(torch, train_data, l2, max_iterations)
+        policy_params, iterations = fit_policy_v3(torch, policy_data, l2, max_iterations)
         validation = _policy_metrics(torch, policy_params, validation_data)
         fits.append({"l2": l2, "iterations": iterations,
-                     "train": _policy_metrics(torch, policy_params, train_data),
+                     "train": _policy_metrics(torch, policy_params, policy_data),
                      "validation": validation})
         loss = validation["policy_cross_entropy"]
         if best_policy is None or loss < best_policy[0]:
             best_policy = (loss, l2, policy_params)
     assert best_policy is not None
     _, selected_l2, selected_policy = best_policy
+
+    clipped_policy = 0
+    i16_lo, i16_hi = -(1 << 15), (1 << 15) - 1
+    policy_int: dict[str, tuple[int, ...]] = {}
+    for name in V3_POLICY_PARAMETER_SHAPES:
+        vals = []
+        for value in selected_policy[name].flatten().tolist():
+            integer = round(value * LOGIT_SCALE)
+            if integer < i16_lo or integer > i16_hi:
+                clipped_policy += 1
+                integer = min(max(integer, i16_lo), i16_hi)
+            vals.append(integer)
+        policy_int[name] = tuple(vals)
+
+    value_device = _resolve_v3_device(torch, device)
+    if frozen_value is not None:
+        value_int = {name: getattr(frozen_value.parameters, name)
+                     for name in V3_VALUE_PARAMETER_SHAPES}
+        return V3Fit(
+            fits=fits, selected_l2=selected_l2, selected_policy=selected_policy,
+            policy_int=policy_int, value_fits=[], selected_value_weight_decay=None,
+            value_int=value_int, clipped_policy=clipped_policy, clipped_value=0,
+            device=value_device, settings={
+                "l2_grid": list(l2_grid), "max_iterations": max_iterations, "weighting": "count",
+                "selection": "validation policy cross-entropy",
+                "frozen_value_sha256": frozen_value.sha256,
+            })
 
     weights_np = np.concatenate([c.weight.numpy() for c in train_data]).astype(np.float64)
     sum_std = fit_standardization(
@@ -1158,7 +1191,6 @@ def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence
     rank_std = fit_standardization(
         np.concatenate([c.rankings.numpy() for c in train_data]).astype(np.float64),
         weights=weights_np)
-    value_device = _resolve_v3_device(torch, device)
     train_pack = _v3_value_pack(torch, train_data, sum_std, rank_std, value_device,
                                 value_root_weight=value_root_weight)
     val_pack = _v3_value_pack(torch, validation_data, sum_std, rank_std, value_device,
@@ -1177,19 +1209,6 @@ def _fit_v3(torch: Any, train_data: Sequence[Tensors], validation_data: Sequence
             best_value = (loss, wd, model)
     assert best_value is not None
     _, selected_wd, selected_value_model = best_value
-
-    clipped_policy = 0
-    i16_lo, i16_hi = -(1 << 15), (1 << 15) - 1
-    policy_int: dict[str, tuple[int, ...]] = {}
-    for name in V3_POLICY_PARAMETER_SHAPES:
-        vals = []
-        for value in selected_policy[name].flatten().tolist():
-            integer = round(value * LOGIT_SCALE)
-            if integer < i16_lo or integer > i16_hi:
-                clipped_policy += 1
-                integer = min(max(integer, i16_lo), i16_hi)
-            vals.append(integer)
-        policy_int[name] = tuple(vals)
 
     value_int, clipped_value = fold_and_quantize_v3(torch, selected_value_model, sum_std, rank_std)
     settings = {
@@ -1231,8 +1250,9 @@ def _v3_report(torch: Any, design: str, fitted: V3Fit, integers: MctsNetParamete
         **({"earlier_features": earlier} if earlier else {}),
         "fits": fitted.fits,
         "selected_l2": fitted.selected_l2,
-        "value_fits": fitted.value_fits,
-        "selected_value_weight_decay": fitted.selected_value_weight_decay,
+        **({"value_fits": fitted.value_fits,
+            "selected_value_weight_decay": fitted.selected_value_weight_decay}
+           if fitted.selected_value_weight_decay is not None else {}),
         "parameters": {name: list(getattr(integers, name)) for name in PARAMETER_SHAPES[design]},
         "clipped_parameters": clipped,
         "quantized": {
@@ -1481,13 +1501,18 @@ def _train_residual(
     device: str, value_root_weight: float = DEFAULT_VALUE_ROOT_WEIGHT,
     residual_epochs: int, residual_batch_size: int, residual_lr: float,
     residual_linear_lr: float, residual_weight_decay: float, residual_seed: int,
+    policy_weighting: str, frozen_value: MctsNetFile | None,
 ) -> dict[str, Any]:
+    # Keep merged visit shares, outcome targets and all evaluation weights intact.
+    policy_data = (tuple(replace(chunk, weight=torch.ones_like(chunk.weight))
+                         for chunk in train_data) if policy_weighting == "uniform" else train_data)
     fitted = _fit_v3(torch, train_data, validation_data, l2_grid=l2_grid,
                      max_iterations=max_iterations, value_epochs=value_epochs,
                      value_batch_size=value_batch_size, value_lr=value_lr,
                      value_weight_decay=value_weight_decay, value_seed=value_seed, device=device,
-                     value_root_weight=value_root_weight)
-    train_pack = _v4_pack(torch, train_data, fitted.value_int, fitted.device)
+                     value_root_weight=value_root_weight, policy_data=policy_data,
+                     frozen_value=frozen_value)
+    train_pack = _v4_pack(torch, policy_data, fitted.value_int, fitted.device)
     validation_pack = _v4_pack(torch, validation_data, fitted.value_int, fitted.device)
     model, gain_scale, epoch_losses = fit_policy_residual(
         torch, train_pack, validation_pack, fitted.selected_policy, epochs=residual_epochs,
@@ -1498,6 +1523,7 @@ def _train_residual(
     integers = MctsNetParameters(**policy_int, **fitted.value_int)
     settings = {
         **fitted.settings,
+        **({"policy_weighting": policy_weighting} if policy_weighting != "count" else {}),
         "residual_epochs": residual_epochs,
         "residual_batch_size": residual_batch_size,
         "residual_lr": residual_lr,
@@ -1530,12 +1556,25 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
           residual_lr: float = DEFAULT_RESIDUAL_LR,
           residual_linear_lr: float = DEFAULT_RESIDUAL_LINEAR_LR,
           residual_weight_decay: float = DEFAULT_RESIDUAL_WEIGHT_DECAY,
-          residual_seed: int = DEFAULT_RESIDUAL_SEED) -> dict[str, Any]:
+          residual_seed: int = DEFAULT_RESIDUAL_SEED, policy_weighting: str = "count",
+          frozen_value_net: Path | None = None) -> dict[str, Any]:
     """Train on the train split, and those of earlier features if any, pick L2 by validation loss
     on the features' own validation split, and write the training report."""
     import torch
 
     _require(design in MCTS_DESIGNS, f"unknown MCTS net design: {design}")
+    _require(policy_weighting in ("count", "uniform"), "unknown MCTS policy weighting")
+    _require(design in RESIDUAL_DESIGNS or
+             (policy_weighting == "count" and frozen_value_net is None),
+             "uniform policy weighting and frozen value need a residual policy")
+    frozen_value = None if frozen_value_net is None else read_mcts_net(frozen_value_net)
+    if frozen_value is not None:
+        _require(frozen_value.design in NNUE_DESIGNS, "frozen value needs an NNUE net")
+        _require((value_epochs, value_batch_size, value_lr, value_weight_decay,
+                  value_seed, value_root_weight) ==
+                 (DEFAULT_VALUE_EPOCHS, DEFAULT_VALUE_BATCH_SIZE, DEFAULT_VALUE_LR,
+                  DEFAULT_VALUE_WEIGHT_DECAY, DEFAULT_VALUE_SEED, DEFAULT_VALUE_ROOT_WEIGHT),
+                 "frozen value cannot use value fit settings")
     _require(math.isfinite(value_root_weight) and 0.0 <= value_root_weight <= 1.0,
              f"value_root_weight must be between 0 and 1, got {value_root_weight}")
     _require(value_root_weight == 0.0 or design in NNUE_DESIGNS,
@@ -1573,7 +1612,8 @@ def train(features_directory: Path, output_directory: Path, *, l2_grid: tuple[fl
             value_root_weight=value_root_weight,
             residual_epochs=residual_epochs, residual_batch_size=residual_batch_size,
             residual_lr=residual_lr, residual_linear_lr=residual_linear_lr,
-            residual_weight_decay=residual_weight_decay, residual_seed=residual_seed)
+            residual_weight_decay=residual_weight_decay, residual_seed=residual_seed,
+            policy_weighting=policy_weighting, frozen_value=frozen_value)
     scaling = (gain_scaling(torch, train_data) if design in (MCTS_V1_DESIGN, MCTS_V2_DESIGN)
                else None)
     fits = []
@@ -1664,6 +1704,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--residual-weight-decay", type=float,
                         default=DEFAULT_RESIDUAL_WEIGHT_DECAY)
     parser.add_argument("--residual-seed", type=int, default=DEFAULT_RESIDUAL_SEED)
+    parser.add_argument("--policy-weighting", choices=("count", "uniform"), default="count")
+    parser.add_argument("--frozen-value-net", type=Path)
     arguments = parser.parse_args(argv)
     report = train(arguments.features, arguments.output_dir, l2_grid=arguments.l2,
                    max_iterations=arguments.max_iterations, threads=arguments.threads,
@@ -1677,7 +1719,9 @@ def main(argv: list[str] | None = None) -> int:
                    residual_lr=arguments.residual_lr,
                    residual_linear_lr=arguments.residual_linear_lr,
                    residual_weight_decay=arguments.residual_weight_decay,
-                   residual_seed=arguments.residual_seed)
+                   residual_seed=arguments.residual_seed,
+                   policy_weighting=arguments.policy_weighting,
+                   frozen_value_net=arguments.frozen_value_net)
     selected = next(item for item in report["fits"] if item["l2"] == report["selected_l2"])
     validation = report["quantized"]["validation"]
     print(f"mcts_training l2={report['selected_l2']} iterations={selected['iterations']} "

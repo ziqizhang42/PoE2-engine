@@ -4,6 +4,56 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-19 — how much should a repeated position count for policy?
+
+Give each merged training row one vote. In the training split of `mcts10/g000`,
+1,115,651 of 1,259,847 distinct board and handicap keys occurred only once.
+The most common 1% accounted for **504,970 of 2,051,868** occurrences (24.61%).
+For each design, fit the policy twice on the same rows, with the number of
+occurrences as the weight or with equal weights. Keep all visits in the target,
+including those from repeats. Freeze the nine value tables and hence the
+context from `mcts9/g000`. Train the linear policy at L2 1e-6 for up to 500
+iterations and the residual for ten epochs with the same batch orders, seed 0.
+Select epochs by occurrence-weighted validation cross-entropy.
+
+Weighting each key once reduced that loss after quantization from 1.11595 to
+1.09295 for v4 and from 1.10836 to 1.08215 for v5. On the 13,723 contested
+validation keys in the calibration test below, agreement with the leading
+move of the clean 64,000-visit search rose from 6,951 to 7,173 for v4 and
+6,841 to 7,113 for v5.
+
+**Games.** Shuffled development-v3, 7 points, both colors, one thread,
+256 MiB, reuse on. Give both sides temperature 1.25, first-play reduction
+0.3, c = 1 and penalized root choice. The visit limit includes inherited
+visits. Each cell gives the score of the equal-weight policy and the paired
+95% confidence sequence.
+
+| Opponent and budget | Pairs | v4 | v5 |
+|---|---:|---:|---:|
+| Same design trained by count, 16k visits | 800 | 52.38% (51.29–53.61) | 52.22% (51.05–53.56) |
+| Installed, 16k visits | 800 | 50.81% (49.66–51.95) | 51.44% (50.37–52.57) |
+| Same design trained by count, 100 ms | 1,000 | 50.68% (50.01–51.44) | 50.80% (50.17–51.51) |
+| Installed, 100 ms, first sample | 1,000 | 50.23% (49.62–50.85) | 50.55% (49.90–51.22) |
+| Installed, 100 ms, repeat | 1,000 | 50.35% (49.71–51.01) | 50.38% (49.69–51.10) |
+| Installed, 100 ms, pooled | 2,000 | 50.29% (49.84–50.75) | 50.46% (49.98–50.96) |
+
+On the same 800 pairs, v5 against v4 with equal weights scored 50.28%
+(49.25–51.31%). The gains over count weighting persisted with the old search
+settings (51.78% for v4, 53.19% for v5) and with separate multipliers fitted
+on validation (0.74 vs 0.73 for v4, 0.72 vs 0.68 for v5, reduction 0.3 for
+all four, scores 52.06% and 51.84%). These are correlated checks.
+
+The timed samples excluded the 800 earlier pairs and each other. Reverse
+the order of the designs in the repeat. Before that repeat, require a win
+over the count control and a score above 50% against installed in each
+sample. Among qualifiers choose the higher pooled score against installed,
+favoring v4 within 0.10 percentage points for its lower evaluation cost.
+Both qualified. V5 led by 0.175 percentage points and goes to the gate.
+Its 1,466–1,429–1,105 (+16.2 normalized Elo) still leaves 50% inside the
+paired confidence sequence. This selection does not establish a gain for the layer.
+See `build/mcts-v5/protocol.md`, `unitfit.py`, `unitgames.py`, `unitadjust.py`,
+`singleclock.py` and `unitrepeat.py`.
+
 ## 2026-12-19 — how should PUCT explore with a sharper policy?
 
 Use a policy temperature of **1.25** and a first-play reduction of **0.3** with

@@ -188,8 +188,82 @@ class MctsRecipeTest(MctsRecipeFixture):
         before = stage_fingerprints(self.chain())
         named = CHAIN.replace("puct = 1.5", 'puct = 1.5\nselection = "puct"\nexploration = 0.5')
         named = named.replace("chunk_games = 20", "chunk_games = 20\nstart_plies = 0")
-        named += '\n[defaults.training]\ndesign = "mcts-v0"\nwindow = 1\n'
+        named += ('\n[defaults.training]\ndesign = "mcts-v0"\nwindow = 1\n'
+                  'freeze_parent_value = false\npolicy_weighting = "count"\n')
         self.assertEqual(stage_fingerprints(self.chain(named)), before)
+
+    def test_play_settings_change_candidates_and_gates_but_leave_the_teacher_alone(self) -> None:
+        baseline = CHAIN.replace("puct = 1.5", "puct = 1.5\nfirst_play_reduction = 0.2")
+        both = baseline.replace("puct = 1.5", "puct = 1.5\nmatch_first_play_reduction = 0.3\n"
+                                "match_policy_temperature = 1.25")
+        config = self.chain(both)
+        child = config.generation("g001")
+        self.assertEqual(child.gate.new_engine_args, "--selection puct --value net --puct 1.5 "
+                         "--first-play-reduction 0.3 --policy-temperature 1.25")
+        self.assertEqual(child.gate.base_engine_args, child.gate.new_engine_args)
+        self.assertEqual(engine_arguments(child, Path("parent")), [
+            "--selection", "puct", "--value", "net", "--puct", "1.5",
+            "--first-play-reduction", "0.2", "--net", "parent", "--tree-mb", "64"])
+        before, after = stage_fingerprints(self.chain(baseline)), stage_fingerprints(config)
+        self.assertEqual({key for key in before if before[key] != after[key]},
+                         {key for key in before if key.endswith((":candidate", ":engine-gate"))})
+        explicit = self.chain(both.replace("0.3", "0.0").replace("1.25", "1.0")).generation("g001")
+        self.assertEqual(explicit.gate.new_engine_args, "--selection puct --value net --puct 1.5 "
+                         "--first-play-reduction 0.0 --policy-temperature 1.0")
+        for invalid in ("match_first_play_reduction = 1.1", "match_policy_temperature = 0",
+                        "match_policy_temperature = nan",
+                        'selection = "ucb1"\nmatch_first_play_reduction = 0.0'):
+            with self.subTest(invalid=invalid), self.assertRaises(MctsWorkflowError):
+                self.chain(CHAIN.replace("puct = 1.5", invalid))
+
+    def test_freezing_value_and_weighting_affect_only_policy_training(self) -> None:
+        base = CHAIN + '\n[defaults.training]\ndesign = "mcts-v4"\n'
+        child = base + '\n[generations.training]\n'
+        frozen = child + 'freeze_parent_value = true\n'
+        change = 'policy_weighting = "uniform"\n'
+        for first, second in ((base, frozen), (base, child + change), (frozen, frozen + change)):
+            before = stage_fingerprints(self.chain(first))
+            after = stage_fingerprints(self.chain(second))
+            self.assertEqual({key for key in before if before[key] != after[key]},
+                             {"iteration:g001:training"})
+        before = stage_fingerprints(self.chain(base))
+        after = stage_fingerprints(self.chain(base + change))
+        self.assertEqual({key for key in before if before[key] != after[key]},
+                         {"iteration:g000:training", "iteration:g001:training"})
+        for body in (base + 'freeze_parent_value = true\n', base + 'policy_weighting = "bad"\n',
+                     frozen + 'value_epochs = 2\n', frozen.replace('mcts-v4', 'mcts-v2'),
+                     CHAIN + '\n[generations.training]\ndesign = "mcts-v5"\n'
+                     'freeze_parent_value = true\n'):
+            with self.subTest(body=body), self.assertRaises(MctsWorkflowError):
+                self.chain(body)
+
+    def test_training_must_keep_the_exact_parent_value_and_the_specified_weighting(self) -> None:
+        from poe2_training.mcts_net import read_mcts_net
+        from poe2_training.mcts_training import V3_VALUE_PARAMETER_SHAPES
+        cfg = self.chain(CHAIN + '\n[defaults.training]\ndesign = "mcts-v4"\n'
+                         '\n[generations.training]\ndesign = "mcts-v5"\n'
+                         'freeze_parent_value = true\npolicy_weighting = "uniform"\n')
+        child = cfg.generation("g001")
+        teacher = REPOSITORY / "tests/fixtures/mcts-nets/mcts-v4/reference.poe2net"
+        net = read_mcts_net(teacher)
+        params = {key: list(getattr(net.parameters, key)) for key in V3_VALUE_PARAMETER_SHAPES}
+        settings = {"l2_grid": list(child.training.l2), "max_iterations": 500,
+                    "policy_weighting": "uniform", "frozen_value_sha256": net.sha256}
+        report = {"design": "mcts-v5", "features": FEATURES, "selected_l2": 1e-6,
+                  "settings": settings, "parameters": params, "quantized": {"validation": {}}}
+        with mock.patch.object(mcts_workflow, "open_json_report", return_value=(report, "hash")):
+            authenticate_training(child, FEATURES, [], teacher)
+            settings["policy_weighting"] = "count"
+            with self.assertRaisesRegex(MctsWorkflowError, "training settings"):
+                authenticate_training(child, FEATURES, [], teacher)
+            settings["policy_weighting"] = "uniform"
+            settings["frozen_value_sha256"] = "0" * 64
+            with self.assertRaisesRegex(MctsWorkflowError, "parent's value"):
+                authenticate_training(child, FEATURES, [], teacher)
+            settings["frozen_value_sha256"] = net.sha256
+            params["line_emb"][0] += 1
+            with self.assertRaisesRegex(MctsWorkflowError, "parent's value"):
+                authenticate_training(child, FEATURES, [], teacher)
 
     def test_a_gate_handicap_other_than_five_and_a_half_points_moves_only_the_gates(self) -> None:
         before = stage_fingerprints(self.chain())

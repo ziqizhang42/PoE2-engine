@@ -27,6 +27,7 @@ from .mcts_net import (
     MCTS_V0_DESIGN,
     NNUE_DESIGNS,
     PLAYER_TWO_HANDICAP_HALF_POINTS,
+    RESIDUAL_DESIGNS,
     MctsNetFile,
     decode_mcts_net,
     read_mcts_net,
@@ -271,6 +272,12 @@ class SearchSettings:
     first_play_reduction: float = 0.0
     selection: str = "puct"
     exploration: float = 0.5
+    match_first_play_reduction: float | None = None
+    match_policy_temperature: float | None = None
+
+    def for_selfplay(self) -> SearchSettings:
+        """Keep the teacher independent of the settings used to play and check candidates."""
+        return replace(self, match_first_play_reduction=None, match_policy_temperature=None)
 
 
 @dataclass(frozen=True)
@@ -289,14 +296,18 @@ class TrainingSettings:
     value_seed: int = 0
     value_root_weight: float = 0.0
     device: str = "auto"
+    policy_weighting: str = "count"
+    freeze_parent_value: bool = False
 
 
 # Settings added after the first run. Records and fingerprints hold one only when it differs from
 # its default, so that a recipe that names none keeps its fingerprints and commands.
-_LATER_SEARCH_SETTINGS = ("selection", "exploration")
+_LATER_SEARCH_SETTINGS = ("selection", "exploration", "match_first_play_reduction",
+                          "match_policy_temperature")
 _V3_TRAINING_SETTINGS = ("value_epochs", "value_batch_size", "value_lr", "value_weight_decay",
                          "value_seed", "value_root_weight", "device")
-_LATER_TRAINING_SETTINGS = ("design", *_V3_TRAINING_SETTINGS)
+_LATER_TRAINING_SETTINGS = ("design", *_V3_TRAINING_SETTINGS, "policy_weighting",
+                            "freeze_parent_value")
 
 
 def _recorded(settings: Any, later: tuple[str, ...]) -> dict[str, Any]:
@@ -353,6 +364,7 @@ class ArchivedNet:
     path: Path
     sha256: str
     net_name: str
+    design: str
 
 
 @dataclass(frozen=True)
@@ -577,8 +589,12 @@ def _engine_arguments(search: SearchSettings) -> str:
     if search.selection == "ucb1":
         return f"--selection ucb1 --value net --exploration {search.exploration!r}"
     arguments = f"--selection puct --value net --puct {search.puct!r}"
-    if search.first_play_reduction:
+    if search.match_first_play_reduction is not None:
+        arguments += f" --first-play-reduction {search.match_first_play_reduction!r}"
+    elif search.first_play_reduction:
         arguments += f" --first-play-reduction {search.first_play_reduction!r}"
+    if search.match_policy_temperature is not None:
+        arguments += f" --policy-temperature {search.match_policy_temperature!r}"
     return arguments
 
 
@@ -710,9 +726,15 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
         search = _settings(SearchSettings, _merged(defaults, table, "search"), f"{label}.search")
         _require(search.puct > 0.0 and search.first_play_reduction <= 1.0 and
                  search.exploration >= 0.0, f"{label}.search is out of range")
+        _require(search.match_first_play_reduction is None or
+                 search.match_first_play_reduction <= 1.0,
+                 f"{label}.search.match_first_play_reduction must be between 0 and 1")
+        _require(search.match_policy_temperature is None or search.match_policy_temperature > 0.0,
+                 f"{label}.search.match_policy_temperature must be positive")
         _require(search.selection in ("puct", "ucb1"),
                  f"{label}.search.selection must be puct or ucb1")
-        unused = (("puct", "first_play_reduction") if search.selection == "ucb1" else
+        unused = (("puct", "first_play_reduction", "match_first_play_reduction",
+                   "match_policy_temperature") if search.selection == "ucb1" else
                   ("exploration",))
         _require(all(getattr(search, key) == getattr(SearchSettings(), key) for key in unused),
                  f"{label}.search sets {' and '.join(unused)}, which selection "
@@ -729,6 +751,18 @@ def load_mcts_config(path: Path | str) -> MctsConfig:
                  f"{label}.training is out of range")
         _require(training.design in MCTS_DESIGNS,
                  f"{label}.training.design must be one of {', '.join(MCTS_DESIGNS)}")
+        _require(training.policy_weighting in ("count", "uniform"),
+                 f"{label}.training.policy_weighting must be count or uniform")
+        _require(training.design in RESIDUAL_DESIGNS or
+                 (training.policy_weighting == "count" and not training.freeze_parent_value),
+                 f"{label}.training needs a residual policy for uniform weights or frozen value")
+        if training.freeze_parent_value:
+            _require(parent != PLAYOUTS, f"{label}.training cannot freeze the value of playouts")
+            design = (archived[parent].design if parent in archived else
+                      generations[earlier.index(parent)].training.design)
+            _require(design in NNUE_DESIGNS, f"{label}.training needs a parent with an NNUE value")
+            _require(not any(key.startswith("value_") for key in training_record(training)),
+                     f"{label}.training cannot set value fit settings with freeze_parent_value")
         _require(training.value_epochs > 0 and training.value_batch_size > 0 and
                  training.value_lr > 0.0 and math.isfinite(training.value_root_weight) and
                  0.0 <= training.value_root_weight <= 1.0,
@@ -790,7 +824,7 @@ def _archived_nets(repository: Path, value: Any) -> dict[str, ArchivedNet]:
         _require(net.sha256 == match.group(1),
                  f"{field_name} archived net does not match its model ID: {path}")
         result[name] = ArchivedNet(name=name, model_id=model_id, path=path, sha256=net.sha256,
-                                   net_name=net.name)
+                                   net_name=net.name, design=net.design)
     return result
 
 
@@ -856,7 +890,8 @@ def stage_definitions(config: MctsConfig) -> dict[str, Any]:
             "teacher": _parent_identity(generation),
             **{key: value for key, value in selfplay_record(generation.selfplay).items()
                if key != "workers"},
-            "search": None if generation.taught_by_playouts else search_record(generation.search),
+            "search": (None if generation.taught_by_playouts else
+                       search_record(generation.search.for_selfplay())),
         }
         for begin, end in generation.chunk_ranges():
             result[chunk_stage(generation, begin, end)] = {"selfplay": selfplay,
@@ -866,6 +901,8 @@ def stage_definitions(config: MctsConfig) -> dict[str, Any]:
         earlier = [item.name for item in earlier_generations(config, generation)]
         result[f"iteration:{generation.name}:training"] = {
             "dataset": generation.name, **training_record(generation.training),
+            **({"value_parent": _parent_identity(generation)}
+               if generation.training.freeze_parent_value else {}),
             **({"earlier_datasets": earlier} if earlier else {})}
         result[f"iteration:{generation.name}:candidate"] = {
             **asdict(generation.candidate), "net_name": net_name(config, generation),
@@ -939,7 +976,8 @@ def engine_arguments(generation: Generation, teacher_net: Path | None) -> list[s
     arguments = ["--tree-mb", str(generation.selfplay.tree_mb)]
     if teacher_net is None:
         return arguments
-    return [*_engine_arguments(generation.search).split(), "--net", str(teacher_net), *arguments]
+    return [*_engine_arguments(generation.search.for_selfplay()).split(), "--net",
+            str(teacher_net), *arguments]
 
 
 def _marker_digest(directory: Path, artifact_type: str, key: str) -> str:
@@ -1060,8 +1098,22 @@ def _feature_digests(items: list[dict[str, Any]]) -> list[tuple[str, str]]:
     return [(item["manifest_sha256"], item["features_sha256"]) for item in items]
 
 
+def _frozen_value(teacher: Path | None) -> tuple[str, dict[str, tuple[int, ...]]]:
+    from .mcts_training import V3_VALUE_PARAMETER_SHAPES
+    if teacher is None:
+        raise MctsWorkflowError("MCTS training lacks the frozen value's parent")
+    try:
+        parent = read_mcts_net(teacher)
+    except NetFileError as error:
+        raise MctsWorkflowError(str(error)) from error
+    _require(parent.design in NNUE_DESIGNS, "the frozen value needs an NNUE parent")
+    tables = {key: getattr(parent.parameters, key) for key in V3_VALUE_PARAMETER_SHAPES}
+    return parent.sha256, tables
+
+
 def authenticate_training(generation: Generation, features: dict[str, Any],
-                          earlier: list[dict[str, Any]]) -> dict[str, Any]:
+                          earlier: list[dict[str, Any]],
+                          teacher: Path | None = None) -> dict[str, Any]:
     report, digest = open_json_report(generation.training_directory, schema=TRAINING_SCHEMA,
                                       error_type=MctsWorkflowError)
     _require(report["features"]["manifest_sha256"] == features["manifest_sha256"] and
@@ -1072,9 +1124,17 @@ def authenticate_training(generation: Generation, features: dict[str, Any],
     settings = report["settings"]
     _require(settings["l2_grid"] == list(generation.training.l2) and
              settings["max_iterations"] == generation.training.max_iterations and
+             settings.get("policy_weighting", "count") == generation.training.policy_weighting and
              report["design"] == generation.training.design,
              "MCTS training settings differ from the recipe")
-    if generation.training.design in NNUE_DESIGNS:
+    _require(("frozen_value_sha256" in settings) == generation.training.freeze_parent_value,
+             "MCTS training freeze_parent_value differs from the recipe")
+    if generation.training.freeze_parent_value:
+        parent_sha256, value = _frozen_value(teacher)
+        _require(settings["frozen_value_sha256"] == parent_sha256 and
+                 all(report["parameters"].get(key) == list(table) for key, table in value.items()),
+                 "MCTS training did not keep the parent's value")
+    elif generation.training.design in NNUE_DESIGNS:
         _require(settings.get("value_epochs") == generation.training.value_epochs and
                  settings.get("value_batch_size") == generation.training.value_batch_size and
                  settings.get("value_lr") == generation.training.value_lr and
@@ -1100,6 +1160,10 @@ def authenticate_candidate(config: MctsConfig, generation: Generation,
              "MCTS candidate net changed")
     _require(net.metadata.get("teacher") == _teacher_name(config, generation),
              "MCTS candidate names another teacher")
+    if generation.training.freeze_parent_value:
+        _, value = _frozen_value(parent_net(config, generation))
+        _require(all(getattr(net.parameters, key) == table for key, table in value.items()),
+                 "MCTS candidate did not keep the parent's value")
     return {"report_sha256": digest, "net_sha256": net.sha256, "net_id": net.net_id,
             "model_id": f"candidate-sha256-{net.sha256}", "test": report["check"]["test"],
             "created_at_utc": report["created_at_utc"], "git_commit": report["git_commit"]}
@@ -1226,7 +1290,7 @@ class MctsRunner(WorkflowRunner):
                   for begin, end in generation.chunk_ranges()]
         corpus = self._corpus(generation, teacher, teacher_sha256, chunks)
         features = self._features(generation, corpus)
-        training = self._training(generation, features)
+        training = self._training(generation, features, teacher)
         candidate = self._candidate(generation, features, training)
         gate = self._gate(generation, candidate, teacher)
         return gate["sequential_decision"]
@@ -1289,7 +1353,8 @@ class MctsRunner(WorkflowRunner):
             stage, generation.features_directory, "MCTS features", corpus, create,
             lambda _attempt: authenticate_features(generation, corpus["manifest_sha256"]))
 
-    def _training(self, generation: Generation, features: dict[str, Any]) -> dict[str, Any]:
+    def _training(self, generation: Generation, features: dict[str, Any],
+                  teacher: Path | None) -> dict[str, Any]:
         stage = f"iteration:{generation.name}:training"
         settings = generation.training
         earlier = earlier_features(self.config, generation)
@@ -1298,6 +1363,10 @@ class MctsRunner(WorkflowRunner):
             design = ([] if settings.design == MCTS_V0_DESIGN else
                       ["--design", settings.design])
             v3_args: list[str] = []
+            if settings.policy_weighting != "count":
+                v3_args += ["--policy-weighting", settings.policy_weighting]
+            if settings.freeze_parent_value:
+                v3_args += ["--frozen-value-net", str(teacher)]
             if settings.design in NNUE_DESIGNS:
                 defaults = TrainingSettings()
                 if settings.value_epochs != defaults.value_epochs:
@@ -1327,10 +1396,14 @@ class MctsRunner(WorkflowRunner):
                 *v3_args, *window], attempt=attempt)
 
         input_value = features if not earlier else {"features": features, "earlier": earlier}
+        if settings.freeze_parent_value:
+            if teacher is None:
+                raise MctsWorkflowError("cannot freeze the value of playouts")
+            input_value = {**input_value, "frozen_value_sha256": sha256_file(teacher)}
         return self._run_simple(stage, generation.training_directory, "MCTS training",
                                 input_value, create,
                                 lambda _attempt: authenticate_training(generation, features,
-                                                                       earlier))
+                                                                       earlier, teacher))
 
     def _candidate(self, generation: Generation, features: dict[str, Any],
                    training: dict[str, Any]) -> dict[str, Any]:
@@ -1585,6 +1658,10 @@ def print_plan(config: MctsConfig) -> None:
                       if generation.training.value_root_weight > 0.0 else "")
         print(f"  training: {generation.training.design}, "
               f"l2 {', '.join(repr(value) for value in generation.training.l2)}{root_blend}{window}")
+        if generation.training.policy_weighting == "uniform":
+            print("  policy training: one vote per merged position in each corpus")
+        if generation.training.freeze_parent_value:
+            print(f"  frozen value: {teacher_name}")
         print(f"  candidate: {config.recorded_path(generation.net_path)} named "
               f"{net_name(config, generation)}")
         gate = generation.gate
@@ -1613,7 +1690,7 @@ def validate_existing(config: MctsConfig) -> list[str]:
         if _path_state(generation.training_directory) != "complete":
             continue
         training = authenticate_training(generation, features,
-                                         earlier_features(config, generation))
+                                         earlier_features(config, generation), teacher)
         authenticated.append(f"iteration:{generation.name}:training")
         if _path_state(generation.candidate_directory) != "complete":
             continue
@@ -1659,12 +1736,15 @@ def _archive_record(config: MctsConfig, generation: Generation, candidate: dict[
         "selfplay": {**selfplay_record(generation.selfplay), "seed": generation.seed,
                      "corpus_id": corpus_id(config, generation),
                      "search": (None if generation.taught_by_playouts else
-                                search_record(generation.search)),
+                                search_record(generation.search.for_selfplay())),
                      "positions": report["features"]["records"]},
         "search": search_record(generation.search),
-        "training": {"selected_l2": training["selected_l2"], "fits": [
-            {key: item[key] for key in ("l2", "iterations", "validation")}
-            for item in training["fits"]]},
+        "training": {
+            "selected_l2": training["selected_l2"],
+            **{key: training["settings"][key] for key in ("policy_weighting", "frozen_value_sha256")
+               if key in training["settings"]},
+            "fits": [{key: item[key] for key in ("l2", "iterations", "validation")}
+                     for item in training["fits"]]},
         "metrics": {"validation": training["quantized"]["validation"],
                     "test": report["check"]["test"]},
         **({"earlier_features": [
@@ -1687,7 +1767,8 @@ def _authenticated_gate(config: MctsConfig, generation: Generation,
     corpus = authenticate_corpus(config, generation,
                                  None if teacher is None else sha256_file(teacher))
     features = authenticate_features(generation, corpus["manifest_sha256"])
-    training = authenticate_training(generation, features, earlier_features(config, generation))
+    training = authenticate_training(generation, features, earlier_features(config, generation),
+                                     teacher)
     candidate = authenticate_candidate(config, generation, training)
     return candidate, authenticate_gate(config, generation, candidate, teacher)
 
