@@ -4,6 +4,70 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-19 — does a move benefit from the other empty squares on its lines?
+
+At 100 ms we could not distinguish either extra policy layer from the matched `mcts-v4`.
+The [line layer](mcts.md#mcts-v5) gained a little at 4,000 simulations. Most of its
+improvement in average policy loss also appeared with a second layer that sees only the
+move itself.
+
+**Control.** Fit one linear policy on the original 4,000-visit training splits of
+`mcts9/g000` and `g002`, with 2,762,939 rows and the ordinary occurrence weights.
+Freeze all nine integer value tables from the installed `mcts9/g000`. Use the same
+starting policy, common layer initialization and batch orders for three fits. Use
+seed 0 for the residual, ten epochs and best validation loss. The local layer adds
+544 parameters and the line layer 528. One weight clipped on the local export.
+
+| Policy | Loss | Fresh top move | 16k leaders | Changed leaders | ns/evaluation | Simulations in 100 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Matched v4 | 1.16586 | 81.89% | 6,731 | 672 | 433 | 79,000 |
+| v4 + 16 local units | 1.15763 | 82.52% | 6,655 | 653 | 519 | 76,280 |
+| v5, 8 units with line context | 1.15552 | 82.39% | 6,742 | 662 | 531 | 74,683 |
+
+Loss is the native integer policy's cross-entropy over 345,869 validation records,
+weighted by occurrences. Fresh top moves are on 45,091 `g001` validation positions
+whose board and handicap are absent from both source corpora. The last two quality
+columns count matches with the leader after replaying the 16,000-visit targets on
+13,723 distinct contested positions, then the 2,226 where the 4,000- and 16,000-visit
+leaders differ. Each board and handicap counts once there. On the fresh contested
+subset the three policies got 661, 661 and 657 of 1,362 first choices right.
+
+**Cost.** Six rotations of native release builds on this machine, one thread. The
+timings are medians over repeats of 4,096 validation positions for inference and
+20 fresh development-v3 openings at 7 points for search (256 MiB). With the new
+layer's weights zero, searches agreed with the installed policy at 16,000 visits
+and ran at 0.939× its 100 ms throughput. The two trained policies grow different
+graphs.
+
+**Browser cost.** In Chromium 151 the first, scalar WebAssembly projection ran
+at 0.37× and 0.63× matched v4's speed after `d4 c3` and after ten stones. Packing
+the weights in pairs for `i32x4.dot_i16x8` raised those ratios to **0.83× and
+0.88×**. With a zero correction on the installed v4, isolating the additional
+cost at equal predictions, the ratios were 0.90× and 0.97×. These were local
+development packages based on 0.23.0, one thread, 64 MiB, medians of five
+800 ms searches for the scalar version and nine for SIMD. The two builds agreed
+on all results and progress reports for 576 searches to 4,000 simulations across
+three nets, including the native reference fixture. Default minimax matched
+0.23.0 on 66 requests and 188 progress reports.
+
+**Games.** Each row is a fixed 2,000 games against matched v4 on shuffled
+development-v3 at 7 points, six workers and one thread each, 256 MiB, penalized
+root choice. Play each opening both ways. Use the same openings for both
+challengers at a given limit, disabling reuse at 4,000 visits and enabling it at
+100 ms. The intervals are paired 95% confidence sequences.
+
+| Challenger | Limit | W–L–D | Score | Interval | Normalized Elo |
+|---|---|---:|---:|---:|---:|
+| Local | 4,000 visits | 699–687–614 | 50.300% | 49.03–51.55% | +5.9 |
+| Lines | 4,000 visits | 722–682–596 | 51.000% | 49.72–52.32% | +19.0 |
+| Local | 100 ms | 706–705–589 | 50.025% | 49.26–50.79% | +0.8 |
+| Lines | 100 ms | 715–708–577 | 50.175% | 49.43–50.94% | +5.5 |
+
+The transcripts and independent final-board checks are in `build/mcts-v5/`
+(`screen.sh`, seeds 2026121910 and 2026121911). These are development comparisons
+with one training seed. A generation trained by `mcts10.toml` also gets a new
+value fit, new games and the installed net as teacher and opponent.
+
 ## 2026-12-19 — should PUCT always play the most visited move?
 
 A move can keep its lead in visits after the search has turned to another move. After

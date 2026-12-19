@@ -299,8 +299,13 @@ class MctsNet final {
   };
 
   struct V5Tables {
+#if defined(__wasm_simd128__)
+    // Two signed 16-bit weights per dot product, local projections before neighbors.
+    alignas(16) std::array<std::array<std::int16_t, 4 * kV5Hidden>, kV4PolicyHidden / 2> pairs{};
+#else
     // Four consecutive input bytes per dot product, local outputs before neighbor outputs.
     alignas(64) std::array<std::array<std::int8_t, 8 * kV5Hidden>, kV4PolicyHidden / 4> blocks{};
+#endif
     std::array<std::int32_t, kV5Hidden> bias{};
     std::array<std::int32_t, kV5Hidden> out{};
   };

@@ -2101,6 +2101,51 @@ void add_policy_mix(const Mix& mix, std::span<const std::uint8_t> moves,
     const auto activation = _mm256_srli_epi32(_mm256_mullo_epi32(c, c), 8);
     logits[i] += residual_logit(hsum8_epi32(_mm256_mullo_epi32(activation, out)));
   }
+#elif defined(__wasm_simd128__)
+  static_assert(kV4PolicyHidden == 32 && kV5Hidden == 8);
+  using Units = std::array<v128_t, 2>;
+  std::array<Units, kScoringLineCount + 4> sums{};
+  std::array<Units, kCellCount> base;
+  for (std::size_t i = 0; i < moves.size(); ++i) {
+    // Each dot adds two inputs to four projections. Broadcast the same two
+    // unsigned activations to the eight local and eight neighbor units.
+    std::array<v128_t, 4> p{};
+    for (std::size_t j = 0; j < mix.pairs.size(); ++j) {
+      const auto x =
+          wasm_u16x8_extend_low_u8x16(wasm_v128_load16_splat(hidden[i].data() + (2 * j)));
+      for (std::size_t k = 0; k < p.size(); ++k) {
+        const auto w = wasm_v128_load(mix.pairs[j].data() + (8 * k));
+        p[k] = wasm_i32x4_add(p[k], wasm_i32x4_dot_i16x8(x, w));
+      }
+    }
+    for (std::size_t k = 0; k < 2; ++k) {
+      base[i][k] = wasm_i32x4_sub(wasm_i32x4_shl(p[k], 3), wasm_i32x4_shl(p[2 + k], 2));
+    }
+    for (const auto line : kMixLines[moves[i]]) {
+      for (std::size_t k = 0; k < 2; ++k) {
+        sums[line][k] = wasm_i32x4_add(sums[line][k], p[2 + k]);
+      }
+    }
+  }
+  const auto out =
+      wasm_i16x8_narrow_i32x4(wasm_v128_load(mix.out.data()), wasm_v128_load(mix.out.data() + 4));
+  for (std::size_t i = 0; i < moves.size(); ++i) {
+    const auto& l = kMixLines[moves[i]];
+    const auto clamped = [&](std::size_t k) {
+      const auto neighbors = wasm_i32x4_add(wasm_i32x4_add(sums[l[0]][k], sums[l[1]][k]),
+                                            wasm_i32x4_add(sums[l[2]][k], sums[l[3]][k]));
+      const auto total =
+          wasm_i32x4_add(wasm_i32x4_add(base[i][k], neighbors), wasm_i32x4_splat(256));
+      const auto pre =
+          wasm_i32x4_add(wasm_i32x4_shr(total, 9), wasm_v128_load(mix.bias.data() + (4 * k)));
+      return wasm_i32x4_min(wasm_i32x4_max(pre, wasm_i32x4_splat(0)), wasm_i32x4_splat(255));
+    };
+    const auto c = wasm_i16x8_narrow_i32x4(clamped(0), clamped(1));
+    const auto activation = wasm_u16x8_shr(wasm_i16x8_mul(c, c), 8);
+    const auto dot = wasm_i32x4_dot_i16x8(activation, out);
+    logits[i] += residual_logit(wasm_i32x4_extract_lane(dot, 0) + wasm_i32x4_extract_lane(dot, 1) +
+                                wasm_i32x4_extract_lane(dot, 2) + wasm_i32x4_extract_lane(dot, 3));
+  }
 #else
   using Units = std::array<std::int32_t, kV5Hidden>;
   std::array<Units, kScoringLineCount + 4> sums{};
@@ -2303,8 +2348,13 @@ MctsNet::MctsNet(std::string sha256, minimax::NetMetadata metadata,
         v4.mix->out[u] = mix.out[u];
         for (std::size_t j = 0; j < kV5Inputs; ++j) {
           const std::size_t row = u + ((j / kV4PolicyHidden) * kV5Hidden);
+#if defined(__wasm_simd128__)
+          v4.mix->pairs[(j % kV4PolicyHidden) / 2][(row * 2) + (j % 2)] =
+              mix.matrix[(u * kV5Inputs) + j];
+#else
           v4.mix->blocks[(j % kV4PolicyHidden) / 4][(row * 4) + (j % 4)] =
               static_cast<std::int8_t>(mix.matrix[(u * kV5Inputs) + j]);
+#endif
         }
       }
     }
