@@ -1,0 +1,133 @@
+{
+  "benchmarks": {
+    "inference": {
+      "iterations": 100,
+      "positions": 2048,
+      "positions_per_second": 1812476.3646279175,
+      "seconds": 0.11299457692075521
+    },
+    "search": {
+      "positions": 16,
+      "simulations": 2000,
+      "simulations_per_second": 571790.94319392
+    }
+  },
+  "git_commit": "e7d50363aef729bebb4d27fc25aa8392408a3ab9",
+  "lineage": {
+    "parent": "mcts9/g000",
+    "teacher": "mcts9/g000"
+  },
+  "metrics": {
+    "test": {
+      "policy_cross_entropy": 1.1403229973185995,
+      "policy_target_entropy": 0.930777790322536,
+      "policy_uniform_cross_entropy": 2.8580157162087447,
+      "positions": 157458,
+      "top_move_agreement": 0.7741688538932633,
+      "value_brier": 0.03400456778539181,
+      "value_calibration_error": 0.013664378827389733,
+      "value_log_loss": 0.24005214152428986,
+      "value_target_mean": 0.5068727939180017,
+      "weight": 265176.0
+    },
+    "validation": {
+      "policy_cross_entropy": 1.0884210133112133,
+      "policy_target_entropy": 0.9049416258731966,
+      "policy_uniform_cross_entropy": 2.841015350507833,
+      "positions": 157919,
+      "top_move_agreement": 0.8121304972715103,
+      "value_brier": 0.033333794575265197,
+      "value_calibration_error": 0.012957329796882982,
+      "value_log_loss": 0.23045632380281267,
+      "value_target_mean": 0.5008703104676165,
+      "weight": 263699.0
+    }
+  },
+  "model_id": "candidate-sha256-7885f4e8b2772036b12bd18cf34b5cfbe9f5d1f1e85d28acd989d3945be9a17d",
+  "net": {
+    "design": "mcts-v5",
+    "file": "candidate-sha256-7885f4e8b2772036b12bd18cf34b5cfbe9f5d1f1e85d28acd989d3945be9a17d.poe2net",
+    "id": "7885f4e8b277",
+    "name": "mcts12/g000",
+    "parameters": 180249,
+    "sha256": "7885f4e8b2772036b12bd18cf34b5cfbe9f5d1f1e85d28acd989d3945be9a17d"
+  },
+  "provenance": {
+    "candidate_report_sha256": "46c111c5dcaf7537e2cdb90016f9db9baade1e5ff0b4b9f816ba42541efdcec0",
+    "features_manifest_sha256": "cdc2481d86d7da84a91fa2a9a1d2da012b362686e63710158cf340f111bf7a26",
+    "training_report_sha256": "f4bc6944b9594c2e0555dbab7304a9824b96e28a136f704cbd720b1f800ed813"
+  },
+  "recipe": {
+    "iteration": "g000",
+    "path": "training/minimax/recipes/mcts12.toml",
+    "run": "mcts12"
+  },
+  "schema": "poe2-archived-mcts-model",
+  "schema_version": 1,
+  "search": {
+    "first_play_reduction": 0.2,
+    "match_first_play_reduction": 0.3,
+    "match_policy_temperature": 1.25,
+    "puct": 1.0
+  },
+  "selfplay": {
+    "chunk_games": 2000,
+    "corpus_id": "mcts12-g000",
+    "decided_root_value": 0.15,
+    "forced_playouts": 2.0,
+    "games": 60000,
+    "handicap_core_max_half_points": 16,
+    "handicap_core_min_half_points": 12,
+    "handicap_core_percent": 80,
+    "handicap_max_half_points": 20,
+    "handicap_min_half_points": 8,
+    "late_temperature": 0.25,
+    "late_temperature_halflife": 3.0,
+    "late_temperature_positions": "close",
+    "move_visits": "raw",
+    "positions": 1575224,
+    "root_first_play_reduction": 0.0,
+    "root_noise_alpha": 10.83,
+    "root_noise_weight": 0.25,
+    "search": {
+      "first_play_reduction": 0.2,
+      "puct": 1.0
+    },
+    "seed": 1,
+    "simulations": 4000,
+    "start_mix": "engines",
+    "start_plies": 12,
+    "start_search_simulations": 0,
+    "start_search_temperature": 1.4,
+    "start_source_weights": [
+      625,
+      150,
+      100,
+      100,
+      25
+    ],
+    "temperature_plies": 12,
+    "tree_mb": 64,
+    "workers": 6
+  },
+  "training": {
+    "fits": [
+      {
+        "iterations": 500,
+        "l2": 1e-06,
+        "validation": {
+          "policy_cross_entropy": 1.2009019071933746,
+          "policy_target_entropy": 0.9049416258731966,
+          "policy_uniform_cross_entropy": 2.841015350507833,
+          "positions": 157919,
+          "top_move_agreement": 0.7798512698189982,
+          "weight": 263699.0
+        }
+      }
+    ],
+    "policy_weighting": "uniform",
+    "selected_l2": 1e-06,
+    "value_weighting": "uniform"
+  },
+  "validated_at_utc": "2026-12-19T19:49:34.516Z"
+}
