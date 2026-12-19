@@ -4,6 +4,71 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-19 — can a student learn the penalized final choice?
+
+No measurable gain in play. Keep visit targets in self-play. This test used the
+original training and validation records of `mcts9/g000` and `g002` with the value
+frozen as in the line-layer experiment below.
+
+- For positions with mean root value in [0.15, 0.85] and under 90% of visits on
+  the leader, replay the earlier 4,000- and 16,000-visit teacher searches. All
+  175,708 draws across 123,379 board and handicap keys matched the original counts.
+  Exchange the pruned counts of the leader and the penalized choice on each draw.
+  Recombine draws as before. This preserves each draw's total and entropy.
+- At 4,000 visits, 1,663 of the 13,723 validation keys changed leader. Agreement
+  with the penalized move of an independent 64,000-visit search without exploration
+  noise rose from 9,424 to 9,950. Agreement with its visit leader fell from 10,257
+  to 9,694. Solve all 762 changes with at most 18 empties at the position's own
+  handicap. The exchange improved the perfect-play outcome 29 times and hurt
+  six times. At 16,000 visits, 12 improved and one worsened in 732 late changes.
+  This is a sample selected for disagreement.
+- Fit two `mcts-v4` policies with seed 0 and the same batches. Change only the
+  triggered training labels at 4,000 visits. This altered 15,739 training rows
+  representing 62,707 occurrences. Both fits selected on the original replay
+  targets. The control fit differed from the old archived probe, so both students
+  were trained afresh. Hits on the deep penalized move fell from 5,792 to 5,750.
+- On shuffled development-v3 at 7 points, the exchange scored 49.65% at 4,000
+  visits without reuse (705–719–576, paired 95% sequence 48.46–50.85%) and
+  50.15% at 100 ms with reuse (730–724–546, 49.51–50.83%). Both ran 2,000 games,
+  one thread, 256 MiB, six workers. See `build/mcts-v5/targets.sh` for the fits
+  and series and `deep.json` and `endings.json` there for teacher checks.
+
+## 2026-12-19 — how did the full v5 generation play?
+
+Keep `mcts9/g000`. The [mcts10 recipe](../training/minimax/recipes/mcts10.toml)
+reused the incumbent generation's 60,000-game settings with `mcts9/g000` as the
+new teacher. Its 2,580,743 move records yielded 1,575,224 positions, including
+1,259,847 for training. Fit both heads anew. The residual selected epoch 9 and
+the export clipped no weights. The candidate checks passed on 2,048 positions.
+
+On shuffled holdout-v3 at 7 points, 100 ms and one thread, `mcts10/g000`
+(`2a306cd62bf0`) scored 48.9% against `mcts9/g000` on build `084d083`
+(145–155–144, −29.3 normalized Elo). The 0 against +20 test reached
+`accept_null` in 444 games (LLR −2.945, boundary −2.944). The separate paired
+95% confidence sequence was 46.6–50.8%. The chain stopped. Against minimax
+on the same build, shuffled development-v3 at 7 points and 100 ms, the candidate
+scored 67.5% in 100 games (56–21–23, 58.9–75.9%, seed 2026121930).
+
+**Which head?** Use each network's own hidden features to compute its policy.
+Substitute only the final value going back through search. Check 256 fixed-limit
+searches for each unmodified combination against the regular executable, including
+reuse. Mixing requires an extra evaluation. Compare at a fixed 16,000 new visits
+with reuse on the same 800 development-v3 opening pairs, 7 points, one thread,
+256 MiB (seed 2026121931).
+
+| Change from incumbent to candidate | Other head | Score | Paired 95% sequence |
+|---|---|---:|---:|
+| Both | — | 47.72% | 46.19–49.16% |
+| Policy | Incumbent value | 48.28% | 46.79–49.66% |
+| Policy | Candidate value | 48.28% | 46.87–49.59% |
+| Value | Incumbent policy | 48.94% | 47.68–50.16% |
+| Value | Candidate policy | 48.84% | 47.48–50.15% |
+
+The candidate policy lost ground with either value. The value estimates were
+also lower, with more uncertainty. These five correlated comparisons
+(`build/mcts-v5/heads.sh`) still include the change of teacher and data. See
+the matched policy comparison below for the architectural effect.
+
 ## 2026-12-19 — does a move benefit from the other empty squares on its lines?
 
 At 100 ms we could not distinguish either extra policy layer from the matched `mcts-v4`.
