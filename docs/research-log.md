@@ -4,6 +4,72 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-19 — did v5 lose because of the teacher or the policy?
+
+Both changes made the policy more confident on contested positions. Calibrating
+the priors separately for each fit largely closed the gap in games. We still
+found no advantage for the new layer over the incumbent.
+
+Train four policies, crossing v4 and v5 with the games behind `mcts9/g000`
+(earlier, taught by `mcts5/g002`) and `mcts10/g000` (newer, taught by
+`mcts9/g000`). Each source has 60,000 games, the same self-play settings
+and seed 1. Replaying the first and last 2,000 earlier games with the newer
+tool reproduced every move record. Freeze the installed value and policy
+context, which had trained on the earlier source. Use one linear fit per
+source (L2 1e-6, 500 iterations), the same initial residual layers and batch
+orders, seed 0, best of ten epochs on each source's validation split.
+
+For the 13,723 contested validation keys below, compare the prior on the
+model's favorite with the visit share that move got in a clean 64,000-visit
+search of the installed net. Give each key one vote. Find the multiplier on
+policy logits that minimizes cross-entropy against those visit shares and
+round to two decimals. The installed model itself gave its favorite 52.15%
+against 43.66% of visits and fit a multiplier of 0.82. This measures agreement
+with one search, which can itself prefer the wrong move.
+
+| Data | Policy | Mean top prior | Visit share | Same leader | Multiplier |
+|---|---|---:|---:|---:|---:|
+| Earlier | v4 | 52.18% | 43.40% | 7,137 | 0.81 |
+| Earlier | v5 | 54.54% | 43.09% | 6,966 | 0.76 |
+| Newer | v4 | 55.06% | 42.88% | 6,951 | 0.73 |
+| Newer | v5 | 57.37% | 42.60% | 6,841 | 0.68 |
+
+Use the same 800 opening pairs as the head substitutions below. Each comparison
+uses shuffled development-v3, 7 points, 16,000 total root visits including
+reuse, one thread, 256 MiB, c = 1 and first-play reduction 0.2. Each calibrated
+side uses its own multiplier. The intervals are paired 95% confidence sequences.
+
+| Challenger vs control | Original priors | Calibrated priors |
+|---|---:|---:|
+| v5 vs v4, earlier data | 49.22% (47.98–50.40) | 50.13% (49.06–51.23) |
+| v5 vs v4, newer data | 48.88% (47.59–50.09) | 50.38% (49.19–51.60) |
+| Newer vs earlier, v4 | 48.38% (46.95–49.70) | 49.06% (47.90–50.15) |
+| Newer vs earlier, v5 | 48.66% (47.18–50.09) | 49.84% (48.65–51.08) |
+| Earlier v5 vs installed | 49.41% (48.10–50.65) | 49.97% (48.84–51.10) |
+| Newer v5 vs installed | 47.56% (46.03–48.97) | 49.81% (48.65–50.97) |
+
+The earlier v4 refit scored 50.34% against installed (49.41–51.36%). On the
+newer v5 fit alone, 0.68 scored **52.19%** against 1 (613–543–444, 50.84–53.68%).
+These comparisons are correlated. The frozen-value fits differ from the
+official candidate, which also learned a new value. See `build/mcts-v5/`,
+especially `teacherfit.py`, `teachers.py`, `confidence.py` and `adjusted.py`.
+
+**Diversity.** At plies 12–35 the two training splits had almost the same
+number of contested occurrences (94,099 and 92,257), but 43,176 and 30,100
+distinct contested board and handicap keys. Another 60,000 games from the
+newer teacher with seed 3 (`mcts9/g002`) gave 29,884. Count a position as
+contested when its mean root value is in [0.15, 0.85] and its leading move
+has less than 90% of visits.
+
+Try changing only the starts or move sampling of `mcts10` (`pilots.py`).
+In 2,000 games the control gave 2,180 such keys. Raising the temperature of
+the opening policy from 1.4 to 1.8, 2.2 or 2.8 gave 2,163, 2,016 and 1,847.
+A noisy 200-visit start search at temperature 2 gave 1,653. Drawing moves
+at temperature 1 to ply 16 gave 2,080. Transferring 37.5 percentage points
+of starts from the policy to minimax gave 2,300. The latter also improved
+coverage over 12,000 games at seed 2026121953, from 8,710 to 9,352 (+7.4%).
+That increase in coverage alone says little about playing strength.
+
 ## 2026-12-19 — can a student learn the penalized final choice?
 
 No measurable gain in play. Keep visit targets in self-play. This test used the
@@ -52,8 +118,8 @@ scored 67.5% in 100 games (56–21–23, 58.9–75.9%, seed 2026121930).
 **Which head?** Use each network's own hidden features to compute its policy.
 Substitute only the final value going back through search. Check 256 fixed-limit
 searches for each unmodified combination against the regular executable, including
-reuse. Mixing requires an extra evaluation. Compare at a fixed 16,000 new visits
-with reuse on the same 800 development-v3 opening pairs, 7 points, one thread,
+reuse. Mixing requires an extra evaluation. Set a limit of 16,000 root visits
+including reuse on the same 800 development-v3 opening pairs, 7 points, one thread,
 256 MiB (seed 2026121931).
 
 | Change from incumbent to candidate | Other head | Score | Paired 95% sequence |
