@@ -4,6 +4,54 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — does a second v3 generation improve minimax?
+
+**Keep `run3/g000`.** In its [gate](../eval/results.csv) against that parent,
+`run3/g001` won 395, drew 218 and lost 407, scoring **49.41%** (−7.9 normalized
+Elo, paired 95% confidence sequence 46.84–52.05%). The sequential test of
+0 against +20 normalized Elo accepted the null at 510 pairs (LLR −3.034,
+lower boundary −2.944, both error rates 5%). The gate rejected the target
+gain. Equal strength remains plausible.
+
+Both nets played on build `000483-e716b842d109` with one thread, 64 MiB
+and 100 ms per move. Six workers played both sides of shuffled `holdout-v3`
+openings at 7 points with seed 1863469849630960222. All 1,020 counted games
+finished normally. The runner discarded ten games in flight at the stop.
+
+**Repeat the [recipe](../training/minimax/recipes/run3.toml).** Keep the v3
+architecture, training seed, 4,000 steps and `run2/g000` replay at weight
+0.2. Replace the primary corpus with 128,000 samples from 16,000 fresh
+games, using `run3/g000` for search and labels. Keep the same policy mix,
+100k nodes for search moves and one million nodes per label. The trainer
+selected step 3,725. The [archived candidate](../models/index.csv) is
+`a36cda7faef9`.
+
+**The split changed the mix.** The [source generator](position-source.md#frozen-splits-and-duplicates)
+keeps games connected by a shared position together, including rotations and
+reflections. The two largest groups in the old primary corpus both went
+into training (13,047 unique positions). Both large groups in the new
+corpus went into test (13,480). The other training groups supplied 76,499
+and 76,507 positions respectively.
+
+| Unique primary training positions | `g000` | `g001` |
+|---|---:|---:|
+| Noisy search | 27,701 | 14,373 |
+| Other three policies | 61,845 | 62,134 |
+| Total | 89,546 | 76,507 |
+
+**Check on common positions.** Score both exported nets on each primary
+test split after excluding every position found in the other primary corpus
+or in replay, including symmetries. C++ and Python agreed. With the training
+report's half-point rounding, mean absolute error in points went from
+1.3617 to 1.3585 on the 16,073 old positions and from 1.0497 to 1.0515 on
+the 29,360 new ones. The two changes cancel exactly across 45,433 positions.
+Before rounding, the pooled errors were 1.1677 and 1.1670 points.
+
+For the next trial, check the unique training count by policy before
+spending time on labels. Aim for comparable noisy-search coverage while
+keeping connected games together. This gate changed the teacher, sampled
+positions and training mix together, so it cannot isolate the teacher's effect.
+
 ## 2026-12-20 — how much did 0.25.0 gain over 0.24.0?
 
 **Minimax scored 60.825% in the [2,000-game release comparison](../eval/results.csv).**
