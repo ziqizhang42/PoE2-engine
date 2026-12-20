@@ -1,17 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.24.0 - 2026-12-20 · net run2/g000 · mcts net mcts12/g000
+
+Native and browser MCTS now use `mcts12/g000` (`7885f4e8b277`, `mcts-v5`) by default.
+The previous net, `mcts9/g000`, remains available in the browser package’s `mctsNets`.
+Minimax remains the default search in the browser.
+
+### MCTS search
 
 - Native and browser PUCT now use a policy temperature of 1.25 and a first-play reduction
   of 0.3 with `mcts-v4` and `mcts-v5`, including the built-in net. Earlier designs keep
   1 and 0.2. `poe2_mcts` accepts `--policy-temperature` to adjust how strongly it favors
   the network's preferred moves. Training self-play keeps the original priors.
-- Added training and native and browser inference for `mcts-v5`. Its policy can use
-  features of other legal moves on the same scoring lines. The built-in net is unchanged.
-- MCTS recipes can give each distinct position equal weight in value training from
-  `mcts-v3` onward and in policy training from `mcts-v4` onward. With a residual policy
-  they can also freeze the parent's value tables. PUCT's policy temperature and first-play
-  reduction can be set for matches separately from self-play.
 - PUCT in `poe2_mcts` and the browser package now chooses the move with the highest mean
   result for the mover minus `1 / sqrt(visits)`. The chosen move comes first in analysis,
   followed by the other moves in visit order. UCB1 and training self-play still use visits.
@@ -21,6 +21,21 @@
 - Fixed two C++ PUCT reuse bugs. Continuing `search_explored` with `search` at the same root
   could attach a move to another move's child and visits or skip a move that exploration had
   tried out of order. Self-play and ordinary matches avoid this sequence.
+
+### MCTS nets and training
+
+- Added training and native and browser inference for [`mcts-v5`](docs/mcts.md#mcts-v5).
+  Eight additional policy units combine a move’s local features with those of other legal
+  moves on the same row, column or diagonals. This adds 528 parameters. The value
+  architecture is unchanged.
+- [`mcts12/g000`](training/minimax/recipes/mcts12.toml) gives each distinct training
+  position equal weight in both heads. Its native gate against `mcts9/g000` with the
+  same search settings scored 51.60% in 500 games (+49.7 normalized Elo, 100 ms per
+  move, shuffled `holdout-v3` at 7 points).
+- Recipes can give each distinct position equal weight in value training from
+  `mcts-v3` onward and in policy training from `mcts-v4` onward. With a residual policy
+  they can also freeze the parent's value tables. PUCT's policy temperature and first-play
+  reduction can be set for matches separately from self-play.
 
 ## 0.23.0 - 2026-12-18 · net run2/g000 · mcts net mcts9/g000
 

@@ -381,17 +381,17 @@ console.log(engine.info.evaluator); // "two-ply-closure"
 ## MCTS
 
 PUCT uses the same [play settings](mcts.md#puct) as the native engine. With
-`mcts-v4` (including the built-in net) and `mcts-v5` the policy temperature is
+`mcts-v4` and `mcts-v5` (including the built-in net) the policy temperature is
 1.25 and the first-play reduction is 0.3. Earlier designs keep 1 and 0.2.
 
-`createEngine({ search: "mcts" })` analyzes the 7x7 board with the Monte Carlo tree search of the native `poe2_mcts` ([mcts.md](mcts.md)) at its default settings: PUCT guided by MCTS's own net, which gives each position the side to move's chance of winning and each move a prior, and plays for the win. Its built-in net is `mcts9/g000`, and `net` gives another ([MCTS nets](#mcts-nets)). Through 0.16.0 it searched with random playouts, which `evaluator: "random-playouts"` still does ([Random playouts](#random-playouts)). `search` is `"minimax"`, the default, or `"mcts"`; anything else is a `TypeError`, and `supportedSearches` lists them without creating an engine. `engine.info.search` reports it. An engine searches one way: to use both, create two engines. The 3x3 and 5x5 boards are analyzed exactly by either.
+`createEngine({ search: "mcts" })` analyzes the 7x7 board with the Monte Carlo tree search of the native `poe2_mcts` ([mcts.md](mcts.md)) at its default settings: PUCT guided by MCTS's own net, which gives each position the side to move's chance of winning and each move a prior, and plays for the win. Its built-in net is `mcts12/g000`, and `net` gives another ([MCTS nets](#mcts-nets)). Through 0.16.0 it searched with random playouts, which `evaluator: "random-playouts"` still does ([Random playouts](#random-playouts)). `search` is `"minimax"`, the default, or `"mcts"`; anything else is a `TypeError`, and `supportedSearches` lists them without creating an engine. `engine.info.search` reports it. An engine searches one way: to use both, create two engines. The 3x3 and 5x5 boards are analyzed exactly by either.
 
 ```ts
 import createEngine, { supportedSearches } from "@poe2/engine-wasm";
 
 console.log(supportedSearches); // ["minimax", "mcts"]
 const engine = await createEngine({ wasmUrl, search: "mcts" });
-console.log(engine.info.evaluator, engine.info.net.name); // policy-value mcts9/g000
+console.log(engine.info.evaluator, engine.info.net.name); // policy-value mcts12/g000
 const result = engine.analyze({ moves: ["d4", "a1", "c4"], searchTimeMs: 60_000, maxNodes: 20_000, multiPv: 3 });
 console.log(result.bestMove, result.lines[0].winRate, result.lines[0].visits); // e4 0.997658… 15846
 ```
@@ -438,7 +438,8 @@ console.log(engine.info.net.sha256 === chosen.sha256); // true
 
 | Net | Design | Its gate, at 100 ms a move |
 |---|---|---|
-| `mcts9/g000`, built in | `mcts-v4` | 52.5% against `mcts5/g002`, 376 games, `holdout-v3` at 7 points |
+| `mcts12/g000`, built in | `mcts-v5` | 51.6% against `mcts9/g000`, 500 games, `holdout-v3` at 7 points |
+| `mcts9/g000` | `mcts-v4` | 52.5% against `mcts5/g002`, 376 games, `holdout-v3` at 7 points |
 | `mcts5/g002` | `mcts-v3` | 51.0% against `mcts5/g001`, 1,014 games, `holdout-v3` at 7 points |
 | `mcts5/g001` | `mcts-v3` | 51.4% against `mcts5/g000`, 696 games, `holdout-v3` at 7 points |
 | `mcts5/g000` | `mcts-v3` | 56.2% against `mcts4/g000`, 226 games, `holdout-v3` at 7 points |

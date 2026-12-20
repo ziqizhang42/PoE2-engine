@@ -4,6 +4,41 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — does mcts12 win on the browser clock?
+
+**Yes in Chromium 151.** At 100 ms per move the candidate beat both the
+released 0.23.0 package and the previous net on the new search. The slower
+evaluation was included in both matches. Use `mcts12/g000` as the built-in
+MCTS net. These games measure the trained net as a whole. The [matched
+training tests](#2026-12-19--how-much-of-the-improvement-came-from-the-new-layer)
+still give little evidence for the extra layer on its own.
+
+| Opponent | W–L–D | Score | Paired 95% sequence | Normalized Elo |
+|---|---:|---:|---:|---:|
+| Released 0.23.0 | 142–122–84 | 52.87% | 50.63–55.43% | +73.5 |
+| Same search, `mcts9/g000` | 756–709–535 | 51.18% | 50.38–52.04% | +33.8 |
+
+Play both colors on shuffled `holdout-v3` at 7 points, seed 2026122001.
+Against 0.23.0 the usual sequential test of 0 against +20 normalized Elo
+accepted the alternative after 174 pairs (LLR 2.952, boundary 2.944).
+Treat that early estimate cautiously. The second match played a fixed
+1,000 pairs, including those 174, and finished at LLR 7.964. The two
+estimates share openings and have different opponents.
+
+Use the native runner's `series` with six workers. Each engine process
+drives a separate headless Chromium 151.0.7922.34 instance via Playwright.
+Call `createEngine({ search: "mcts" })` with the browser defaults of one
+thread and 64 MiB. The candidate alone loads the archived net explicitly
+(`7885f4e8b277`). Both sides of the second match use the same development
+WebAssembly binary with temperature 1.25 and first-play reduction 0.3.
+Warm up each engine before the match, reset between games and keep the
+graph between moves. Set `searchTimeMs` to 100 for each move. The runner
+allows 30 seconds for browser startup. Each call to `analyze` had to
+finish within one second. All 2,348 counted games finished normally and
+an independent reconstruction of each board agreed with the runner's
+scores. Local scripts and transcripts are under `build/release-0.24.0/`
+(`match.sh`, `player.mjs`, `audit.py`, `vs-release.out`, `vs-tuned.out`).
+
 ## 2026-12-20 — how much stronger is the complete v5 candidate?
 
 The complete candidate gained **+31.8 normalized Elo** against the starting

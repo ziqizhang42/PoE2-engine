@@ -3,7 +3,7 @@
 `poe2_mcts` is a second engine for the 7x7 game, a Monte Carlo tree search. It is an experiment:
 the aim is to see how the algorithm does in this game and to improve it in measured steps, not
 to make it beat minimax. By default it searches by PUCT, as AlphaZero does ([PUCT](#puct)), with
-the net built into it, `mcts9/g000` ([Nets](#nets)). It can also search by UCT, judging a position
+the net built into it, `mcts12/g000` ([mcts-v5](#mcts-v5)). It can also search by UCT, judging a position
 by a game of uniformly random moves (the first version, and the default through 0.16.0), by
 minimax's `pattern-gain` net, or by the value of a net of its own. It uses the game's rules
 (`game/`), the engine protocol (`poe2_engine_stdio`), minimax's evaluator and nets, which it reads
