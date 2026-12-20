@@ -80,21 +80,22 @@ Teachers, gates, and comparisons load those files; nothing is rebuilt per model.
 ## Designs
 
 A net states its design, the evaluator it was made for. An engine lists the designs it can
-run (`designs` above) and refuses any other. Both designs are run by the `pattern-gain`
-evaluator, so `--evaluator pattern-gain --net <file>` works with either:
+run (`designs` above) and refuses any other. All three minimax designs use the
+`pattern-gain` evaluator and accept `--evaluator pattern-gain --net <file>`.
 
 | Design | Evaluator |
 |---|---|
 | `pattern-gain-v1` | Two-ply closure plus learned line-pattern and gain-summary residuals: per-ply intercepts, three phase knots over 1,716 reversal-orbit line patterns, and five phase knots over 19 gain features, in scale-32 fixed point. |
 | `pattern-gain-v2` | `pattern-gain-v1` plus the residual of one layer of 16 units, which read the 19 gain features and 12 ranking features of the squares' gains through weights with five phase knots. Engines from the version after 0.5.0. |
+| `pattern-gain-v3` | Extends the same 16 units with 54 counts of open segments, for 85 inputs per unit. |
 
 The MCTS engine has designs of its own in the same container, `mcts-*`, which minimax refuses
 ([mcts.md](mcts.md#nets)).
 
 Every engine keeps loading every design ever shipped. `tests/fixtures/nets/<design>/` holds a
 reference net and 1,000 positions with their evaluations: for `pattern-gain-v1` as the
-design's first engine computed them, for `pattern-gain-v2` as the training tools' integer
-arithmetic computes them. The test suite requires every supported design to have such a
+design's first engine computed them, for v2 and v3 as the training tools' integer arithmetic
+computes them. The test suite requires every supported design to have such a
 fixture and to reproduce every value exactly.
 
 A net with a layer costs search speed: in the release build on the development machine,
@@ -145,6 +146,30 @@ within ±2^30, which with the inputs' bounds (a gain is at most 255, a count at 
 swing at most 510) keeps every unit's sum inside 32 bits, and the largest total any inputs
 could produce must be at most 2^46, a residual of 2^29.
 
+### The segment inputs of `pattern-gain-v3`
+
+The line and gain tables, ranking features, phase knots, activation and rounding all
+follow v2. The layer reads 54 additional counts after the original 31 inputs. For the
+side to move, cut each of the 36 scoring lines at opposing stones. Count each remaining
+maximal segment of length 2 through 7 that contains a friendly stone. Order the counts
+by length, then by the number of friendly stones from one through the length. Repeat
+for the other side with the roles exchanged. This gives 27 counts per player. In
+`X.XO.X.`, for example, X has a length-three segment with two stones and another with
+one. O has a length-two segment with one stone. A line contributes at most two to any
+one count, so 72 is a safe upper bound for each input.
+
+Training derives the counts from the line patterns in existing feature records.
+The 16 units gain 54 weights each at five knots, bringing the trainable parameter
+count from 7,805 to 12,125. Folding the layer's input standardization into its
+weights and biases turns each of its 16 biases into five values for export.
+
+At load time the engine groups the 3,276 ternary line patterns by their count vectors.
+There are 411 distinct vectors. For each ply it interpolates and rounds the weights
+first, then computes each vector's contribution to all 16 units. This takes about
+1.26 MiB per v3 net. Each evaluation can add one row per line to the unit sums
+before applying the rectifier. Portable, 128-bit SIMD (including WebAssembly) and
+512-bit SIMD paths use the same integer rows. V1 and v2 allocate none of these rows.
+
 ## File format
 
 All integers are little-endian. A net file is a fixed header, the design's tables, a metadata
@@ -173,6 +198,9 @@ constant divisors; a net with other knots needs a new design. Intercepts must li
 `pattern-gain-v2` has the same five tables and then three for its layer: biases (80 × i32,
 knot-major: `knot × 16 + unit`), weights (2,480 × i16: `(knot × 16 + unit) × 31 + input`),
 and output weights (16 × i16). Its fractional bits field is still 5.
+
+`pattern-gain-v3` uses the same layout with 6,800 layer weights
+(`(knot × 16 + unit) × 85 + input`). Its eight tables hold 12,189 values besides the knots.
 
 The metadata block is UTF-8 text of `key=value` lines, each ending in a newline, with keys
 (`[a-z][a-z0-9_]*`) in strictly ascending order, so that one set of values has exactly one

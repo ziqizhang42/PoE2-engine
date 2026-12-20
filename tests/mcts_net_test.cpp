@@ -724,7 +724,7 @@ TEST_CASE("mcts nets the engine cannot run are refused", "[mcts][net]") {
   REQUIRE_FALSE(refused.has_value());
   REQUIRE(refused.error() ==
           "net design \"mcts-v0\" is not supported by this engine (supported: pattern-gain-v1, "
-          "pattern-gain-v2)");
+          "pattern-gain-v2, pattern-gain-v3)");
 }
 
 TEST_CASE("mcts loads a net of either engine's designs and names every design it runs",
@@ -755,7 +755,8 @@ TEST_CASE("mcts loads a net of either engine's designs and names every design it
     REQUIRE(std::string{error.what()} ==
             "net file " + path.string() +
                 ": net design \"ncts-v0\" is not supported by this engine (supported: "
-                "pattern-gain-v1, pattern-gain-v2, mcts-v0, mcts-v1, mcts-v2, mcts-v3, mcts-v4, "
+                "pattern-gain-v1, pattern-gain-v2, pattern-gain-v3, mcts-v0, mcts-v1, mcts-v2, "
+                "mcts-v3, mcts-v4, "
                 "mcts-v5)");
   }
   fs::remove(path);

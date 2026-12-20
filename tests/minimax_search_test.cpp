@@ -2310,8 +2310,7 @@ TEST_CASE("pattern/gain search equals minimax over evaluations made from scratch
   const std::filesystem::path fixtures =
       std::filesystem::path{POE2_SOURCE_DIR} / "tests" / "fixtures" / "nets";
   require_search_equals_scratch_minimax(poe2::minimax::default_net());
-  for (const std::string_view design :
-       {poe2::minimax::kPatternGainDesign, poe2::minimax::kPatternGainLayerDesign}) {
+  for (const std::string_view design : poe2::minimax::supported_net_designs()) {
     require_search_equals_scratch_minimax(
         poe2::minimax::load_net_file(fixtures / std::string{design} / "reference.poe2net"));
   }

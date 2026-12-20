@@ -921,11 +921,11 @@ def print_plan(config: WorkflowConfig) -> None:
     print(f"  default label concurrency: {resolved_label_concurrency(config)}")
     for dataset in config.datasets:
         print(paint(f"dataset {dataset.name} ({dataset.kind})", "bold", "blue"))
+        if dataset.teacher is not None:
+            print(f"  teacher: {_describe_model(config, dataset.teacher)}")
         if isinstance(dataset, ImportedDatasetConfig):
             print(f"  authenticate: {dataset.feature_directory}")
             continue
-        if dataset.teacher is not None:
-            print(f"  teacher: {_describe_model(config, dataset.teacher)}")
         if dataset.positions is not None:
             print(f"  positions: relabeled from dataset {dataset.positions}'s source "
                   f"{dataset.source_directory}")
@@ -2028,7 +2028,7 @@ class WorkflowRunner:
     def _net_lineage(self, iteration: IterationConfig) -> dict[str, str | None]:
         """Return the teacher, parent, and training date an exported net records."""
         dataset = self.config.dataset(iteration.dataset)
-        teacher = (dataset.teacher if isinstance(dataset, ManagedDatasetConfig) else None)
+        teacher = dataset.teacher
         base = _gate_base_model(self.config, iteration)
         created = self.state.first_completion_date(f"iteration:{iteration.name}:training")
         if created is None:
@@ -2567,7 +2567,7 @@ def _archive_entry(config: WorkflowConfig, iteration: IterationConfig,
 def _converted_net(config: WorkflowConfig, iteration: IterationConfig, header: Path) -> bytes:
     """Return the net file of a candidate validated before nets were files."""
     dataset = config.dataset(iteration.dataset)
-    teacher = dataset.teacher if isinstance(dataset, ManagedDatasetConfig) else None
+    teacher = dataset.teacher
     base = _gate_base_model(config, iteration)
     created = RunState(config).first_completion_date(f"iteration:{iteration.name}:training")
     if created is None:

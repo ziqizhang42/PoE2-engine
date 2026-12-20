@@ -22,6 +22,8 @@ from .model_metrics import (
 )
 from .dataset import MappedFeatureDataset, NumpyFeatureBatch, TrainingSelection
 from .memory_guard import GIB, check_memory, training_estimate
+from .net_file import SEGMENT_FEATURE_COUNT, SEGMENT_LAYER_INPUT_COUNT
+from .segments import SEGMENT_NAMES
 from .pattern_suites import SUITE_NAMES, pattern_suite
 from .patterns import (
     LINE_COUNT,
@@ -33,6 +35,8 @@ from .patterns import (
 from .quantization import (
     LAYER_QUANTIZATION,
     fold_pattern_model,
+    layer_features,
+    layer_width,
     predict_folded,
     predict_quantized,
     quantize_pattern_model,
@@ -47,7 +51,6 @@ from .summaries import (
     phase_features,
     phase_interactions,
     phase_interpolation,
-    ranking_features,
 )
 from .training_visualization import write_training_metrics
 from .shared import (
@@ -68,8 +71,10 @@ FROZEN_PATTERN_GAIN_MODEL_ID = "frozen_c_line_0_28_49_gain_phase_5_huber8"
 FROZEN_PATTERN_GAIN_FRACTIONAL_BITS = 5
 # The model of design pattern-gain-v2: the frozen model plus a layer of 16 units.
 PATTERN_GAIN_LAYER_MODEL_ID = "pattern_gain_v2_layer_16_huber8"
+PATTERN_GAIN_SEGMENT_MODEL_ID = "pattern_gain_v3_segments_layer_16_huber8"
 # Models whose quantization is fixed by the engine design they are trained for.
-ENGINE_MODEL_IDS = (FROZEN_PATTERN_GAIN_MODEL_ID, PATTERN_GAIN_LAYER_MODEL_ID)
+ENGINE_MODEL_IDS = (FROZEN_PATTERN_GAIN_MODEL_ID, PATTERN_GAIN_LAYER_MODEL_ID,
+                    PATTERN_GAIN_SEGMENT_MODEL_ID)
 # How the line term is computed: from dense per-record line counts, or by summing the weights
 # of each record's 36 patterns. Both optimise the same model; only rounding differs.
 TRAINING_METHODS = ("dense", "lookup")
@@ -106,6 +111,13 @@ class LayerModelConfig(ModelConfig):
 
     layer_units: int = 16
     layer_learning_rate: float = 0.005
+
+
+@dataclass(frozen=True)
+class SegmentModelConfig(LayerModelConfig):
+    """A gain layer with counts of segments still open to either player."""
+
+    segment_inputs: int = SEGMENT_FEATURE_COUNT
 
 
 def _layer_units(config: ModelConfig) -> int:
@@ -201,6 +213,13 @@ def pattern_gain_layer_suite() -> tuple[ModelConfig, ...]:
         l2=1.0e-4,
         max_steps=4000,
     ),)
+
+
+def pattern_gain_segment_suite() -> tuple[ModelConfig, ...]:
+    """Keep v2's optimizer and phase knots, adding 27 segment features per player."""
+    settings = asdict(pattern_gain_layer_suite()[0])
+    settings["name"] = PATTERN_GAIN_SEGMENT_MODEL_ID
+    return (SegmentModelConfig(**settings),)
 
 
 def line_pattern_audit_suite() -> tuple[ModelConfig, ...]:
@@ -764,8 +783,12 @@ class _Prepared:
 def _feature_metadata(line_center: np.ndarray, line_scale: np.ndarray,
                       gain_standardization: Any,
                       layer_standardization: Standardization | None) -> dict[str, Any]:
+    names = [*GAIN_SUMMARY_NAMES, *RANKING_FEATURE_NAMES]
+    if (layer_standardization is not None and
+            layer_standardization.center.size == SEGMENT_LAYER_INPUT_COUNT):
+        names.extend(SEGMENT_NAMES)
     layer = {} if layer_standardization is None else {
-        "layer_names": [*GAIN_SUMMARY_NAMES, *RANKING_FEATURE_NAMES],
+        "layer_names": names,
         "layer_center": layer_standardization.center.tolist(),
         "layer_scale": layer_standardization.scale.tolist(),
     }
@@ -786,33 +809,33 @@ def _feature_metadata(line_center: np.ndarray, line_scale: np.ndarray,
 
 @dataclass(frozen=True)
 class _LayerInputs:
-    """The layer's inputs, standardized on the train records: gain summaries, then rankings."""
+    """The layer's inputs, standardized on the train records."""
 
     standardization: Standardization
     train: np.ndarray
     validation: np.ndarray
 
 
-def _layer_inputs(raw_train_gain: np.ndarray, train_ranking: np.ndarray,
+def _layer_inputs(raw_train_gain: np.ndarray, train_extra: np.ndarray,
                   raw_validation_gain: np.ndarray, validation: NumpyFeatureBatch,
                   weights: np.ndarray | None) -> _LayerInputs:
-    train = np.concatenate((raw_train_gain, train_ranking), axis=1)
+    train = np.concatenate((raw_train_gain, train_extra), axis=1)
     standardization = fit_standardization(train, weights)
     return _LayerInputs(
         standardization, standardization.transform(train).astype(np.float32),
         standardization.transform(np.concatenate((
             raw_validation_gain,
-            ranking_features(validation.own_gains, validation.opponent_gains)), axis=1),
+            layer_features(validation, train.shape[1])), axis=1),
         ).astype(np.float32))
 
 
 def _batch_layer_inputs(train: NumpyFeatureBatch, raw_train_gain: np.ndarray,
                         raw_validation_gain: np.ndarray, validation: NumpyFeatureBatch,
-                        weights: np.ndarray | None, with_layer: bool) -> _LayerInputs | None:
-    if not with_layer:
+                        weights: np.ndarray | None, width: int) -> _LayerInputs | None:
+    if not width:
         return None
     return _layer_inputs(raw_train_gain,
-                         ranking_features(train.own_gains, train.opponent_gains),
+                         layer_features(train, width),
                          raw_validation_gain, validation, weights)
 
 
@@ -828,7 +851,7 @@ def _normalized(weights: np.ndarray | None) -> np.ndarray | None:
 
 def _prepare_in_memory(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
                        weights: np.ndarray | None, device: Any, *,
-                       with_layer: bool = False) -> _Prepared:
+                       width: int = 0) -> _Prepared:
     """Expand every record's line counts at once, the original training path."""
     import torch
 
@@ -853,7 +876,7 @@ def _prepare_in_memory(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
         DEFAULT_RIDGE_LAMBDAS, weights=weights,
     )
     layer = _batch_layer_inputs(train, raw_train_gain, raw_validation_gain, validation,
-                                weights, with_layer)
+                                weights, width)
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
@@ -889,7 +912,7 @@ def _orbit_ids(patterns: np.ndarray) -> np.ndarray:
 
 def _prepare_lookup(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
                     weights: np.ndarray | None, device: Any, *,
-                    with_layer: bool = False) -> _Prepared:
+                    width: int = 0) -> _Prepared:
     """Keep 36 pattern IDs per record and look up their weights; never expand line counts."""
     import torch
 
@@ -911,7 +934,7 @@ def _prepare_lookup(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
         DEFAULT_RIDGE_LAMBDAS, weights=weights,
     )
     layer = _batch_layer_inputs(train, raw_train_gain, raw_validation_gain, validation,
-                                weights, with_layer)
+                                weights, width)
     if device.type == "cuda":
         torch.cuda.empty_cache()
     center = torch.as_tensor(line_center, device=device)
@@ -947,20 +970,20 @@ def _prepare_lookup(train: NumpyFeatureBatch, validation: NumpyFeatureBatch,
 
 
 def _prepare_pieces(selection: TrainingSelection, validation: NumpyFeatureBatch,
-                    piece_records: int, device: Any, *, with_layer: bool = False) -> _Prepared:
+                    piece_records: int, device: Any, *, width: int = 0) -> _Prepared:
     """Keep 36 pattern IDs per record and expand dense line counts one piece at a time."""
     import torch
 
     weighted = not selection.uniform
     moments = _LineMoments()
-    orbits, gains, rankings, columns, weights = [], [], [], [], []
+    orbits, gains, extras, columns, weights = [], [], [], [], []
     for piece, piece_weights in selection.pieces(piece_records):
         piece_orbits = REVERSAL_ORBITS.raw_to_orbit[piece.line_patterns].astype(np.int16)
         moments.add(piece_orbits, piece_weights if weighted else np.ones(piece.records))
         orbits.append(piece_orbits)
         gains.append(gain_summaries(piece.own_gains, piece.opponent_gains))
-        if with_layer:
-            rankings.append(ranking_features(piece.own_gains, piece.opponent_gains))
+        if width:
+            extras.append(layer_features(piece, width))
         columns.append({name: getattr(piece, name) for name in _TrainColumns.__dataclass_fields__})
         weights.append(piece_weights)
     line_center, line_scale = moments.standardization()
@@ -978,9 +1001,9 @@ def _prepare_pieces(selection: TrainingSelection, validation: NumpyFeatureBatch,
         train, validation, train_gain_values, validation_gain_values, device,
         DEFAULT_RIDGE_LAMBDAS, weights=host_weights, piece_records=piece_records,
     )
-    layer = (_layer_inputs(raw_train_gain, np.concatenate(rankings), raw_validation_gain,
-                           validation, host_weights) if with_layer else None)
-    del rankings
+    layer = (_layer_inputs(raw_train_gain, np.concatenate(extras), raw_validation_gain,
+                           validation, host_weights) if width else None)
+    del extras
     center = torch.as_tensor(line_center, device=device)
     scale = torch.as_tensor(line_scale, device=device)
 
@@ -1014,10 +1037,13 @@ def _prepare_pieces(selection: TrainingSelection, validation: NumpyFeatureBatch,
 
 def _check_training_memory(method: str, piece_records: int | None, records: int,
                            validation_records: int, device: Any, *,
-                           with_layer: bool = False) -> None:
+                           width: int = 0) -> None:
+    def needed_for(method: str, pieces: int | None):
+        return training_estimate(method, records, validation_records, pieces,
+                                 with_layer=bool(width), with_segments=width == SEGMENT_LAYER_INPUT_COUNT)
+
     def described(method: str, pieces: int | None = None) -> str:
-        needed = training_estimate(method, records, validation_records, pieces,
-                                   with_layer=with_layer)
+        needed = needed_for(method, pieces)
         gpu = f", {needed.device / GIB:.1f} GiB GPU" if device.type == "cuda" else ""
         return f"about {needed.host / GIB:.1f} GiB host{gpu}"
 
@@ -1029,8 +1055,7 @@ def _check_training_memory(method: str, piece_records: int | None, records: int,
         f"pattern training ({method}"
         f"{f' in pieces of {piece_records:,}' if piece_records else ''}, {records:,} train and "
         f"{validation_records:,} validation records)",
-        training_estimate(method, records, validation_records, piece_records,
-                          with_layer=with_layer), device=device,
+        needed_for(method, piece_records), device=device,
         remedies=f"Ways out: {', '.join(remedies[:-1])}, or {remedies[-1]}.")
 
 
@@ -1062,7 +1087,10 @@ def run_pattern_experiment(
     torch.use_deterministic_algorithms(True)
     selected_configs = tuple(configs or default_suite())
     _require(bool(selected_configs), "pattern experiment requires at least one model")
-    with_layer = any(_layer_units(config) for config in selected_configs)
+    widths = {layer_width(getattr(config, "segment_inputs", 0))
+              for config in selected_configs if _layer_units(config)}
+    _require(len(widths) <= 1, "all models with a layer must use the same layer inputs")
+    width = next(iter(widths), 0)
     _require(max_records is None or max_records > 0, "max_records must be positive")
     _require(piece_records is None or piece_records > 0, "piece_records must be positive")
     _require(method in TRAINING_METHODS,
@@ -1081,14 +1109,14 @@ def run_pattern_experiment(
         _check_training_memory(
             method, piece_records,
             selection.records if selection is not None else int(dataset.indices("train").size),
-            int(dataset.indices("validation").size), device, with_layer=with_layer)
+            int(dataset.indices("validation").size), device, width=width)
         reserve_report_directory(output, SCHEMA, error_type=PatternExperimentError)
         validation = dataset.materialize("validation")
         if piece_records is not None:
             assert selection is not None
             _require(validation.records > 0, "train and validation splits must be nonempty")
             prepared = _prepare_pieces(selection, validation, piece_records, device,
-                                       with_layer=with_layer)
+                                       width=width)
         else:
             if selection is None:
                 train, weights = dataset.materialize("train"), None
@@ -1098,7 +1126,7 @@ def run_pattern_experiment(
             _require(train.records > 0 and validation.records > 0,
                      "train and validation splits must be nonempty")
             prepare = _prepare_lookup if method == "lookup" else _prepare_in_memory
-            prepared = prepare(train, validation, weights, device, with_layer=with_layer)
+            prepared = prepare(train, validation, weights, device, width=width)
 
         models: list[dict[str, Any]] = []
         for config in selected_configs:

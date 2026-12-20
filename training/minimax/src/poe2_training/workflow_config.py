@@ -141,6 +141,7 @@ class ImportedDatasetConfig:
     name: str
     kind: Literal["imported"]
     feature_directory: Path
+    teacher: ModelReference | None = None
 
 
 DatasetConfig = ManagedDatasetConfig | ImportedDatasetConfig
@@ -1138,15 +1139,15 @@ def load_workflow_config(path: Path | str) -> WorkflowConfig:
         field = f"config.datasets.{dataset_name}"
         table = _table(raw_value, field)
         kind = _string(table, "kind", field)
+        teacher = None
+        if "teacher" in table:
+            teacher_name = _string(table, "teacher", field)
+            _require(teacher_name in models_by_name,
+                     f"{field}.teacher must name an entry in config.models: {teacher_name}")
+            teacher = models_by_name[teacher_name]
         if kind == "managed":
             _unknown(table, {"kind", "teacher", "source", "positions", "labels", "features"},
                      field)
-            teacher = None
-            if "teacher" in table:
-                teacher_name = _string(table, "teacher", field)
-                _require(teacher_name in models_by_name,
-                         f"{field}.teacher must name an entry in config.models: {teacher_name}")
-                teacher = models_by_name[teacher_name]
             _require(("source" in table) != ("positions" in table),
                      f"{field} must set exactly one of source and positions")
             positions = (_name(_string(table, "positions", field), f"{field}.positions")
@@ -1161,14 +1162,16 @@ def load_workflow_config(path: Path | str) -> WorkflowConfig:
                 teacher=teacher, positions=positions,
             ))
         elif kind == "imported":
-            _unknown(table, {"kind", "path"}, field)
+            _unknown(table, {"kind", "path", "teacher"}, field)
+            _require(teacher is None or teacher.iteration is None,
+                     f"{field}.teacher must name an archived model for imported features")
             feature_path = _repository_path(
                 repository, _string(table, "path", field), f"{field}.path")
             _require(output not in feature_path.parents and feature_path not in output.parents and
                      feature_path != output,
                      f"{field}.path must not overlap the managed run directory")
             datasets.append(ImportedDatasetConfig(
-                name=dataset_name, kind="imported", feature_directory=feature_path))
+                name=dataset_name, kind="imported", feature_directory=feature_path, teacher=teacher))
         else:
             raise WorkflowConfigError(f"{field}.kind must be managed or imported")
     datasets = _with_positions(datasets)
@@ -1324,6 +1327,7 @@ def _dataset_definitions(config: WorkflowConfig, dataset: DatasetConfig,
     if isinstance(dataset, ImportedDatasetConfig):
         result[f"dataset:{dataset.name}:features"] = {
             "adapter": "imported-features", "path": render(dataset.feature_directory),
+            **({} if dataset.teacher is None else {"teacher": dataset.teacher.model_id}),
         }
         return
     source_id = f"dataset:{dataset.positions or dataset.name}:source"

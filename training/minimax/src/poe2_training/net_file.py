@@ -19,7 +19,8 @@ CONTAINER_VERSION = 1
 PATTERN_GAIN_DESIGN = "pattern-gain-v1"
 # pattern-gain-v1 plus a layer of units over the gain summaries and the ranking features.
 PATTERN_GAIN_LAYER_DESIGN = "pattern-gain-v2"
-SUPPORTED_DESIGNS = (PATTERN_GAIN_DESIGN, PATTERN_GAIN_LAYER_DESIGN)
+PATTERN_GAIN_SEGMENT_DESIGN = "pattern-gain-v3"
+SUPPORTED_DESIGNS = (PATTERN_GAIN_DESIGN, PATTERN_GAIN_LAYER_DESIGN, PATTERN_GAIN_SEGMENT_DESIGN)
 FRACTIONAL_BITS = 5
 PLY_COUNT = 50
 ORBIT_COUNT = 1716
@@ -32,11 +33,15 @@ LAYER_UNIT_COUNT = 16
 RANKING_FEATURE_COUNT = 12
 # The layer reads the gain summaries, then the ranking features.
 LAYER_INPUT_COUNT = GAIN_FEATURE_COUNT + RANKING_FEATURE_COUNT
+SEGMENT_FEATURE_COUNT = 54
+SEGMENT_LAYER_INPUT_COUNT = LAYER_INPUT_COUNT + SEGMENT_FEATURE_COUNT
 # A layer weight or bias counts 2^-10, and an output weight 2^-12.
 LAYER_WEIGHT_BITS = 10
 LAYER_OUTPUT_BITS = 12
 # The largest magnitude each layer input can take, as the engine bounds them.
 LAYER_INPUT_BOUNDS = (*(255,) * 8, *(49,) * 8, 1, 1, 255, *(510,) * 6, 510, 510, 765, 510, 1020, 510)
+# At most two segments of the same size per line, over 36 lines.
+SEGMENT_INPUT_BOUNDS = (*LAYER_INPUT_BOUNDS, *(72,) * SEGMENT_FEATURE_COUNT)
 MAXIMUM_LAYER_BIAS = 1 << 30
 MAXIMUM_LAYER_REACH = 1 << 46
 # pattern-gain-v1 tables in file order: line knots (u8), gain knots (u8), intercepts (i32),
@@ -47,6 +52,9 @@ TABLE_SIZES = (LINE_KNOT_COUNT, GAIN_KNOT_COUNT, PLY_COUNT,
 # knot-major, then unit, then input), and its output weights (i16).
 LAYER_TABLE_SIZES = (GAIN_KNOT_COUNT * LAYER_UNIT_COUNT,
                      GAIN_KNOT_COUNT * LAYER_UNIT_COUNT * LAYER_INPUT_COUNT, LAYER_UNIT_COUNT)
+SEGMENT_TABLE_SIZES = (GAIN_KNOT_COUNT * LAYER_UNIT_COUNT,
+                       GAIN_KNOT_COUNT * LAYER_UNIT_COUNT * SEGMENT_LAYER_INPUT_COUNT,
+                       LAYER_UNIT_COUNT)
 _TABLE_CODES = "BBihh"
 _LAYER_TABLE_CODES = "ihh"
 DESIGN_BYTES = 32
@@ -66,11 +74,12 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 @dataclass(frozen=True)
 class GainLayerParameters:
-    """Integer parameters of the layer of one pattern-gain-v2 net, in file order."""
+    """Integer parameters of the layer of one pattern-gain net, in file order."""
 
     bias: tuple[int, ...]
     weights: tuple[int, ...]
     output: tuple[int, ...]
+    with_segments: bool = False
 
     def tables(self) -> tuple[tuple[int, ...], ...]:
         return (self.bias, self.weights, self.output)
@@ -78,7 +87,7 @@ class GainLayerParameters:
 
 @dataclass(frozen=True)
 class PatternGainParameters:
-    """Integer parameters of one net, in file order; the layer is present in pattern-gain-v2."""
+    """Integer parameters of one net, in file order; the layer is present in v2 and v3."""
 
     line_knots: tuple[int, ...]
     gain_knots: tuple[int, ...]
@@ -89,7 +98,9 @@ class PatternGainParameters:
 
     @property
     def design(self) -> str:
-        return PATTERN_GAIN_DESIGN if self.layer is None else PATTERN_GAIN_LAYER_DESIGN
+        if self.layer is None:
+            return PATTERN_GAIN_DESIGN
+        return PATTERN_GAIN_SEGMENT_DESIGN if self.layer.with_segments else PATTERN_GAIN_LAYER_DESIGN
 
     @property
     def parameter_count(self) -> int:
@@ -130,6 +141,8 @@ def _require(condition: bool, message: str) -> None:
 
 
 def _table_sizes(design: str) -> tuple[int, ...]:
+    if design == PATTERN_GAIN_SEGMENT_DESIGN:
+        return TABLE_SIZES + SEGMENT_TABLE_SIZES
     return TABLE_SIZES + (LAYER_TABLE_SIZES if design == PATTERN_GAIN_LAYER_DESIGN else ())
 
 
@@ -138,13 +151,14 @@ def _validate_layer(layer: GainLayerParameters) -> None:
              "net layer weights must fit int16")
     _require(all(-MAXIMUM_LAYER_BIAS <= value <= MAXIMUM_LAYER_BIAS for value in layer.bias),
              "net layer biases must lie within +/-2^30")
+    bounds = SEGMENT_INPUT_BOUNDS if layer.with_segments else LAYER_INPUT_BOUNDS
     reach = 0
     for unit in range(LAYER_UNIT_COUNT):
         rows = [knot * LAYER_UNIT_COUNT + unit for knot in range(GAIN_KNOT_COUNT)]
         # The unit's largest sum at any ply: an interpolated value lies between its knots' values.
         unit_reach = max(abs(layer.bias[row]) for row in rows)
-        for index, bound in enumerate(LAYER_INPUT_BOUNDS):
-            unit_reach += bound * max(abs(layer.weights[row * LAYER_INPUT_COUNT + index])
+        for index, bound in enumerate(bounds):
+            unit_reach += bound * max(abs(layer.weights[row * len(bounds) + index])
                                       for row in rows)
         reach += unit_reach * abs(layer.output[unit])
     _require(reach <= MAXIMUM_LAYER_REACH, "net layer weights allow a residual beyond 2^29")
@@ -193,7 +207,7 @@ def encode_metadata(metadata: Mapping[str, str]) -> bytes:
 
 
 def _table_codes(design: str) -> str:
-    return _TABLE_CODES + (_LAYER_TABLE_CODES if design == PATTERN_GAIN_LAYER_DESIGN else "")
+    return _TABLE_CODES + (_LAYER_TABLE_CODES if design != PATTERN_GAIN_DESIGN else "")
 
 
 def encode_net(parameters: PatternGainParameters, metadata: Mapping[str, str]) -> bytes:
@@ -266,7 +280,10 @@ def decode_net(data: bytes) -> NetFile:
         offset += size * width
     _require(offset + metadata_size == len(body),
              "net file size does not match its header")
-    layer = GainLayerParameters(*tables[len(TABLE_SIZES):]) if len(tables) > len(TABLE_SIZES) else None
+    layer = None
+    if design != PATTERN_GAIN_DESIGN:
+        layer = GainLayerParameters(*tables[len(TABLE_SIZES):],
+                                    with_segments=design == PATTERN_GAIN_SEGMENT_DESIGN)
     parameters = PatternGainParameters(*tables[:len(TABLE_SIZES)], layer=layer)
     _validate_parameters(parameters)
     metadata = decode_metadata(body[offset:])

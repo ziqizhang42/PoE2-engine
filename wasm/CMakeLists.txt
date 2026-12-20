@@ -221,6 +221,7 @@ if(BUILD_TESTING)
       ${PROJECT_VERSION}
       ${PROJECT_SOURCE_DIR}/engines/minimax/nets/default.poe2net
       ${PROJECT_SOURCE_DIR}/tests/fixtures/nets/pattern-gain-v2/reference.poe2net
+      ${PROJECT_SOURCE_DIR}/tests/fixtures/nets/pattern-gain-v3/reference.poe2net
       ${POE2_WASM_PACKAGE_DIR}/poe2-table-5x5.bin
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/net_searches.txt
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/mcts_net_searches.txt

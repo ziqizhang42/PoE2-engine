@@ -7,6 +7,7 @@
 #include <cstring>
 #include <expected>
 #include <limits>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -23,8 +24,8 @@ namespace poe2::minimax {
 
 namespace {
 
-constexpr std::array<std::string_view, 2> kSupportedDesigns{
-    {kPatternGainDesign, kPatternGainLayerDesign}};
+constexpr std::array<std::string_view, 3> kSupportedDesigns{
+    {kPatternGainDesign, kPatternGainLayerDesign, kPatternGainSegmentDesign}};
 
 // pattern-gain-v1 tables, in file order: line knots (u8), gain knots (u8), intercepts (i32),
 // line weights (i16), gain weights (i16). pattern-gain-v2 adds the layer's biases (i32),
@@ -45,8 +46,17 @@ constexpr std::array<std::uint32_t, 8> kTableSizes{{
     kGainLayerUnitCount,
 }};
 
-[[nodiscard]] std::span<const std::uint32_t> table_sizes(bool with_layer) noexcept {
-  return std::span{kTableSizes}.first(with_layer ? kTableSizes.size() : kPatternGainTableCount);
+[[nodiscard]] std::span<const std::uint32_t> table_sizes(std::string_view design) noexcept {
+  static constexpr auto segment_sizes = [] {
+    auto result = kTableSizes;
+    result[6] = kLayerBiasCount * kSegmentLayerInputCount;
+    return result;
+  }();
+  if (design == kPatternGainSegmentDesign) {
+    return segment_sizes;
+  }
+  return std::span{kTableSizes}.first(design == kPatternGainLayerDesign ? kTableSizes.size()
+                                                                        : kPatternGainTableCount);
 }
 
 // With weights of any 16-bit value and a bias within its limit, a unit's sum fits 32 bits.
@@ -55,6 +65,7 @@ static_assert([] {
   for (const std::int32_t bound : kGainLayerInputBounds) {
     reach += std::int64_t{32768} * bound;
   }
+  reach += std::int64_t{32768} * kSegmentCountBound * kSegmentFeatureCount;
   return reach <= std::numeric_limits<std::int32_t>::max();
 }());
 
@@ -83,7 +94,7 @@ template <std::size_t Size>
          std::string{design};
 }
 
-[[nodiscard]] PatternGainParameters read_pattern_gain(Reader& reader, bool with_layer) noexcept {
+[[nodiscard]] PatternGainParameters read_pattern_gain(Reader& reader, std::string_view design) {
   PatternGainParameters parameters;
   for (std::uint8_t& knot : parameters.line_knots) {
     knot = reader.u8();
@@ -100,8 +111,11 @@ template <std::size_t Size>
   for (std::int16_t& value : parameters.gain_weights) {
     value = reader.i16();
   }
-  if (with_layer) {
+  if (design != kPatternGainDesign) {
     GainLayerParameters& layer = parameters.layer.emplace();
+    if (design == kPatternGainSegmentDesign) {
+      layer.weights.resize(kLayerBiasCount * kSegmentLayerInputCount);
+    }
     for (std::int32_t& value : layer.bias) {
       value = reader.i32();
     }
@@ -134,7 +148,82 @@ template <std::size_t Size>
       knots.right - knots.left));
 }
 
-void fill_layer(const GainLayerParameters& parameters, GainLayerTables& tables) noexcept {
+using SegmentCounts = std::array<std::uint8_t, kSegmentFeatureCount>;
+
+// Cut the line at each opposing stone. A span of length n has n bins,
+// one per nonzero stone count, after 2 + ... + (n - 1) earlier bins.
+[[nodiscard]] SegmentCounts segment_counts(int length, int code) noexcept {
+  SegmentCounts counts{};
+  for (int side = 1; side <= 2; ++side) {
+    int cells = code;
+    int span = 0;
+    int stones = 0;
+    for (int i = 0; i <= length; ++i) {
+      const int cell = cells % 3;
+      cells /= 3;
+      if (i == length || cell == 3 - side) {
+        if (span >= 2 && stones > 0) {
+          const int first = span * (span - 1) / 2 - 1;
+          const std::size_t offset = side == 1 ? 0 : kSegmentFeatureCount / 2;
+          ++counts[offset + first + stones - 1];
+        }
+        span = 0;
+        stones = 0;
+      } else {
+        ++span;
+        stones += cell == side;
+      }
+    }
+  }
+  return counts;
+}
+
+void fill_segments(const GainLayerParameters& layer, GainLayerTables::SegmentTable& table) {
+  std::map<SegmentCounts, std::uint16_t> groups;
+  int codes = 9;
+  for (int length = 2; length <= kBoardSize; ++length) {
+    for (int code = 0; code < codes; ++code) {
+      const auto [entry, inserted] = groups.try_emplace(segment_counts(length, code),
+                                                        static_cast<std::uint16_t>(groups.size()));
+      table.index[pattern_gain::kPatternOffsets[length] + code] = entry->second;
+    }
+    codes *= 3;
+  }
+  for (int ply = 0; ply < kPatternGainPlyCount; ++ply) {
+    auto& rows = table.rows[ply];
+    rows.resize(groups.size());
+    const auto knots = pattern_gain::bracketing_knots(kPatternGainKnots, ply);
+    // Round the weights first, just as in the direct dot product. Each scoring
+    // line can then contribute its entire vector with sixteen integer adds.
+    std::array<GainLayerTables::UnitValues, kSegmentFeatureCount> weights{};
+    for (std::size_t feature = 0; feature < weights.size(); ++feature) {
+      for (std::size_t unit = 0; unit < kGainLayerUnitCount; ++unit) {
+        const std::size_t lower =
+            (knots.lower * kGainLayerUnitCount + unit) * kSegmentLayerInputCount +
+            kGainLayerInputCount + feature;
+        const std::size_t upper = lower + kGainLayerUnitCount * kSegmentLayerInputCount;
+        weights[feature][unit] =
+            interpolated(layer.weights[lower], layer.weights[upper], knots, ply);
+      }
+    }
+    for (const auto& [counts, index] : groups) {
+      for (std::size_t feature = 0; feature < counts.size(); ++feature) {
+        if (counts[feature] != 0) {
+          for (std::size_t unit = 0; unit < kGainLayerUnitCount; ++unit) {
+            rows[index][unit] += counts[feature] * weights[feature][unit];
+          }
+        }
+      }
+    }
+  }
+}
+
+void fill_layer(const GainLayerParameters& parameters, GainLayerTables& tables) {
+  if (parameters.has_segments()) {
+    tables.segments = std::make_unique<GainLayerTables::SegmentTable>();
+    fill_segments(parameters, *tables.segments);
+  }
+  const std::size_t stride = parameters.input_count();
   for (std::size_t ply = 0; ply < kPatternGainPlyCount; ++ply) {
     const int ply_number = static_cast<int>(ply);
     const pattern_gain::KnotPair knots =
@@ -150,10 +239,9 @@ void fill_layer(const GainLayerParameters& parameters, GainLayerTables& tables) 
             input < kPatternGainFeatureCount
                 ? input
                 : 2 * GainLayerTables::kGainPairCount + (input - kPatternGainFeatureCount);
-        tables.weights[ply][place / 2][2 * unit + place % 2] =
-            static_cast<std::int16_t>(interpolated(
-                parameters.weights[lower * kGainLayerInputCount + input],
-                parameters.weights[upper * kGainLayerInputCount + input], knots, ply_number));
+        tables.weights[ply][place / 2][2 * unit + place % 2] = static_cast<std::int16_t>(
+            interpolated(parameters.weights[lower * stride + input],
+                         parameters.weights[upper * stride + input], knots, ply_number));
       }
     }
   }
@@ -161,7 +249,7 @@ void fill_layer(const GainLayerParameters& parameters, GainLayerTables& tables) 
 }
 
 // Fills in place: the tables are too large for the browser build's stack.
-void fill_tables(const PatternGainParameters& parameters, PatternGainTables& tables) noexcept {
+void fill_tables(const PatternGainParameters& parameters, PatternGainTables& tables) {
   for (std::size_t ply = 0; ply < kPatternGainPlyCount; ++ply) {
     const int ply_number = static_cast<int>(ply);
     const pattern_gain::KnotPair line_knots =
@@ -187,11 +275,15 @@ void fill_tables(const PatternGainParameters& parameters, PatternGainTables& tab
 
 // Returns why these contents cannot make a net of the design, or an empty string.
 [[nodiscard]] std::string layer_error(const GainLayerParameters& layer) {
+  const std::size_t stride = layer.input_count();
+  if (layer.weights.size() != kLayerBiasCount * stride) {
+    return "net layer weights have the wrong size";
+  }
   std::int64_t reach = 0;
   for (std::size_t unit = 0; unit < kGainLayerUnitCount; ++unit) {
     // The unit's largest sum at any ply: an interpolated value lies between its knots' values.
     std::int64_t largest_bias = 0;
-    std::array<std::int64_t, kGainLayerInputCount> largest_weight{};
+    std::array<std::int64_t, kSegmentLayerInputCount> largest_weight{};
     for (std::size_t knot = 0; knot < kPatternGainKnotCount; ++knot) {
       const std::size_t row = knot * kGainLayerUnitCount + unit;
       const std::int64_t bias = layer.bias[row];
@@ -199,14 +291,16 @@ void fill_tables(const PatternGainParameters& parameters, PatternGainTables& tab
         return "net layer biases must lie within +/-2^30";
       }
       largest_bias = std::max(largest_bias, bias < 0 ? -bias : bias);
-      for (std::size_t input = 0; input < kGainLayerInputCount; ++input) {
-        const std::int64_t weight = layer.weights[row * kGainLayerInputCount + input];
+      for (std::size_t input = 0; input < stride; ++input) {
+        const std::int64_t weight = layer.weights[row * stride + input];
         largest_weight[input] = std::max(largest_weight[input], weight < 0 ? -weight : weight);
       }
     }
     std::int64_t unit_reach = largest_bias;
-    for (std::size_t input = 0; input < kGainLayerInputCount; ++input) {
-      unit_reach += largest_weight[input] * kGainLayerInputBounds[input];
+    for (std::size_t input = 0; input < stride; ++input) {
+      const int bound =
+          input < kGainLayerInputCount ? kGainLayerInputBounds[input] : kSegmentCountBound;
+      unit_reach += largest_weight[input] * bound;
     }
     const std::int64_t output = layer.output[unit];
     reach += unit_reach * (output < 0 ? -output : output);
@@ -219,8 +313,7 @@ void fill_tables(const PatternGainParameters& parameters, PatternGainTables& tab
 
 [[nodiscard]] std::string contents_error(const NetMetadata& metadata,
                                          const PatternGainParameters& parameters) {
-  const std::string_view design =
-      parameters.layer.has_value() ? kPatternGainLayerDesign : kPatternGainDesign;
+  const std::string_view design = parameters.design();
   for (std::string error :
        {knots_error(parameters.line_knots, kPatternGainLineKnots, "line", design),
         knots_error(parameters.gain_knots, kPatternGainKnots, "gain", design)}) {
@@ -286,15 +379,14 @@ std::expected<std::shared_ptr<const Net>, std::string> try_parse_net(
                    std::to_string(kPatternGainFractionalBits) + " fractional bits; the file has " +
                    std::to_string(header->fractional_bits)};
   }
-  const bool with_layer = header->design == kPatternGainLayerDesign;
-  if (!std::ranges::equal(header->table_sizes, table_sizes(with_layer))) {
+  if (!std::ranges::equal(header->table_sizes, table_sizes(header->design))) {
     return Failure{"net table sizes do not match design " + header->design};
   }
 
   const std::span<const std::uint8_t> body = net_container::body(bytes);
   Reader body_reader{body};
   static_cast<void>(body_reader.take(header->header_bytes));
-  const PatternGainParameters parameters = read_pattern_gain(body_reader, with_layer);
+  const PatternGainParameters parameters = read_pattern_gain(body_reader, header->design);
   std::expected<NetMetadata, std::string> metadata =
       net_container::read_metadata(body_reader, body.size(), *header);
   if (!metadata.has_value()) {
@@ -320,7 +412,7 @@ std::vector<std::uint8_t> serialize_net(std::string_view design, const NetMetada
   Writer writer;
   net_container::write_header(writer, design,
                               static_cast<std::uint32_t>(kPatternGainFractionalBits),
-                              table_sizes(parameters.layer.has_value()), metadata);
+                              table_sizes(parameters.design()), metadata);
   for (const std::uint8_t knot : parameters.line_knots) {
     writer.u8(knot);
   }

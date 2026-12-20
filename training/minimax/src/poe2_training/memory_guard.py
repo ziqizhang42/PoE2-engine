@@ -63,6 +63,10 @@ TRAINING_PROFILES = {
 # gradients, about 1.6 kB a train record, which at that size stay below the earlier peak.
 LAYER_PROFILE = MemoryProfile(host_base=0, host_train=500, host_validation=500,
                               device_train=1_600, device_validation=400)
+# v3 adds 54 columns. Allow for raw, centered and standardized copies on the host,
+# the per-piece segment lookup temporary, and the wider input matrix on the device.
+SEGMENT_LAYER_PROFILE = MemoryProfile(host_base=32 << 20, host_train=3_200, host_validation=3_200,
+                                      device_train=2_200, device_validation=1_000)
 # Sealed evaluation builds float32 counts for the test split and converts them to float64.
 EVALUATION_PROFILE = MemoryProfile(host_base=int(1.1 * GIB), host_train=21_133,
                                    host_validation=0)
@@ -86,16 +90,17 @@ def estimate(profile: MemoryProfile, records: int, validation_records: int = 0,
 
 def training_estimate(method: str, records: int, validation_records: int,
                       piece_records: int | None = None, *,
-                      with_layer: bool = False) -> MemoryEstimate:
+                      with_layer: bool = False, with_segments: bool = False) -> MemoryEstimate:
     """Return the estimated peak host and device bytes of one pattern training."""
     if method == "dense" and piece_records is not None:
         needed = estimate(TRAINING_PROFILES["pieces"], records, validation_records,
                           piece_records)
     else:
         needed = estimate(TRAINING_PROFILES[method], records, validation_records)
-    if not with_layer:
+    if not (with_layer or with_segments):
         return needed
-    layer = estimate(LAYER_PROFILE, records, validation_records)
+    layer = estimate(SEGMENT_LAYER_PROFILE if with_segments else LAYER_PROFILE,
+                     records, validation_records)
     return MemoryEstimate(host=needed.host + layer.host, device=needed.device + layer.device)
 
 

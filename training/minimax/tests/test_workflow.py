@@ -501,6 +501,25 @@ class WorkflowConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "teacher differs"):
             authenticate_features(plain.dataset("main"))
 
+    def test_imported_teacher_is_pinned_and_must_match_the_features(self) -> None:
+        repository, model_id = self._teacher_repository()
+        digest = model_id.removeprefix("candidate-sha256-")
+        features = write_feature_fixture(repository / "imported", teacher_sha256=digest,
+                                         teacher_key="net_sha256")
+        text = self._teacher_text(repository, model_id)
+        recipe = (text[:text.index("[datasets.main]")] +
+                  f'[datasets.main]\nkind = "imported"\npath = "{features}"\nteacher = "g000"\n' +
+                  text[text.index("[[iterations]]"):])
+        config = load_workflow_config(_write(repository, recipe))
+        self.assertEqual(stage_definitions(config)["dataset:main:features"]["teacher"], model_id)
+        self.assertEqual(authenticate_features(config.dataset("main"))["teacher"], model_id)
+        wrong = write_feature_fixture(repository / "wrong", teacher_sha256="f" * 64,
+                                      teacher_key="net_sha256")
+        mismatched = load_workflow_config(_write(
+            repository, recipe.replace(str(features), str(wrong)), "wrong.toml"))
+        with self.assertRaisesRegex(ValueError, "teacher differs"):
+            authenticate_features(mismatched.dataset("main"))
+
     def test_teacher_data_binary_is_the_shared_build_checked_against_its_net(self) -> None:
         repository, model_id = self._teacher_repository()
         config = load_workflow_config(_write(

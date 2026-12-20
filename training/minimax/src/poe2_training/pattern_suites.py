@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 
 
-SUITE_NAMES = ("default", "frozen-pattern-gain", "line-pattern-audit", "pattern-gain-v2")
+SUITE_NAMES = ("default", "frozen-pattern-gain", "line-pattern-audit", "pattern-gain-v2", "pattern-gain-v3")
 # Suites whose one model the engine has a design for, so a net can be exported and gated.
-ENGINE_SUITE_NAMES = ("frozen-pattern-gain", "pattern-gain-v2")
+ENGINE_SUITE_NAMES = ("frozen-pattern-gain", "pattern-gain-v2", "pattern-gain-v3")
 
 
 def pattern_suite(name: str):
@@ -17,12 +17,14 @@ def pattern_suite(name: str):
         frozen_pattern_gain_suite,
         line_pattern_audit_suite,
         pattern_gain_layer_suite,
+        pattern_gain_segment_suite,
     )
     registry: dict[str, Callable] = {
         "default": default_suite,
         "frozen-pattern-gain": frozen_pattern_gain_suite,
         "line-pattern-audit": line_pattern_audit_suite,
         "pattern-gain-v2": pattern_gain_layer_suite,
+        "pattern-gain-v3": pattern_gain_segment_suite,
     }
     try:
         return registry[name]()

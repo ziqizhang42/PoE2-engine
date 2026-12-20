@@ -13,7 +13,7 @@
 
 namespace poe2::minimax::pattern_gain {
 
-inline constexpr std::size_t kScoringLineCount = 36;
+inline constexpr std::size_t kScoringLineCount = kPatternGainLineCount;
 inline constexpr std::size_t kMaximumLinesPerCell = 4;
 
 struct ScoringLine {

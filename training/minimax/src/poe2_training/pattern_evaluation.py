@@ -137,7 +137,7 @@ def _predict_layer(batch: NumpyFeatureBatch, features: dict[str, Any], model: di
              bias.shape == output.shape == (weights.shape[1],) and
              bool((scale > 0.0).all()),
              "pattern experiment layer dimensions are invalid")
-    inputs = (layer_inputs(batch) - center) / scale
+    inputs = (layer_inputs(batch, center.size) - center) / scale
     units = sum(gain_phase[:, knot, None] * (inputs @ weights[knot].T)
                 for knot in range(weights.shape[0]))
     return np.maximum(units + bias, 0.0) @ output
@@ -205,7 +205,7 @@ def _predict_quantized_model(batch: NumpyFeatureBatch,
         line_weights=np.ascontiguousarray(line_weights, dtype=np.int16),
         gain_weights=(np.ascontiguousarray(gain_weights, dtype=np.int16)
                       if gain_weights is not None else None),
-        layer=(quantized_layer(quantization, len(gain_knots))
+        layer=(quantized_layer(quantization, len(gain_knots), config.get("segment_inputs", 0))
                if gain_knots is not None else None),
     )
     _require(quantization.get("scale") == quantized.scale,

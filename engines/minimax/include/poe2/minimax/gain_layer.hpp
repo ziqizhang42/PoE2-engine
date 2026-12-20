@@ -26,7 +26,8 @@ using RankingFeatures = std::array<std::int16_t, kRankingFeatureCount>;
 // The layer's residual in the evaluation's fixed-point unit, for the side to move at `ply`.
 [[nodiscard]] std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply,
                                                const SquareGains& own, const SquareGains& opponent,
-                                               const GainSummaries& summaries) noexcept;
+                                               const GainSummaries& summaries,
+                                               const LinePatternCodes& patterns) noexcept;
 
 // The same values without vector instructions. Every build has these. Where a build's flags enable
 // SSE4.1, as the browser package's do, ranking_features and gain_layer_residual run the 128-bit
@@ -37,7 +38,8 @@ using RankingFeatures = std::array<std::int16_t, kRankingFeatureCount>;
 [[nodiscard]] std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
                                                         const SquareGains& own,
                                                         const SquareGains& opponent,
-                                                        const GainSummaries& summaries) noexcept;
+                                                        const GainSummaries& summaries,
+                                                        const LinePatternCodes& patterns) noexcept;
 
 // The same values with 128-bit vector instructions, written as x86 SSE4.1, which Emscripten turns
 // into WebAssembly's. Every Clang build for x86-64 has them, whatever its flags, so that tests can
@@ -50,7 +52,8 @@ using RankingFeatures = std::array<std::int16_t, kRankingFeatureCount>;
 [[nodiscard]] std::int64_t gain_layer_residual_128_bit(const GainLayerTables& layer, int ply,
                                                        const SquareGains& own,
                                                        const SquareGains& opponent,
-                                                       const GainSummaries& summaries) noexcept;
+                                                       const GainSummaries& summaries,
+                                                       const LinePatternCodes& patterns) noexcept;
 #endif
 
 // The ranking with 512-bit vector instructions, for tests. No search runs it: on the processor it

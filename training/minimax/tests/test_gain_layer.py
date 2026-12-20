@@ -1,4 +1,4 @@
-"""The layer of design pattern-gain-v2: its ranking features, net file, and training."""
+"""Gain layers in v2 and v3, from features through training to net files."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from poe2_training.net_file import (
     PARAMETER_COUNT,
     PATTERN_GAIN_DESIGN,
     PATTERN_GAIN_LAYER_DESIGN,
+    PATTERN_GAIN_SEGMENT_DESIGN,
     GainLayerParameters,
     NetFileError,
     decode_net,
@@ -31,6 +32,7 @@ from poe2_training.pattern_evaluation import run_pattern_evaluation
 from poe2_training.pattern_experiment import (
     frozen_pattern_gain_suite,
     pattern_gain_layer_suite,
+    pattern_gain_segment_suite,
     run_pattern_experiment,
 )
 from poe2_training.pattern_integration import _quantized_model
@@ -42,6 +44,7 @@ from poe2_training.quantization import (
     predict_layer_fixed,
     predict_quantized_fixed,
 )
+from poe2_training.segments import SEGMENT_NAMES, segment_counts
 from poe2_training.summaries import (
     GAIN_SUMMARY_NAMES,
     OCCUPIED_GAIN,
@@ -157,6 +160,15 @@ class LayerNetFileTest(unittest.TestCase):
         self.assertEqual(len(data) - len(encode_net(self.additive, {"name": "run9/g000"})),
                          3 * 4 + 80 * 4 + 2480 * 2 + 16 * 2)
 
+    def test_segment_layer_shape_and_reach_are_checked(self) -> None:
+        layer = replace(self.parameters.layer, with_segments=True)
+        with self.assertRaisesRegex(NetFileError, "layer weights must contain 6800 values"):
+            encode_net(replace(self.parameters, layer=layer), {"name": "x"})
+        wide = replace(layer, bias=(100_000_000,) * 80, output=(32767,) * 16,
+                       weights=((0,) * 31 + (32767,) * 54) * 80)
+        with self.assertRaisesRegex(NetFileError, "residual beyond"):
+            encode_net(replace(self.parameters, layer=wide), {"name": "x"})
+
     def test_layers_the_engine_cannot_evaluate_exactly_are_refused(self) -> None:
         layer = self.parameters.layer
         cases = (
@@ -183,8 +195,8 @@ class LayerTrainingTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
-    def _train(self, name: str, **options):
-        config = [replace(pattern_gain_layer_suite()[0], max_steps=300)]
+    def _train(self, name: str, suite=pattern_gain_layer_suite, **options):
+        config = [replace(suite()[0], max_steps=300)]
         with mock.patch("sys.stdout", io.StringIO()):
             return run_pattern_experiment(self.features, self.root / name,
                                           requested_device="cpu", seed=3, configs=config,
@@ -215,6 +227,45 @@ class LayerTrainingTest(unittest.TestCase):
                         expected = model[split]["overall"][metric]
                         self.assertAlmostEqual(other["models"][0][split]["overall"][metric],
                                                expected, delta=0.02 * expected)
+
+    def test_segments_split_at_opposing_stones_and_ignore_empty_spans(self) -> None:
+        with MappedFeatureDataset(self.features) as dataset:
+            batch = dataset.materialize("validation")
+        patterns = np.zeros_like(batch.line_patterns)
+        # X.X O .X. gives two mover spans. O also has a span of length two.
+        base = sum(3**n for n in range(2, 7))
+        for row, word in enumerate(("1012010", "0102101", "2021020")):
+            patterns[row, 0] = base + int(word, 3)
+        counts = segment_counts(replace(batch, line_patterns=patterns))
+        np.testing.assert_array_equal(counts[0], counts[1])
+        np.testing.assert_array_equal(counts[0, :27], counts[2, 27:])
+        np.testing.assert_array_equal(counts[0, 27:], counts[2, :27])
+        self.assertEqual({key: val for key, val in zip(SEGMENT_NAMES, counts[0], strict=True)
+                          if val}, {"own_span_3_stones_2": 1, "own_span_3_stones_1": 1,
+                                    "opponent_span_2_stones_1": 1})
+        self.assertEqual(counts[3:].sum(), 0)
+
+    def test_segment_layer_trains_evaluates_and_exports_as_v3(self) -> None:
+        for name, options in (("dense", {}), ("lookup", {"method": "lookup"}),
+                              ("pieces", {"piece_records": 173})):
+            with self.subTest(method=name):
+                report = self._train(name, pattern_gain_segment_suite, **options)
+                self.assertEqual(report["features"]["layer_names"],
+                                 [*GAIN_SUMMARY_NAMES, *RANKING_FEATURE_NAMES, *SEGMENT_NAMES])
+                model = _quantized_model(report["models"][0])
+                self.assertEqual(model.layer.weights.shape, (5, 16, 85))
+                if name == "dense":
+                    centers = report["features"]["layer_center"]
+                else:
+                    np.testing.assert_allclose(centers, report["features"]["layer_center"])
+        with mock.patch("sys.stdout", io.StringIO()):
+            run_pattern_evaluation(self.features, self.root / "lookup", self.root / "sealed")
+        data = export_net(self.root / "lookup", name="run3/g000",
+                          teacher="run2/g000", parent="run2/g000", created="2026-12-20")
+        net = decode_net(data)
+        self.assertEqual(net.design, PATTERN_GAIN_SEGMENT_DESIGN)
+        self.assertEqual(net.parameters.parameter_count, 12189)
+        self.assertEqual(encode_net(net.parameters, net.metadata), data)
 
     def test_the_trained_net_evaluates_and_exports_as_pattern_gain_v2(self) -> None:
         report = self._train("training", method="lookup")
@@ -294,7 +345,11 @@ class LayerSuiteTest(unittest.TestCase):
         self.assertEqual((layer["name"], layer["layer_units"], layer["layer_learning_rate"],
                           layer["max_steps"]),
                          ("pattern_gain_v2_layer_16_huber8", 16, 0.005, 4000))
-        self.assertEqual(ENGINE_SUITE_NAMES, ("frozen-pattern-gain", "pattern-gain-v2"))
+        self.assertEqual(ENGINE_SUITE_NAMES, ("frozen-pattern-gain", "pattern-gain-v2",
+                                              "pattern-gain-v3"))
+        v3 = asdict(pattern_suite("pattern-gain-v3")[0])
+        self.assertEqual(v3, {**layer, "name": "pattern_gain_v3_segments_layer_16_huber8",
+                              "segment_inputs": 54})
 
     def test_the_memory_estimate_covers_a_measured_training_with_the_layer(self) -> None:
         needed = training_estimate("lookup", 223_412, 39_941, with_layer=True)

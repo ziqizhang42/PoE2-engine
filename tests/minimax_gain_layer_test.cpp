@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -21,7 +22,9 @@ using poe2::minimax::kGainLayerInputBounds;
 using poe2::minimax::kGainLayerInputCount;
 using poe2::minimax::kGainLayerUnitCount;
 using poe2::minimax::kPatternGainFeatureCount;
+using poe2::minimax::LinePatternCodes;
 using poe2::minimax::RankingFeatures;
+using SegmentCounts = std::array<int, poe2::minimax::kSegmentFeatureCount>;
 using poe2::minimax::SquareGains;
 
 constexpr std::array<int, 5> kKnots{0, 12, 24, 36, 49};
@@ -63,7 +66,8 @@ constexpr std::array<std::size_t, 3> kDepths{4, 6, 8};
 // The layer's residual as docs/nets.md states it, from the stored parameters.
 [[nodiscard]] std::int64_t specified_residual(const GainLayerParameters& layer, int ply,
                                               const GainSummaries& summaries,
-                                              const RankingFeatures& ranking) {
+                                              const RankingFeatures& ranking,
+                                              const SegmentCounts& segments = {}) {
   std::size_t upper = 1;
   while (ply > kKnots.at(upper)) {
     ++upper;
@@ -78,12 +82,14 @@ constexpr std::array<std::size_t, 3> kDepths{4, 6, 8};
     const std::size_t lower_row = (upper - 1) * kGainLayerUnitCount + unit;
     const std::size_t upper_row = upper * kGainLayerUnitCount + unit;
     std::int64_t sum = at_ply(layer.bias.at(lower_row), layer.bias.at(upper_row));
-    for (std::size_t input = 0; input < kGainLayerInputCount; ++input) {
-      const std::int64_t value = input < kPatternGainFeatureCount
-                                     ? summaries.at(input)
-                                     : ranking.at(input - kPatternGainFeatureCount);
-      sum += at_ply(layer.weights.at(lower_row * kGainLayerInputCount + input),
-                    layer.weights.at(upper_row * kGainLayerInputCount + input)) *
+    const std::size_t stride = layer.input_count();
+    for (std::size_t input = 0; input < stride; ++input) {
+      const std::int64_t value = input < kPatternGainFeatureCount ? summaries.at(input)
+                                 : input < kGainLayerInputCount
+                                     ? ranking.at(input - kPatternGainFeatureCount)
+                                     : segments.at(input - kGainLayerInputCount);
+      sum += at_ply(layer.weights.at(lower_row * stride + input),
+                    layer.weights.at(upper_row * stride + input)) *
              value;
     }
     total += std::max<std::int64_t>(sum, 0) * layer.output.at(unit);
@@ -143,8 +149,8 @@ struct Gains {
   poe2::minimax::PatternGainParameters parameters =
       poe2::minimax::load_net_file(reference)->parameters();
   parameters.layer = layer;
-  return poe2::minimax::parse_net(poe2::minimax::serialize_net(
-      poe2::minimax::kPatternGainLayerDesign, {{"name", "test/layer"}}, parameters));
+  return poe2::minimax::parse_net(
+      poe2::minimax::serialize_net(parameters.design(), {{"name", "test/layer"}}, parameters));
 }
 
 // Every implementation of the ranking features this build has and its processor can run.
@@ -163,15 +169,16 @@ void require_ranking(const Gains& gains, const RankingFeatures& expected) {
 
 // Every implementation of the residual this build has and its processor can run.
 void require_residual(const poe2::minimax::GainLayerTables& layer, int ply, const Gains& gains,
-                      const GainSummaries& summaries, std::int64_t expected) {
-  REQUIRE(poe2::minimax::gain_layer_residual(layer, ply, gains.own, gains.opponent, summaries) ==
-          expected);
+                      const GainSummaries& summaries, std::int64_t expected,
+                      const LinePatternCodes& patterns = {}) {
+  REQUIRE(poe2::minimax::gain_layer_residual(layer, ply, gains.own, gains.opponent, summaries,
+                                             patterns) == expected);
   REQUIRE(poe2::minimax::gain_layer_residual_portable(layer, ply, gains.own, gains.opponent,
-                                                      summaries) == expected);
+                                                      summaries, patterns) == expected);
 #if defined(POE2_GAIN_LAYER_128_BIT)
   if (poe2::minimax::can_run_128_bit_gain_layer()) {
     REQUIRE(poe2::minimax::gain_layer_residual_128_bit(layer, ply, gains.own, gains.opponent,
-                                                       summaries) == expected);
+                                                       summaries, patterns) == expected);
   }
 #endif
 }
@@ -298,5 +305,68 @@ TEST_CASE("every implementation agrees at the largest inputs", "[minimax][gain-l
     require_ranking(gains, ranking);
     require_residual(layer, ply, gains, summaries,
                      specified_residual(parameters, ply, summaries, ranking));
+  }
+}
+
+// An independent reading of a ternary pattern, counting the spans between blockers.
+static void count_segments(int raw, SegmentCounts& counts) {
+  int length = 2;
+  int codes = 9;
+  while (raw >= codes) {
+    raw -= codes;
+    ++length;
+    codes *= 3;
+  }
+  std::string line;
+  for (int i = 0; i < length; ++i) {
+    line.push_back(static_cast<char>('0' + raw % 3));
+    raw /= 3;
+  }
+  for (const char own : {'1', '2'}) {
+    const char other = own == '1' ? '2' : '1';
+    std::size_t start = 0;
+    while (start < line.size()) {
+      const auto end = line.find(other, start);
+      const auto span = line.substr(start, end - start);
+      const auto stones = std::ranges::count(span, own);
+      if (span.size() >= 2 && stones > 0) {
+        std::size_t bin = own == '1' ? 0 : 27;
+        for (std::size_t n = 2; n < span.size(); ++n) {
+          bin += n;
+        }
+        ++counts.at(bin + stones - 1);
+      }
+      start += span.size() + 1;
+    }
+  }
+}
+
+TEST_CASE("projected segments match direct counts at every ply", "[minimax][gain-layer]") {
+  std::mt19937 generator{20261220};  // NOLINT(bugprone-random-generator-seed)
+  auto parameters = random_layer(generator, 200'000, 4'000, 9'000);
+  parameters.weights.resize(GainLayerParameters::kRows * poe2::minimax::kSegmentLayerInputCount);
+  std::ranges::generate(parameters.weights, [&] {
+    return static_cast<std::int16_t>(std::uniform_int_distribution<int>{-4000, 4000}(generator));
+  });
+  const auto net = net_with(parameters);
+  const auto& layer = net->pattern_gain().layer;
+  REQUIRE(layer.segments != nullptr);
+  REQUIRE(layer.segments->rows.front().size() == 411);
+  LinePatternCodes patterns{};
+  for (int ply = 0; ply < 50; ++ply) {
+    for (std::size_t first = 0; first < poe2::minimax::kPatternGainRawPatternCount;
+         first += patterns.size()) {
+      SegmentCounts counts{};
+      for (std::size_t i = 0; i < patterns.size(); ++i) {
+        patterns[i] = static_cast<std::uint16_t>(first + i);
+        count_segments(patterns[i], counts);
+      }
+      const auto gains = random_gains(generator, 70, first == 0 ? 255 : 40);
+      const auto summaries = random_summaries(generator, false);
+      const auto expected = specified_residual(
+          parameters, ply, summaries, specified_ranking(gains.own, gains.opponent), counts);
+      CAPTURE(ply, first);
+      require_residual(layer, ply, gains, summaries, expected, patterns);
+    }
   }
 }

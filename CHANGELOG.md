@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Minimax can train and load `pattern-gain-v3` nets. The evaluator counts
+open segments for each player and adds their contributions to the same
+16 units as in v2. Native and browser engines precompute those contributions
+when loading a v3 net. Training can verify the teacher of an imported
+feature dataset against an archived net.
+
 Minimax now gives priority to squares that can build or block long
 lines. Timed and node-limited searches, including teacher searches,
 try up to four replies with one ply left and eight with two. Explicit

@@ -155,7 +155,7 @@ POE2_EVALUATION_PART std::int64_t gain_residual(
   return rounded_divide(numerator, knots.right - knots.left);
 }
 
-// Everything a net of either design adds to the closure value but the layer.
+// Everything a net of any design adds to the closure value but the layer.
 POE2_EVALUATION_PART std::int64_t additive_value(const Position& position,
                                                  const EvaluationInputs& inputs,
                                                  const PatternGainTables& tables,
@@ -178,10 +178,11 @@ POE2_EVALUATION_PART std::int64_t additive_value(const Position& position,
     const PatternGainTables& tables) noexcept {
   const GainEvaluation gains = evaluate_gains(position, legal_moves, empty_count, inputs.gains);
   const Player player = position.side_to_move();
-  return fixed_evaluation(
-      additive_value(position, inputs, tables, gains) +
-      gain_layer_residual(tables.layer, position.ply(), inputs.gains.gains(player),
-                          inputs.gains.gains(opponent(player)), gains.features));
+  return fixed_evaluation(additive_value(position, inputs, tables, gains) +
+                          gain_layer_residual(tables.layer, position.ply(),
+                                              inputs.gains.gains(player),
+                                              inputs.gains.gains(opponent(player)), gains.features,
+                                              inputs.patterns.seen_by(player)));
 }
 
 }  // namespace

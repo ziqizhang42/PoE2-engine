@@ -107,7 +107,7 @@ suite = "default"
 
 See the checked-in recipes for all source, labeling, and feature tuning fields.
 
-An imported dataset points to one completed feature artifact. Its binary and manifest digests are pinned on first use; source and partial label imports are unsupported.
+An imported dataset points to one completed feature artifact. Its binary and manifest digests are pinned on first use. If the labels came from a net, name its archived entry in `[models]` with `teacher`. The workflow checks that identity against the feature manifest, includes it in the import fingerprint and records the primary teacher in the exported net. Imports without a teacher keep their original fingerprints. Source and partial label imports are unsupported.
 
 ```toml
 [datasets.existing]
@@ -247,9 +247,9 @@ A model ID names a model archived under `models/`. Loading the recipe requires t
 
 An archived `[models]` entry that shares an iteration's name must be the model that iteration produced. The workflow checks this once the iteration's candidate exists: when a run or `validate` starts, and before the entry is used as a teacher or gate base.
 
-Baseline training uses `type = "baseline"` and accepts `device`, `seed`, `close_margin`, and `ridge_lambdas`. Pattern suites are `default`, `frozen-pattern-gain`, `line-pattern-audit`, and `pattern-gain-v2`.
+Baseline training uses `type = "baseline"` and accepts `device`, `seed`, `close_margin`, and `ridge_lambdas`. Pattern suites are `default`, `frozen-pattern-gain`, `line-pattern-audit`, `pattern-gain-v2` and `pattern-gain-v3`.
 
-Iteration dependencies enforce ordering and authentication only; they never copy a selected model or settings into a later iteration. The exploratory suites report their own validation winner, while `frozen-pattern-gain` and `pattern-gain-v2` each always train the one model of an engine design (`pattern-gain-v1` and `pattern-gain-v2`, [nets.md](nets.md#designs)). A recipe containing both roles is therefore a reproducibility and audit pipeline, not an automatic nested model-selection pipeline.
+Iteration dependencies enforce ordering and authentication only; they never copy a selected model or settings into a later iteration. The exploratory suites report their own validation winner, while `frozen-pattern-gain`, `pattern-gain-v2` and `pattern-gain-v3` each always train the one model of an engine design (`pattern-gain-v1` through `pattern-gain-v3`, [nets.md](nets.md#designs)). A recipe containing both roles is therefore a reproducibility and audit pipeline, not an automatic nested model-selection pipeline.
 
 ### Training data
 
@@ -387,16 +387,18 @@ A comparison is its own stage. Its fingerprint covers its match settings and bot
 
 ### Optional pattern stages
 
-Sealed evaluation can exclude positions found in other named datasets:
-
 The `pattern-gain-v2` suite trains the frozen model and a layer of 16 units together ([nets.md](nets.md#the-layer-of-pattern-gain-v2)). The layer reads 31 inputs, the 19 gain summaries and 12 ranking features, standardized on the train records; its weights have the five gain knots, and each unit has one bias. The tables start as in the frozen suite, the layer's input weights start random (drawn on the host from the training seed, so the start does not depend on the device), and its output weights start at zero, so the first step is the frozen model. Adam steps the tables at 0.05 and the layer at 0.005, the L2 term also covers the layer, and training runs for up to 4,000 steps under the same evaluation schedule and early stopping. Export folds the standardization into per-knot biases and weights and rounds them to the design's scales; the report's quantized metrics and the candidate's parity check use those integers. All three methods train it. On `run1`'s g002 data (223,412 train records) with `method = "lookup"`, it took one minute, 2.4 GiB of host and 0.4 GiB of GPU memory, and reached a validation MAE of 3.080 against the frozen model's 3.463; the validation error stopped falling near step 2,000.
+
+The `pattern-gain-v3` suite uses the same settings and adds [54 segment counts](nets.md#the-segment-inputs-of-pattern-gain-v3) to the layer. [run3](../training/minimax/recipes/run3.toml) imports the two feature artifacts used by `run2/g001`, with the same seed, split exclusions and replay weight of 0.2. The new architecture starts at `run3/g000`. It plays `run2/g000` on a single build, from paired openings in `holdout-v3` at 7 points.
+
+Sealed evaluation can exclude positions found in other named datasets.
 
 ```toml
 [iterations.sealed_evaluation]
 exclude_datasets = ["development"]
 ```
 
-The `frozen-pattern-gain` and `pattern-gain-v2` suites can export and validate a candidate:
+The `frozen-pattern-gain`, `pattern-gain-v2` and `pattern-gain-v3` suites can export and validate a candidate:
 
 ```toml
 [iterations.candidate_validation]
@@ -409,7 +411,7 @@ search_positions = 32
 search_movetime_ms = 100
 ```
 
-Candidate validation exports the selected model as a net file, `candidate/net.poe2net` ([nets.md](nets.md)), named `<run>/<iteration>` and recording its teacher, parent, training date, corpus, and the digests of its training report and features. It builds the inference tool and engine once in the run's shared build, checks Python/C++ and D4 parity with the inference tool loading the net, benchmarks search with the engine loading it, and records digests, logs, resources, and separate float and exported-quantized metrics. The candidate's model ID is `candidate-sha256-<net file SHA-256>`. Both suites fix their quantization at the engine's scale-32 contract before sealed evaluation, and `pattern-gain-v2` stores its layer at the scales its design fixes. A candidate validated before nets were files holds the C++ header and private build it was validated with, and still authenticates.
+Candidate validation exports the selected model as a net file, `candidate/net.poe2net` ([nets.md](nets.md)), named `<run>/<iteration>` and recording its teacher, parent, training date, corpus, and the digests of its training report and features. It builds the inference tool and engine once in the run's shared build, checks Python/C++ and D4 parity with the inference tool loading the net, benchmarks search with the engine loading it, and records digests, logs, resources, and separate float and exported-quantized metrics. The candidate's model ID is `candidate-sha256-<net file SHA-256>`. All three suites fix quantization at the engine's scale-32 contract before sealed evaluation. V2 and v3 store the layer at the same fixed scales. A candidate validated before nets were files holds the C++ header and private build it was validated with, and still authenticates.
 
 A promotable candidate can be gated against an existing engine build:
 

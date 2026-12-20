@@ -619,14 +619,14 @@ def recorded_teacher(search: dict[str, Any], label: str) -> str | None:
     return f"candidate-sha256-{digest}" if net is None else f"net-sha256-{digest}"
 
 
-def _teacher_matches(recorded: str | None, dataset: ManagedDatasetConfig) -> bool:
+def _teacher_matches(recorded: str | None, dataset: DatasetConfig) -> bool:
     teacher = dataset.teacher
     if teacher is None or recorded is None:
         return teacher is None and recorded is None
     return recorded in {_expected_teacher(dataset), f"net-sha256-{teacher.net_sha256}"}
 
 
-def _expected_teacher(dataset: ManagedDatasetConfig) -> str | None:
+def _expected_teacher(dataset: DatasetConfig) -> str | None:
     teacher = dataset.teacher
     if teacher is None:
         return None
@@ -745,7 +745,7 @@ def authenticate_features(dataset: DatasetConfig, *, require_clean: bool = True)
     label_search = artifact.manifest.get("inputs", {}).get("label_search")
     _require(isinstance(label_search, dict), "feature manifest has no label search record")
     teacher = recorded_teacher(label_search, "feature artifact")
-    if isinstance(dataset, ManagedDatasetConfig):
+    if isinstance(dataset, ManagedDatasetConfig) or dataset.teacher is not None:
         _require(_teacher_matches(teacher, dataset),
                  "feature artifact teacher differs from configuration")
         teacher = _expected_teacher(dataset)

@@ -21,6 +21,7 @@ from .net_file import (
 from .pattern_experiment import (
     ENGINE_MODEL_IDS,
     PATTERN_GAIN_LAYER_MODEL_ID,
+    PATTERN_GAIN_SEGMENT_MODEL_ID,
     open_pattern_report,
 )
 from .quantization import LAYER_QUANTIZATION
@@ -40,16 +41,16 @@ def _flatten(rows: Any, label: str) -> tuple[int, ...]:
     return tuple(value for row in rows for value in row)
 
 
-def _layer_parameters(layer: Any) -> GainLayerParameters:
+def _layer_parameters(layer: Any, *, with_segments: bool) -> GainLayerParameters:
     _require(isinstance(layer, dict) and layer.get("definition") == LAYER_QUANTIZATION,
-             "the model's layer is missing or not quantized as design pattern-gain-v2 stores it")
+             "the model's layer is missing or not quantized in the supported form")
     output = layer.get("output")
     _require(isinstance(output, list), "quantized layer output weights must be a list")
     return GainLayerParameters(
         bias=_flatten(layer.get("bias"), "layer biases"),
         weights=_flatten(list(_flatten(layer.get("weights"), "layer weights")),
                          "layer weights"),
-        output=tuple(output))
+        output=tuple(output), with_segments=with_segments)
 
 
 def selected_parameters(report: dict[str, Any]) -> PatternGainParameters:
@@ -73,14 +74,16 @@ def selected_parameters(report: dict[str, Any]) -> PatternGainParameters:
              "the model's quantization differs from the pattern-gain designs")
     intercept = quantized.get("intercept")
     _require(isinstance(intercept, list), "quantized intercepts must be a list")
-    with_layer = selected == PATTERN_GAIN_LAYER_MODEL_ID
+    with_segments = selected == PATTERN_GAIN_SEGMENT_MODEL_ID
+    with_layer = selected == PATTERN_GAIN_LAYER_MODEL_ID or with_segments
     _require(with_layer or "layer" not in quantized,
              "a model of design pattern-gain-v1 has a layer")
     return PatternGainParameters(
         line_knots=LINE_KNOTS, gain_knots=GAIN_KNOTS, intercept=tuple(intercept),
         line_weights=_flatten(quantized.get("line_weights"), "line weights"),
         gain_weights=_flatten(quantized.get("gain_weights"), "gain weights"),
-        layer=_layer_parameters(quantized.get("layer")) if with_layer else None)
+        layer=(_layer_parameters(quantized.get("layer"), with_segments=with_segments)
+               if with_layer else None))
 
 
 def export_net(experiment: Path, *, name: str, teacher: str, created: str,

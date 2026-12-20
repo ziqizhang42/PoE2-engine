@@ -26,7 +26,12 @@ inline constexpr std::string_view kPatternGainDesign = "pattern-gain-v1";
 // pattern-gain-v1 plus a layer of units over the gain summaries and the ranking features.
 inline constexpr std::string_view kPatternGainLayerDesign = "pattern-gain-v2";
 
+// v3 also feeds both sides' unblocked segment counts into the same layer.
+inline constexpr std::string_view kPatternGainSegmentDesign = "pattern-gain-v3";
+
 inline constexpr std::size_t kPatternGainPlyCount = 50;
+inline constexpr std::size_t kPatternGainLineCount = 36;
+using LinePatternCodes = std::array<std::uint16_t, kPatternGainLineCount>;
 inline constexpr std::size_t kPatternGainLineKnotCount = 3;
 inline constexpr std::size_t kPatternGainOrbitCount = 1716;
 inline constexpr std::size_t kPatternGainKnotCount = 5;
@@ -43,6 +48,11 @@ inline constexpr std::size_t kGainLayerUnitCount = 16;
 inline constexpr std::size_t kRankingFeatureCount = 12;
 // The layer reads the gain summaries, then the ranking features.
 inline constexpr std::size_t kGainLayerInputCount = kPatternGainFeatureCount + kRankingFeatureCount;
+inline constexpr std::size_t kSegmentFeatureCount = 54;
+inline constexpr std::size_t kSegmentLayerInputCount = kGainLayerInputCount + kSegmentFeatureCount;
+// No line of length at most seven can contain three disjoint spans of length two
+// separated by opposing stones. There are 36 scoring lines.
+inline constexpr int kSegmentCountBound = 2 * kPatternGainLineCount;
 // A layer weight or bias counts 2^-10, and an output weight 2^-12.
 inline constexpr int kGainLayerWeightBits = 10;
 inline constexpr int kGainLayerOutputBits = 12;
@@ -72,6 +82,14 @@ struct GainLayerTables {
                          kPatternGainPlyCount> weights{};
   alignas(64) std::array<UnitValues, kPatternGainPlyCount> bias{};
   alignas(64) UnitValues output{};
+
+  // V3 only. Patterns with the same segment counts share one row of
+  // precomputed contributions per ply, before activation.
+  struct SegmentTable {
+    std::array<std::uint16_t, kPatternGainRawPatternCount> index{};
+    std::array<std::vector<UnitValues>, kPatternGainPlyCount> rows;
+  };
+  std::unique_ptr<SegmentTable> segments;
 };
 
 // The evaluator's lookup layout. A net fills it once when loaded; search reads it unchanged.
@@ -89,14 +107,21 @@ struct PatternGainTables {
   GainLayerTables layer;
 };
 
-// The layer of design pattern-gain-v2 at the five gain knots.
+// The layer at the five gain knots, in file order.
 struct GainLayerParameters {
   // Knot-major: bias [knot * kGainLayerUnitCount + unit].
   std::array<std::int32_t, kPatternGainKnotCount * kGainLayerUnitCount> bias{};
-  // weight [(knot * kGainLayerUnitCount + unit) * kGainLayerInputCount + input].
-  std::array<std::int16_t, kPatternGainKnotCount * kGainLayerUnitCount * kGainLayerInputCount>
-      weights{};
+  // Each knot and unit has a row of 31 (v2) or 85 (v3) input weights.
+  static constexpr std::size_t kRows = kPatternGainKnotCount * kGainLayerUnitCount;
+  std::vector<std::int16_t> weights = std::vector<std::int16_t>(kRows * kGainLayerInputCount);
   std::array<std::int16_t, kGainLayerUnitCount> output{};
+
+  [[nodiscard]] bool has_segments() const noexcept {
+    return weights.size() == kRows * kSegmentLayerInputCount;
+  }
+  [[nodiscard]] std::size_t input_count() const noexcept {
+    return has_segments() ? kSegmentLayerInputCount : kGainLayerInputCount;
+  }
 
   friend bool operator==(const GainLayerParameters&, const GainLayerParameters&) = default;
 };
@@ -109,8 +134,15 @@ struct PatternGainParameters {
   std::array<std::int16_t, kPatternGainLineKnotCount * kPatternGainOrbitCount> line_weights{};
   // Knot-major: weight [knot * kPatternGainFeatureCount + feature].
   std::array<std::int16_t, kPatternGainKnotCount * kPatternGainFeatureCount> gain_weights{};
-  // Present in design pattern-gain-v2 only.
+  // Present in v2 and v3.
   std::optional<GainLayerParameters> layer;
+
+  [[nodiscard]] std::string_view design() const noexcept {
+    if (!layer) {
+      return kPatternGainDesign;
+    }
+    return layer->has_segments() ? kPatternGainSegmentDesign : kPatternGainLayerDesign;
+  }
 };
 
 using NetMetadata = std::vector<std::pair<std::string, std::string>>;
@@ -119,9 +151,7 @@ class Net final {
  public:
   Net(std::string sha256, NetMetadata metadata, const PatternGainParameters& parameters);
 
-  [[nodiscard]] std::string_view design() const noexcept {
-    return parameters_.layer.has_value() ? kPatternGainLayerDesign : kPatternGainDesign;
-  }
+  [[nodiscard]] std::string_view design() const noexcept { return parameters_.design(); }
   [[nodiscard]] std::string_view sha256() const noexcept { return sha256_; }
   // The first 12 hex digits of the identity hash: the file hash, or for a net converted from a
   // C++ header the header's hash recorded as `header_sha256`, which earlier records used.

@@ -53,7 +53,7 @@ class MoveGains final {
 // opponent's digit two.
 class LinePatterns final {
  public:
-  using Patterns = std::array<std::uint16_t, pattern_gain::kScoringLineCount>;
+  using Patterns = LinePatternCodes;
 
   void reset(const Position& position) noexcept;
   void advance(const LinePatterns& parent, Player mover, int move_index) noexcept;

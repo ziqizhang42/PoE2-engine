@@ -465,7 +465,8 @@ inline void multiply_add(std::array<__m128i, 4>& sums, const GainLayerTables::Pa
 [[nodiscard]] inline std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply,
                                                       const SquareGains& own,
                                                       const SquareGains& opponent,
-                                                      const GainSummaries& summaries) noexcept {
+                                                      const GainSummaries& summaries,
+                                                      const LinePatternCodes& patterns) noexcept {
   static_assert(kRankingPairs == 6);
   // The ranking is the longest chain of the evaluation, so it starts first.
   __m128i swings = _mm_setzero_si128();
@@ -499,6 +500,18 @@ inline void multiply_add(std::array<__m128i, 4>& sums, const GainLayerTables::Pa
 #pragma clang loop unroll(disable)
   for (std::size_t pair = 0; pair < rows.size(); ++pair) {
     multiply_add(unit_sums, rows[pair], _mm_set1_epi32(pairs[pair]));
+  }
+  if (layer.segments) {
+    const auto& projected = layer.segments->rows[ply];
+#pragma clang loop unroll(disable)
+    for (const auto pattern : patterns) {
+      const auto& values = projected[layer.segments->index[pattern]];
+      for (std::size_t quarter = 0; quarter < unit_sums.size(); ++quarter) {
+        const auto part =
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(values.data() + 4 * quarter));
+        unit_sums[quarter] = _mm_add_epi32(unit_sums[quarter], part);
+      }
+    }
   }
   return residual_of(weighted_units(unit_sums, layer.output));
 }
@@ -578,7 +591,8 @@ RankingFeatures ranking_features(const SquareGains& own, const SquareGains& oppo
 
 std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
                                           const SquareGains& own, const SquareGains& opponent,
-                                          const GainSummaries& summaries) noexcept {
+                                          const GainSummaries& summaries,
+                                          const LinePatternCodes& patterns) noexcept {
   const RankingFeatures ranking = ranking_features_portable(own, opponent);
   std::array<std::int32_t, 2 * (kGainPairs + kRankingPairs)> inputs{};
   for (std::size_t feature = 0; feature < summaries.size(); ++feature) {
@@ -594,6 +608,15 @@ std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
           rows[pair][2 * unit] * inputs[2 * pair] + rows[pair][2 * unit + 1] * inputs[2 * pair + 1];
     }
   }
+  if (layer.segments) {
+    const auto& projected = layer.segments->rows[ply];
+    for (const auto pattern : patterns) {
+      const auto& values = projected[layer.segments->index[pattern]];
+      for (std::size_t unit = 0; unit < sums.size(); ++unit) {
+        sums[unit] += values[unit];
+      }
+    }
+  }
   std::int64_t weighted = 0;
   for (std::size_t unit = 0; unit < sums.size(); ++unit) {
     weighted += std::int64_t{std::max(sums[unit], 0)} * layer.output[unit];
@@ -602,23 +625,31 @@ std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
 }
 
 std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply, const SquareGains& own,
-                                 const SquareGains& opponent,
-                                 const GainSummaries& summaries) noexcept {
+                                 const SquareGains& opponent, const GainSummaries& summaries,
+                                 const LinePatternCodes& patterns) noexcept {
 #if defined(POE2_GAIN_LAYER_512_BIT)
   // The ranking is the longest chain of the evaluation, so it starts first.
   const __m256i pairs = ranking_pairs_for_sums(own, opponent);
   const auto& rows = layer.weights[static_cast<std::size_t>(ply)];
   // NOLINTBEGIN(portability-simd-intrinsics)
-  const __m512i sums = _mm512_add_epi32(
+  __m512i sums = _mm512_add_epi32(
       _mm512_add_epi32(_mm512_load_si512(layer.bias[static_cast<std::size_t>(ply)].data()),
                        gain_pair_sums(rows.data(), summaries)),
       ranking_pair_sums(rows.data() + kGainPairs, pairs));
+  if (layer.segments) {
+    const auto& projected = layer.segments->rows[ply];
+#pragma clang loop unroll(full)
+    for (const auto pattern : patterns) {
+      sums = _mm512_add_epi32(sums,
+                              _mm512_loadu_si512(projected[layer.segments->index[pattern]].data()));
+    }
+  }
   // NOLINTEND(portability-simd-intrinsics)
   return residual_of(weighted_units(sums, layer.output));
 #elif defined(__SSE4_1__)
-  return vectors128::gain_layer_residual(layer, ply, own, opponent, summaries);
+  return vectors128::gain_layer_residual(layer, ply, own, opponent, summaries, patterns);
 #else
-  return gain_layer_residual_portable(layer, ply, own, opponent, summaries);
+  return gain_layer_residual_portable(layer, ply, own, opponent, summaries, patterns);
 #endif
 }
 
@@ -650,8 +681,9 @@ RankingFeatures ranking_features_128_bit(const SquareGains& own,
 
 std::int64_t gain_layer_residual_128_bit(const GainLayerTables& layer, int ply,
                                          const SquareGains& own, const SquareGains& opponent,
-                                         const GainSummaries& summaries) noexcept {
-  return vectors128::gain_layer_residual(layer, ply, own, opponent, summaries);
+                                         const GainSummaries& summaries,
+                                         const LinePatternCodes& patterns) noexcept {
+  return vectors128::gain_layer_residual(layer, ply, own, opponent, summaries, patterns);
 }
 #endif
 
