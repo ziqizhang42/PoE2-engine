@@ -11,7 +11,7 @@ build_preset = "release"
 run1-g002 = "candidate-sha256-232a3cc37caf08d073f213fe138dfa3d354959fba071d542d30c03231d177e08"
 
 # Settings every generation shares; a generation's own tables override them key by key.
-# A generation is 640,000 positions, twice run1's.
+# The first generation has 640,000 positions, twice run1's.
 [defaults.source]
 trajectories = 80000
 samples_per_trajectory = 8
@@ -65,3 +65,29 @@ go_movetime_ms = 100
 name = "g000"
 parent = "run1-g002"
 seed = 20261121
+
+# Give the new teacher 128,000 fresh positions. Its labels have five times
+# the weight of a reused g000 training label. The new positions take
+# precedence over old duplicates, including in the validation and test sets.
+[[generations]]
+name = "g001"
+parent = "g000"
+seed = 20261220
+
+[generations.source]
+trajectories = 16000
+shards = 64
+
+[generations.labels]
+nodes = 1000000
+
+[generations.training]
+window = 2
+age_weight = 0.2
+
+[generations.candidate_validation]
+opening_book = "eval/openings/development-v3.txt"
+
+[generations.engine_gate]
+opening_book = "eval/openings/holdout-v3.txt"
+handicap_half_points = 14
