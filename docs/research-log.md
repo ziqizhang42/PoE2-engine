@@ -4,6 +4,164 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — how much stronger is the complete v5 candidate?
+
+The complete candidate gained **+31.8 normalized Elo** against the starting
+engine at 100 ms per move on development-v3 at 7 points. Measure the
+combination directly because the two winning holdout-v3 gates stopped
+early and used different baselines. They estimated +36.9 for the settings
+on v4 and +49.7 for changing the net under those settings.
+
+Use the archived `mcts12/g000` on its gate build `000453-e7d50363aef7`
+with the new defaults (temperature 1.25, first-play reduction 0.3). The
+starting executable `000440-f53165cf88de` matches the code at `2fd86e4`.
+It has the graph optimizations, penalized root choice, `mcts9/g000`,
+temperature 1 and reduction 0.2. For the net alone use the same gate build
+and new defaults on both sides. For the settings alone use that build and
+`mcts12/g000` on both sides, specifying both pairs of settings explicitly.
+
+**Fixed length.** Play all 4,022 openings in both colors in the same
+shuffled order (seed 2026121968). Each match used 8,044 games, one
+thread, 256 MiB, reuse on and six workers. All games finished normally.
+Every final score agreed with the reconstructed board. These are
+descriptive checks on a book used during development. Each interval is the
+runner's paired 95% confidence sequence. The matches share openings.
+
+| Change at 100 ms | W–L–D | Score | Paired 95% sequence | Normalized Elo |
+|---|---:|---:|---:|---:|
+| Both vs starting engine | 3,000–2,828–2,216 | **51.07%** | 50.66–51.50% | **+31.8** |
+| Net alone at new settings | 2,935–2,868–2,241 | 50.42% | 50.02–50.82% | +13.0 |
+| Settings alone on v5 | 2,924–2,829–2,291 | 50.59% | 50.31–50.89% | +24.5 |
+
+The combination won 284 opening pairs, split 3,618 and lost 120.
+It scored above 50% at all seven opening lengths. For the six lengths
+from 4 to 14 plies with 660 pairs each, scores ranged from 50.49% to
+51.52%. The net alone was close to even after 12 or 14 opening plies.
+Treat the breakdown by length as exploratory. The settings chosen on v4
+also helped the new net. Keep them for both residual policies. These
+head-to-head estimates have different baselines and do not add up to a
+total gain.
+
+**Other time limits.** Compare the complete candidate to the starting
+engine on the first 1,000 pairs from that shuffle at three move times.
+Reuse the original games for the middle row. The results support a gain
+at both shorter and longer times, with too little precision to rank the
+size of the gains.
+
+| Time per move | W–L–D | Score | Paired 95% sequence | Normalized Elo |
+|---|---:|---:|---:|---:|
+| 20 ms | 764–713–523 | 51.28% | 50.40–52.20% | +34.2 |
+| 100 ms, same subset | 745–719–536 | 50.65% | 49.88–51.43% | +20.3 |
+| 500 ms | 756–721–523 | 50.88% | 50.28–51.57% | +32.5 |
+
+**Native cost.** On the same 24 development-v3 openings as in the
+settings test, the median across nine rounds of fresh 100 ms searches
+at 7 points on one thread and 256 MiB was 82,555 simulations for the
+starting engine, 78,075 for the new search with `mcts9/g000` and 75,232
+with `mcts12/g000`. The last is 3.6% below the tuned v4 and 8.9% below
+the starting engine. All the timed games above include that cost.
+
+**Browser checks.** Using the archived file explicitly with a local
+development package based on 0.23.0, Chromium 151, Firefox 153 and WebKit
+26.5 each matched all 194 native searches. Compare move, principal
+variation, visits, both depths and win rate to four decimals. This
+includes 96 continuations from 4k to 16k and a search to 800k requiring
+pruning at 64 MiB. The training workflow authenticated the recorded
+winner and previewed the browser entry. No installation was applied.
+
+**Browser cost.** With that package in Chromium 151 on one thread, time
+the same 24 openings used natively, with a fresh tree for each search.
+Take the median of nine rounds of 100 ms per position, rotating player
+order. For the control, add the v5 layer with all 528 parameters zero
+to `mcts9/g000`. It reproduced every v4 result at 40,000 visits on all
+24 positions at each tree size.
+
+| Visits per 100 ms | Tuned v4 | Zero layer | Trained v5 | v5 vs tuned v4 |
+|---|---:|---:|---:|---:|
+| 64 MiB | 55,749 | 47,069 | 48,312 | −13.3% |
+| 256 MiB | 55,248 | 46,624 | 47,736 | −13.6% |
+
+In nine one-second rounds in Chromium 151 with 64 MiB, tuned v4 reached
+1.061 and 0.864 times the throughput of the released 0.23.0 after
+`d4 c3` and `a1 g7 d4 b6 f2 c3 e5 d2 d6 b4` respectively. The v5
+candidate reached 0.953 and **0.600** times that release's throughput.
+The second position is particularly sensitive to the shape of the tree.
+
+On that position, getting to 400,000 visits took 551 ms for tuned v4,
+580 ms with the layer zeroed and 808 ms for the trained v5 at 64 MiB.
+Count the work natively at that limit. The two trained nets chose e4.
+V4 reached 139,426 nonterminal leaves, v5 reached 281,934 and pruned
+twice. At 256 MiB neither pruned, yet v5 still reached 262,979 such
+leaves and took 823 ms in Chromium vs 554 ms for v4. The extra
+evaluation work on this position goes beyond the cost of the layer.
+Game results here measure native strength. Browser visit rates alone
+cannot establish the change in browser strength.
+
+Local evidence in `build/mcts-v5/` includes `overall.py`, `openings.py`,
+`clocks.py`, `transfer.py`, `finalcheck.sh`, `browsersample.sh` and
+`sample12.log`. For the next generation, compare against a v4 trained
+with the same position weights before adding more work per leaf.
+
+## 2026-12-19 — how much of the improvement came from the new layer?
+
+At 100 ms the two direct tests of v5 against retrained v4 **both scored
+49.925%**. Neither provides clear evidence for the layer. Equal weighting
+has the stronger case. Keep a matched v4 in future policy experiments.
+
+For each of the two development v5 fits below, train a v4 with exactly
+the same nine value tables. This gives both policies the same context.
+Match the data, unit weights for both heads, linear policy fit, initial
+weights of common layers, batch order and validation rule. Check the
+tables, initialization and order by digest and the exports against the
+integer reference. Each seed uses its own disjoint samples of shuffled
+development-v3 at 7 points. Within a row all three matches play the same
+openings both ways, so the comparisons are correlated. These fits are
+separate from the exact files in the formal gates.
+
+| Seed | Budget | Pairs per match | v5 vs matched v4 | Paired 95% sequence | v4 vs installed | v5 vs installed |
+|---:|---|---:|---:|---:|---:|---:|
+| 0 | 16k visits | 800 | 51.31% | 50.38–52.33% | 50.88% | 51.91% |
+| 1 | 16k visits | 800 | 49.50% | 48.46–50.51% | 51.81% | 51.09% |
+| 0 | 100 ms | 1,000 | 49.925% | 49.33–50.54% | 50.55% | 50.575% |
+| 1 | 100 ms | 1,000 | 49.925% | 49.29–50.53% | 50.45% | 50.625% |
+
+The direct timed matches went 717–720–563 and 739–742–519. All players,
+including the installed `mcts9/g000`, used the same executable and the new
+search settings (temperature 1.25, first-play reduction 0.3, c = 1).
+One thread, 256 MiB, total root visits including reuse, six match workers.
+Changing both seed and sample limits what we can say about the difference
+between the two 16k results. See `build/mcts-v5/matched.py` and
+`matched-training.json`.
+
+## 2026-12-19 — can v5 win with one vote per position in both heads?
+
+**Yes.** [`mcts12/g000`](../training/minimax/recipes/mcts12.toml), net
+[`7885f4e8b277`](../models/candidate-sha256-7885f4e8b2772036b12bd18cf34b5cfbe9f5d1f1e85d28acd989d3945be9a17d.poe2net),
+won its gate against `mcts9/g000`. The built-in net is still `mcts9/g000`.
+
+**Training.** Repeat the 60,000 games of `mcts10` and `mcts11` with the
+same teacher, `mcts9/g000`, and 4,000 simulations. All three feature files
+matched byte for byte (686,797,664 bytes). Use the same equal-weight linear
+policy as `mcts11`. This time refit the value too, giving each of the
+1,259,847 distinct training positions one vote. Keep the accumulated targets,
+occurrence-weighted input scaling and validation, and a 50% root value blend.
+Fit the policy residual using the new value features. The refit on the
+RX 6800 XT chose value epoch 36 and policy epoch 10. Its quantized weights
+differ from the development fit at the same seed. No weights clipped.
+The rule, integer and symmetry checks each covered 2,048 positions.
+
+**Gate.** Both sides used build `000453-e7d50363aef7`, c = 1, temperature
+1.25 and first-play reduction 0.3. Play shuffled holdout-v3 at 7 points,
+100 ms per move, one thread, 256 MiB with reuse, six match workers. Score
+**51.60%** (193–177–130 in 500 games, paired 95% confidence sequence
+50.03–53.27%, **+49.7 normalized Elo**). Of 250 opening pairs, 224 broke
+even, 21 went win–draw and five went loss–draw. The sequential test of 0
+against +20 accepted the alternative (LLR 3.046, boundary 2.944). An early
+stop makes the size of the gain uncertain. This measures the whole trained
+net with the new search settings held constant. Against minimax with
+`run2/g000` at 100 ms on shuffled development-v3 at 7 points the score was
+72% (57–13–30 in 100 games, 63.14–79.60%).
+
 ## 2026-12-19 — does equal weighting help the value too?
 
 It recovered the loss from fitting a new value by count at fixed visits.
