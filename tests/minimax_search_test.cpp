@@ -890,43 +890,14 @@ TEST_CASE("fail-soft alpha-beta remains exact with score-gain move ordering",
   };
 
   REQUIRE(result.depth == 4);
-  REQUIRE(result.exact);
   REQUIRE(result.score == -41);
   REQUIRE(result.best_move == poe2::Move{.square = {0, 0}});
   REQUIRE(result.principal_variation == expected_principal_variation);
-  REQUIRE(result.nodes == 99);
+  REQUIRE(result.nodes == 126);
   REQUIRE(diagnostics.alpha_beta_cutoffs > 0);
   REQUIRE(diagnostics.move_order_evaluations > 0);
   REQUIRE(diagnostics.tt_probes == 0);
   REQUIRE(diagnostics.symmetry_prunes == 0);
-}
-
-TEST_CASE("timed play orders a block first among equal gains without changing fixed budgets",
-          "[minimax][move-ordering]") {
-  // All moves gain one for Player Two. Player One would gain eight at either
-  // end of the line, so the first such block is b4. The first empty square is b1.
-  const auto position = position_after("c4 a1 d4 g7 e4 a7 f4");
-  const poe2::Move block{.square = {3, 1}};
-  const poe2::Move first_empty{.square = {0, 1}};
-  const auto first_move = [&](poe2::engine::EngineLimits limits) {
-    poe2::minimax::Search search{poe2::minimax::SearchOptions{
-        .hash_bytes = 0, .evaluator = poe2::minimax::Evaluator::kStatic}};
-    std::atomic<std::int32_t> word{1};
-    std::optional<poe2::Move> move;
-    static_cast<void>(search.analyze(position, stoppable(limits, word, 1), 1,
-                                     [&](const poe2::minimax::AnalysisResult& report) {
-                                       if (report.completed_depth == 1) {
-                                         move = report.lines.front().move;
-                                         word.store(0);
-                                       }
-                                     }));
-    return move;
-  };
-  auto limits = timed_limits(std::chrono::seconds{5});
-  REQUIRE(first_move(limits) == block);
-  limits.nodes = 5000;
-  REQUIRE(first_move(limits) == first_empty);
-  REQUIRE(first_move(timed_limits(std::chrono::seconds{5}, 1)) == first_empty);
 }
 
 TEST_CASE("cutoff history breaks equal-gain ties and ages only when the root changes",

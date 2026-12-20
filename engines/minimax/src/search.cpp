@@ -63,7 +63,7 @@ struct SearchBudget {
   std::uint64_t node_limit = std::numeric_limits<std::uint64_t>::max();
   engine::StopSignal stop;
   bool reduce_late_moves = false;
-  bool timed_play = false;
+  bool reduce_last_depth = false;
 };
 
 [[nodiscard]] SearchBudget make_search_budget(const engine::EngineLimits& limits) noexcept {
@@ -82,9 +82,9 @@ struct SearchBudget {
   const bool has_node_budget = budget.node_limit != std::numeric_limits<std::uint64_t>::max();
   // A requested depth means that depth for every move.
   budget.reduce_late_moves = (has_deadline || has_node_budget) && !limits.depth.has_value();
-  // A time limit alongside a node or depth limit only stops the search. Keep the
-  // fixed-budget move order and require a full search to report the last depth.
-  budget.timed_play = budget.reduce_late_moves && !has_node_budget;
+  // Labels are made from node budgets and count as exact when their search reports the last
+  // depth, so a search with a node limit may report that depth only from a full search.
+  budget.reduce_last_depth = budget.reduce_late_moves && !has_node_budget;
   return budget;
 }
 
@@ -230,7 +230,7 @@ class SearchState final {
         node_limit_(budget.node_limit),
         stop_(budget.stop),
         reduce_late_moves_(budget.reduce_late_moves),
-        timed_play_(budget.timed_play),
+        reduce_last_depth_(budget.reduce_last_depth),
         terminal_depth_(terminal_depth_with(evaluator.kind, root)),
         table_(table),
         history_scores_(history_scores),
@@ -290,7 +290,7 @@ class SearchState final {
   void prefetch(PositionHash hash) const noexcept { table_.prefetch(hash); }
 
   [[nodiscard]] bool reduces_late_moves() const noexcept { return reduce_late_moves_; }
-  [[nodiscard]] bool timed_play() const noexcept { return timed_play_; }
+  [[nodiscard]] bool reduces_last_depth() const noexcept { return reduce_last_depth_; }
   void stop_reducing_late_moves() noexcept { reduce_late_moves_ = false; }
 
   // A finished depth gives the result of perfect play when it reaches the end of the game and
@@ -461,7 +461,7 @@ class SearchState final {
   std::uint64_t node_limit_;
   engine::StopSignal stop_;
   bool reduce_late_moves_;
-  bool timed_play_;
+  bool reduce_last_depth_;
   int terminal_depth_;
   TranspositionTable& table_;
   HistoryScores& history_scores_;
@@ -680,20 +680,16 @@ class ScoreGainMovePicker final {
                                              const Policy& policy, State& state) {
     const Player player = position.side_to_move();
     const MoveGains& gains = state.gains(ply);
-    // In timed play average the points scored and the points denied so the
-    // balance with cutoff history stays the same. Fixed budgets use own gain.
-    const auto& own = gains.gains(player);
-    const auto& other = state.timed_play() ? gains.gains(opponent(player)) : own;
     while (moves != 0) {
       const int move_index = std::countr_zero(moves);
       moves &= ~policy.move_orbit(ply, move_index);
-      const int order = (own[move_index] + other[move_index]) * (kScoreGainHistoryScale / 2) +
+      const int order = gains.gain(player, move_index) * kScoreGainHistoryScale +
                         state.history_score(player, move_index);
       const int key = order * kIndexRange - move_index;
       keys_[size_++] = key;
       best_ = std::max(best_, key);
     }
-    state.record_score_gain_evaluations(state.timed_play() ? 2 * size_ : size_);
+    state.record_score_gain_evaluations(size_);
   }
 
   [[nodiscard]] int next() noexcept {
@@ -782,7 +778,7 @@ template <typename State, typename SearchDepth>
 void deepen(State& state, int maximum_depth, const SearchDepth& search_depth) {
   const bool ends_with_full_search = state.reduces_late_moves() && maximum_depth > 0;
   const int last_depth_before_full_search =
-      ends_with_full_search && !state.timed_play() ? maximum_depth - 1 : maximum_depth;
+      ends_with_full_search && !state.reduces_last_depth() ? maximum_depth - 1 : maximum_depth;
   for (int depth = 1; depth <= last_depth_before_full_search; ++depth) {
     if (!search_depth(depth)) {
       return;
