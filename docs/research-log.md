@@ -24,8 +24,38 @@ paired 95% confidence sequence of 49.86–54.78% on the game score. The
 runner reported `accept_alt` (log-likelihood ratio 3.707), but this match
 had no early stopping and used the development book. Its row is a
 comparison and leaves the champion unchanged. The interval includes even
-play. Keep the speedups for the measured throughput gain and identical
-play at fixed depths and node limits.
+play.
+
+**Holdout gate.** The candidate `000465-75962e7e7096` was byte-for-byte
+identical to the speed-only engine in that comparison. Against v0.24.0
+at 100 ms it scored **50.925%** (795 wins, 758 losses, 447 draws, paired
+95% confidence sequence 49.13–52.73%). Both sides played all 1,000
+openings in both colors on `holdout-v3`, seed 4232960474838125973,
+with the same net and settings as above. All games finished normally.
+The estimate was +13.04 normalized Elo. The log-likelihood ratio of
+1.004 stayed between −2.944 and 2.944, so the [gate](../eval/results.csv)
+ended at the 2,000-game limit with `continue`. The throughput gain is
+measurable. The playing-strength gain remains inconclusive.
+
+**Why did four timed moves change?** Both builds replayed each of the
+144 positions at both node counts recorded at 100 ms. In all 288
+replays, both builds reproduced the move and depth of the engine that
+had searched that many nodes. In each of the four disagreements the faster
+build had completed one more ply. For example, both chose `f4` at 547,328
+nodes (depth 9) and `b3` at 609,792 nodes (depth 10).
+
+Both builds also played out 48 `development-v3` openings (seed 20261220)
+at 200,000 nodes per move, keeping a separate table and history for each
+side. All 1,956 decisions matched. In both tests the best move,
+score, depth, node count and principal variation agreed exactly. The only
+differences were `moveorderevals` and its contribution to `gainqueries`,
+which count work done while ordering moves. The local replay and its
+results are in `build/mm24/replay_speed.py` and `build/mm24/replay-output.log`.
+
+**Decision.** Keep the two optimizations enabled by default under the
+owner's exception for verified speedups that preserve play at fixed
+depths and node limits. The gate result stays `continue` and the ledger champion
+is unchanged.
 
 **Verification.** On the retained code, `make full-check` passed all
 451 tests in each of debug and release, formatting and clang-tidy.
