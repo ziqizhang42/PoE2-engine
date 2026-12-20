@@ -1,12 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.25.0 - 2026-12-20 · net run3/g000 · mcts net mcts12/g000
 
-Minimax can train and load `pattern-gain-v3` nets. The evaluator counts
-open segments for each player and adds their contributions to the same
-16 units as in v2. Native and browser engines precompute those contributions
-when loading a v3 net. Training can verify the teacher of an imported
-feature dataset against an archived net.
+Native and browser minimax now use `run3/g000` (`459a091a65d0`,
+`pattern-gain-v3`) by default. The previous net, `run2/g000`, remains
+available in the browser package. With the same search on both sides,
+the new net scored **54.11%** against it in 426 games on `holdout-v3`
+at 7 points and 100 ms per move.
+
+The evaluator counts open segments for each player and adds their
+contributions to the same 16 units as in v2. Native and browser engines
+precompute those contributions when loading a v3 net. Training supports
+v3 and can verify the teacher of an imported dataset against an archived net.
 
 Minimax now gives priority to squares that can build or block long
 lines. Timed and node-limited searches, including teacher searches,
@@ -22,10 +27,6 @@ balanced books with this search requires a new correction.
 Minimax skips redundant move ordering and symmetry checks and avoids
 updating the board when a cached result settles a node. On CPUs with
 AVX-512 VBMI and BW it can score open lines for many moves at once.
-In [Chromium](docs/research-log.md#2026-12-20--how-much-of-the-fixed-node-slowdown-can-we-recover)
-with one thread and 64 MiB, both test openings reached depth 14 in
-one second, up from 12 in 0.24.0. Two million nodes reached depth 13,
-up from 11, taking 6% longer on one opening and 2% less on the other.
 
 ## 0.24.0 - 2026-12-20 · net run2/g000 · mcts net mcts12/g000
 

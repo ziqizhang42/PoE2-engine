@@ -4,6 +4,38 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — does the production segment layer beat the installed net?
+
+**Install `run3/g000`.** Its [gate](../eval/results.csv) against `run2/g000`
+on build `000477-2d29c516354f` stopped at 426 games. It scored **54.11%**
+with 177 wins, 142 losses and 107 draws. The paired 95% confidence sequence
+was 50.1–58.3%. The sequential test of 0 against +20 normalized Elo crossed
+its upper boundary (LLR 2.952, boundary 2.944, both error rates 5%).
+All counted games ended normally. Ten games already dispatched at the stop
+were discarded.
+
+Both engines used one thread, a 64 MiB table and 100 ms per move. Six
+workers played both sides of 213 shuffled `holdout-v3` openings with
+a 7-point handicap and seed 9433632950730042019. Changing only the net
+on the same build charges each side for its inference time.
+
+**Training.** The [run3 recipe](../training/minimax/recipes/run3.toml)
+reused the two authenticated feature files, seed and training weights
+of `run2/g001`. The production trainer selected step 3,800 and reproduced
+all the quantized tables of the development trial `179325c227b0`.
+The exported net `459a091a65d0` has the new name and training provenance.
+Python and C++ agreed on all 65,536 validation samples and 28,672
+transformed positions.
+
+**Inference.** Instead of accumulating a histogram at each leaf, project
+each scoring line into the 16 units at load time. The 3,276 patterns
+have only 411 distinct histograms. Seven alternating rounds at 250k nodes
+on each of 16 openings and 16 middlegames gave 6.65M and 7.28M nodes/s
+with the compact rows, against 6.53M and 7.15M with the trial, on one
+pinned core and 64 MiB. Keeping a row for every pattern took about
+10 MiB instead of 1.26 MiB and ran at 6.59M and 7.15M. All searches
+returned identical fixed-node results across these implementations.
+
 ## 2026-12-20 — do counts of open segments help minimax at equal time?
 
 **Take the segment layer to a direct gate against the installed net
@@ -82,7 +114,7 @@ counts. Sum the rows and apply the interpolated weights in pairs with
 AVX-512. The binary reproduced all 644 control searches with the
 existing evaluators. For each v3 net, C++ and Python agreed on
 65,536 positions and 28,672 transformed copies. The trial omits
-portable and WebAssembly implementations. The installed net remains
+portable and WebAssembly implementations. At this stage the installed net was still
 `run2/g000`.
 
 ## 2026-12-20 — how much of the fixed-node slowdown can we recover?

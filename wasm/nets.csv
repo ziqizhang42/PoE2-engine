@@ -4,6 +4,7 @@
 # v0.1 engine, which had no net. The test "the browser package's nets match their records"
 # checks every column against the net files, models/index.csv, and the built-in net.
 name,id,design,sha256,gate_against,gate_games,gate_score_percent,gate_book
+run3/g000,459a091a65d0,pattern-gain-v3,459a091a65d0286b9be8717b4f89dfa305fc549f57357eb612dad1418a808569,run2/g000,426,54.1,holdout-v3
 run2/g000,167376a49b9f,pattern-gain-v2,167376a49b9fd585f6bc5211b118aefac0a321eb6f7f7663af7d73a14d5a91f6,run1/g002,334,56.6,holdout-v2
 run1/g002,232a3cc37caf,pattern-gain-v1,232a3cc37caf08d073f213fe138dfa3d354959fba071d542d30c03231d177e08,run1/g001,386,52.8,holdout
 run1/g001,8e39040c1537,pattern-gain-v1,ca35994b5ec2e92391afdf703851de87007037055de636fc19c78dec0fc61182,run1/g000,136,66.2,holdout
