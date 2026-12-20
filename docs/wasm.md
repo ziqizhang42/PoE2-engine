@@ -107,7 +107,7 @@ function stop() {
 
 So `stop()`, or a new request, stops the request before it even if that one has not started yet, and never one sent after it. A flag that each search cleared when it started would lose a stop sent before the search started, and a flag that it did not clear would stop the next search.
 
-A search reads `stopSignal` where it reads its clock: minimax every 256 positions, MCTS every 64 simulations. Measured in Node with the package of 0.14.0 on the development machine, after `d4 c3`, 12 stops at random times in the first 5 seconds: minimax returned 0.1 to 0.7 ms after the other thread's store, on one thread and on four, and MCTS 0.3 to 0.5 ms, once 58 ms on four threads, when the store came while it pruned its full tree, which it finishes first, as when its time runs out ([mcts.md](mcts.md#memory)). Stopped from a cross-origin isolated page, Chromium 151, Firefox 153, and WebKit 26.5 returned 0.2 to 0.6 ms after the store, for both searches on one thread and on four.
+Minimax reads `stopSignal` every 256 positions and when a progress callback returns. MCTS reads it every 64 simulations. Measured in Node with the package of 0.14.0 on the development machine, after `d4 c3`, 12 stops at random times in the first 5 seconds: minimax returned 0.1 to 0.7 ms after the other thread's store, on one thread and on four, and MCTS 0.3 to 0.5 ms, once 58 ms on four threads, when the store came while it pruned its full tree, which it finishes first, as when its time runs out ([mcts.md](mcts.md#memory)). Stopped from a cross-origin isolated page, Chromium 151, Firefox 153, and WebKit 26.5 returned 0.2 to 0.6 ms after the store, for both searches on one thread and on four.
 
 ## Table size
 

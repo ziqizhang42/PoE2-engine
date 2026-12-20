@@ -509,6 +509,43 @@ namespace {
 
 }  // namespace
 
+TEST_CASE("timed minimax orders by open lines and prunes replies below the root",
+          "[minimax][time][ordering][reductions]") {
+  // With one stone each, every play has the same static score. The first move therefore
+  // reveals the order, and only the first root move needs more than one reply at depth two.
+  const poe2::minimax::SearchOptions options{
+      .hash_bytes = 0, .use_symmetry = false, .evaluator = poe2::minimax::Evaluator::kStatic};
+  poe2::minimax::Search search{options};
+  std::atomic<std::int32_t> word{1};
+  std::vector<poe2::minimax::AnalysisResult> reports;
+  const auto result = search.analyze({}, stoppable(timed_limits(std::chrono::seconds{30}), word, 1),
+                                     1, [&](const poe2::minimax::AnalysisResult& report) {
+                                       reports.push_back(report);
+                                       if (report.completed_depth == 2) {
+                                         word.store(0);
+                                       }
+                                     });
+  REQUIRE(result.completed_depth == 2);
+  REQUIRE(reports.size() == 2);
+  REQUIRE(reports[0].lines.size() == 1);
+  CHECK(poe2::format_move(reports[0].lines.front().move) == "d4");
+  CHECK(reports[0].nodes == 1 + 49);
+  CHECK(reports[1].nodes == reports[0].nodes + 1 + 49 + 4 + 48);
+  CHECK_FALSE(reports[1].exact);
+
+  constexpr std::uint64_t kFullNodes = 1 + 49 + 1 + 49 + 48 + 48;
+  auto combined = node_limits(kFullNodes);
+  combined.move_time = std::chrono::seconds{30};
+  for (const auto& limits :
+       {timed_limits(std::chrono::seconds{30}, 2), node_limits(kFullNodes), combined}) {
+    search.new_game();
+    const auto fixed = search.run({}, limits, {});
+    CHECK(fixed.best_move == poe2::Move{.square = {0, 0}});
+    CHECK(fixed.depth == 2);
+    CHECK(fixed.nodes == kFullNodes);
+  }
+}
+
 TEST_CASE("minimax searches as before while its stop signal holds its value",
           "[minimax][stop][determinism]") {
   const poe2::Position position = position_with_empty_squares(poe2::kBoardMask >> 9U);
@@ -556,13 +593,7 @@ TEST_CASE("minimax stops as when its time runs out once its stop signal changes"
                              }
                            });
         REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds{10});
-        // The calling thread reads the signal every 256 of its own positions, and with helpers
-        // that have filled the table it can finish the next depth in fewer.
-        if (threads == 1 || limits.nodes.has_value()) {
-          REQUIRE(result.completed_depth == kStopAfterDepth);
-        } else {
-          REQUIRE(result.completed_depth >= kStopAfterDepth);
-        }
+        REQUIRE(result.completed_depth == kStopAfterDepth);
         REQUIRE(std::cmp_equal(result.lines.size(), multi_pv));
         REQUIRE_FALSE(result.exact);
       }
@@ -868,7 +899,7 @@ TEST_CASE("negamax searches a small game to completion with the exact handicap",
   REQUIRE(result.score == value_for(final_position, perspective));
 }
 
-TEST_CASE("fail-soft alpha-beta remains exact with score-gain move ordering",
+TEST_CASE("fail-soft alpha-beta remains exact with both move orders",
           "[minimax][alphabeta][move-ordering]") {
   const poe2::Bitboard empty_squares = poe2::square_bit({0, 0}) | poe2::square_bit({0, 1}) |
                                        poe2::square_bit({0, 2}) | poe2::square_bit({0, 3});
@@ -893,11 +924,19 @@ TEST_CASE("fail-soft alpha-beta remains exact with score-gain move ordering",
   REQUIRE(result.score == -41);
   REQUIRE(result.best_move == poe2::Move{.square = {0, 0}});
   REQUIRE(result.principal_variation == expected_principal_variation);
-  REQUIRE(result.nodes == 126);
+  REQUIRE(result.exact);
+  REQUIRE(result.nodes == 99);
   REQUIRE(diagnostics.alpha_beta_cutoffs > 0);
   REQUIRE(diagnostics.move_order_evaluations > 0);
   REQUIRE(diagnostics.tt_probes == 0);
   REQUIRE(diagnostics.symmetry_prunes == 0);
+
+  search.new_game();
+  const auto full = search.run(position, poe2::engine::EngineLimits{.depth = 4}, {});
+  REQUIRE(full.exact);
+  REQUIRE(full.score == result.score);
+  REQUIRE(full.principal_variation == expected_principal_variation);
+  REQUIRE(full.nodes == 85);
 }
 
 TEST_CASE("cutoff history breaks equal-gain ties and ages only when the root changes",

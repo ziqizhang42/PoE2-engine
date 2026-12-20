@@ -24,10 +24,11 @@ struct ScoringLine {
 struct LineContribution {
   std::uint16_t place = 0;
   std::uint8_t line = 0;
+  std::uint8_t offset = kBoardSize;
 };
 
 struct CellLineContributions {
-  // Corners use one zero-initialized entry, whose addition to line zero is a no-op.
+  // At corners the spare entry adds nothing to line zero and reads a zero ordering bonus.
   std::array<LineContribution, kMaximumLinesPerCell> values{};
 };
 
@@ -124,6 +125,7 @@ make_raw_to_reversal_orbit() {
       contributions.values[counts[line.cells[offset]]++] = LineContribution{
           .place = place,
           .line = static_cast<std::uint8_t>(line_index),
+          .offset = offset,
       };
       place = static_cast<std::uint16_t>(place * 3);
     }

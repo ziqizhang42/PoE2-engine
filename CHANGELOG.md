@@ -2,11 +2,20 @@
 
 ## Unreleased
 
-Minimax spends less time ordering moves and comparing board orientations.
-On one thread with a 64 MiB table it searched 8–9% more positions per second
-natively and 9% more in Chromium on the two standard opening positions.
-Fixed-depth and fixed-node results are unchanged. See the
-[measurements](docs/research-log.md#2026-12-20--can-minimax-skip-work-without-changing-the-search).
+In timed play minimax now gives priority to squares that can build or
+block long lines. Below the root it tries up to four moves with one
+ply left and eight with two. The final search that proves an exact
+result still considers every reply until cutoff. Fixed-node and
+fixed-depth searches keep their previous order and depth rules.
+Minimax also checks for a stop as soon as a progress callback returns.
+
+Minimax also skips redundant work in move ordering and symmetry checks.
+On their own these [optimizations](docs/research-log.md#2026-12-20--can-minimax-skip-work-without-changing-the-search)
+raised opening throughput by 8–9% natively and 9% in Chromium. With the
+new search, Chromium reached depth 14 instead of 12 in one second on
+both test openings, while visiting 7–10% fewer positions. At a fixed
+two million nodes it returned the same results in 6–7% less time.
+All timings used one thread and a 64 MiB table against 0.24.0.
 
 ## 0.24.0 - 2026-12-20 · net run2/g000 · mcts net mcts12/g000
 

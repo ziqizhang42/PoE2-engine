@@ -63,7 +63,7 @@ struct SearchBudget {
   std::uint64_t node_limit = std::numeric_limits<std::uint64_t>::max();
   engine::StopSignal stop;
   bool reduce_late_moves = false;
-  bool reduce_last_depth = false;
+  bool timed_play = false;
 };
 
 [[nodiscard]] SearchBudget make_search_budget(const engine::EngineLimits& limits) noexcept {
@@ -82,9 +82,9 @@ struct SearchBudget {
   const bool has_node_budget = budget.node_limit != std::numeric_limits<std::uint64_t>::max();
   // A requested depth means that depth for every move.
   budget.reduce_late_moves = (has_deadline || has_node_budget) && !limits.depth.has_value();
-  // Labels are made from node budgets and count as exact when their search reports the last
-  // depth, so a search with a node limit may report that depth only from a full search.
-  budget.reduce_last_depth = budget.reduce_late_moves && !has_node_budget;
+  // A clock alongside a fixed budget can only stop the search. In particular, node-limited
+  // labels may reach the last depth only in a full search.
+  budget.timed_play = budget.reduce_late_moves && limits.nodes.value_or(0) == 0;
   return budget;
 }
 
@@ -230,7 +230,7 @@ class SearchState final {
         node_limit_(budget.node_limit),
         stop_(budget.stop),
         reduce_late_moves_(budget.reduce_late_moves),
-        reduce_last_depth_(budget.reduce_last_depth),
+        timed_play_(budget.timed_play),
         terminal_depth_(terminal_depth_with(evaluator.kind, root)),
         table_(table),
         history_scores_(history_scores),
@@ -290,7 +290,7 @@ class SearchState final {
   void prefetch(PositionHash hash) const noexcept { table_.prefetch(hash); }
 
   [[nodiscard]] bool reduces_late_moves() const noexcept { return reduce_late_moves_; }
-  [[nodiscard]] bool reduces_last_depth() const noexcept { return reduce_last_depth_; }
+  [[nodiscard]] bool timed_play() const noexcept { return timed_play_; }
   void stop_reducing_late_moves() noexcept { reduce_late_moves_ = false; }
 
   // A finished depth gives the result of perfect play when it reaches the end of the game and
@@ -352,6 +352,10 @@ class SearchState final {
   }
   [[nodiscard]] const MoveGains& gains(int ply) const noexcept {
     return inputs_[static_cast<std::size_t>(ply)].gains;
+  }
+  [[nodiscard]] const LinePatterns::Patterns& patterns(int ply) const noexcept {
+    // The ordering counts both colors equally.
+    return inputs_[static_cast<std::size_t>(ply)].patterns.seen_by(Player::kOne);
   }
   [[nodiscard]] Score public_score(Score value) const noexcept {
     return uses_pattern_gain() ? round_pattern_gain_evaluation(static_cast<FixedEvaluation>(value))
@@ -461,7 +465,7 @@ class SearchState final {
   std::uint64_t node_limit_;
   engine::StopSignal stop_;
   bool reduce_late_moves_;
-  bool reduce_last_depth_;
+  bool timed_play_;
   int terminal_depth_;
   TranspositionTable& table_;
   HistoryScores& history_scores_;
@@ -670,33 +674,115 @@ struct RootMoveGroup {
   return group == groups.end() ? nullptr : &*group;
 }
 
-class ScoreGainMovePicker final {
+// A run of at least two scores two per adjacent pair plus 2, 4, 8, 16 per contained
+// segment of length 4, 5, 6, 7. Estimate lengths 2 through 6 for both players, giving
+// each other empty cell a half chance of belonging to each. In quarter points a pair
+// then contributes 8, and a segment of 4 to 6 with s stones contributes 2^s (twice
+// when empty). A mixed segment contributes nothing. The spare offset stays zero.
+using LinePotential = std::array<std::uint8_t, kBoardSize + 1>;
+constexpr int kMaximumLinePotential = 2 * 8 + 4 * 8 + 3 * 16 + 2 * 32;
+static_assert(kMaximumLinePotential <= std::numeric_limits<std::uint8_t>::max());
+
+[[nodiscard]] LinePotential line_potential(int code, int length) noexcept {
+  std::array<int, kBoardSize> cells{};
+  for (int& cell : cells) {
+    cell = code % 3;
+    code /= 3;
+  }
+  LinePotential potential{};
+  for (int start = 0; start < length; ++start) {
+    int players = 0;
+    int stones = 0;
+    for (int end = start; end < length; ++end) {
+      players |= cells[end];
+      if (players == 3) {
+        break;
+      }
+      stones += cells[end] != 0;
+      const int size = end - start + 1;
+      if (size != 2 && (size < 4 || size > 6)) {
+        continue;
+      }
+      const int weight = size == 2 ? 8 : 1 << std::max(1, stones);
+      for (int offset = start; offset <= end; ++offset) {
+        if (cells[offset] == 0) {
+          potential[offset] += weight;
+        }
+      }
+    }
+  }
+  return potential;
+}
+
+const auto kLinePotentials = []() noexcept {
+  std::array<LinePotential, kPatternGainRawPatternCount> table{};
+  int count = 9;
+  for (int length = 2; length <= kBoardSize; ++length) {
+    for (int code = 0; code < count; ++code) {
+      table[pattern_gain::kPatternOffsets[length] + code] = line_potential(code, length);
+    }
+    count *= 3;
+  }
+  return table;
+}();
+
+[[nodiscard]] inline int move_potential(const LinePatterns::Patterns& patterns,
+                                        int index) noexcept {
+  int total = 0;
+  for (const auto contribution : pattern_gain::kCellLineContributions[index].values) {
+    total += kLinePotentials[patterns[contribution.line]][contribution.offset];
+  }
+  return total;
+}
+
+class MovePicker final {
  public:
   // Inlined, as are PositionSymmetryTracker::preview_move and Position::unmake_move, which the
   // search also calls at every node: a browser's WebAssembly engine keeps no register across a
   // call (research log, 2026-12-07).
   template <typename Policy, typename State>
-  [[gnu::always_inline]] ScoreGainMovePicker(const Position& position, Bitboard moves, int ply,
-                                             const Policy& policy, State& state) {
+  [[gnu::always_inline]] MovePicker(const Position& position, Bitboard moves, int ply,
+                                    const Policy& policy, State& state) {
     const Player player = position.side_to_move();
     const MoveGains& gains = state.gains(ply);
+    const bool timed = state.timed_play();
     while (moves != 0) {
       const int move_index = std::countr_zero(moves);
       moves &= ~policy.move_orbit(ply, move_index);
-      const int order = gains.gain(player, move_index) * kScoreGainHistoryScale +
-                        state.history_score(player, move_index);
+      const int gain = gains.gain(player, move_index);
+      int order = gain * kScoreGainHistoryScale;
+      if (timed) {
+        const int swing = gain + gains.gain(opponent(player), move_index);
+        const int potential = move_potential(state.patterns(ply), move_index);
+        // Three parts line potential to one part immediate swing, both in quarter points.
+        order = (3 * potential + 4 * swing) * kTimedOrderScale;
+      }
+      order += state.history_score(player, move_index);
       const int key = order * kIndexRange - move_index;
       keys_[size_++] = key;
       best_ = std::max(best_, key);
     }
-    state.record_score_gain_evaluations(size_);
+    state.record_score_gain_evaluations(timed ? 2 * size_ : size_);
   }
 
-  [[nodiscard]] int next() noexcept {
+  [[nodiscard]] int next(int limit = kCellCount) noexcept {
     assert(next_ < size_);
-    // Most cutoffs need only the maximum, found while scoring the moves. Sort only
-    // when asked for a second move. The first key then sorts back into slot zero.
+    // Most cutoffs need only the maximum, found while scoring the moves.
     if (next_ == 0) {
+      ++next_;
+      return move_of(best_);
+    }
+    if (limit <= 8) {
+      // For a short prefix, find the next distinct key instead of sorting the whole
+      // list. The square tie-break makes every key unique.
+      int next_best = std::numeric_limits<int>::min();
+      for (std::size_t index = 0; index < size_; ++index) {
+        const int key = keys_[index];
+        if (key < best_) {
+          next_best = std::max(next_best, key);
+        }
+      }
+      best_ = next_best;
       ++next_;
       return move_of(best_);
     }
@@ -715,12 +801,20 @@ class ScoreGainMovePicker final {
   }
 
  private:
-  // Smaller square indices win ties. The low bits of the negated key recover the
-  // index even when the history penalty made the order negative.
+  // The blend sums four weights in quarter points over the two players.
+  static constexpr int kTimedOrderScale = kScoreGainHistoryScale / (4 * 4 * 2);
+  static constexpr int kMaximumMovePotential =
+      static_cast<int>(pattern_gain::kMaximumLinesPerCell) * kMaximumLinePotential;
+  static constexpr int kMaximumTimedOrder =
+      (3 * kMaximumMovePotential + 4 * 2 * kMaximumMoveScoreGain) * kTimedOrderScale;
   static constexpr int kIndexRange = std::bit_ceil(static_cast<unsigned>(kCellCount));
+  static_assert(kMaximumTimedOrder + kHistoryScoreLimit <=
+                std::numeric_limits<int>::max() / kIndexRange);
   static_assert((kMaximumMoveScoreGain * kScoreGainHistoryScale + kHistoryScoreLimit) <=
                 std::numeric_limits<int>::max() / kIndexRange);
 
+  // Smaller square indices win ties. The low bits of the negated key recover the
+  // index even when the history penalty made the order negative.
   [[nodiscard]] static int move_of(int key) noexcept { return -key & (kIndexRange - 1); }
 
   std::array<int, kCellCount> keys_;
@@ -778,7 +872,7 @@ template <typename State, typename SearchDepth>
 void deepen(State& state, int maximum_depth, const SearchDepth& search_depth) {
   const bool ends_with_full_search = state.reduces_late_moves() && maximum_depth > 0;
   const int last_depth_before_full_search =
-      ends_with_full_search && !state.reduces_last_depth() ? maximum_depth - 1 : maximum_depth;
+      ends_with_full_search && !state.timed_play() ? maximum_depth - 1 : maximum_depth;
   for (int depth = 1; depth <= last_depth_before_full_search; ++depth) {
     if (!search_depth(depth)) {
       return;
@@ -1015,9 +1109,13 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
   }
 
   if (alpha < beta && remaining_moves != 0) {
-    ScoreGainMovePicker move_picker{position, remaining_moves, ply, policy, state};
-    while (remaining_moves != 0 && alpha < beta) {
-      if (!search_move(move_picker.next())) {
+    MovePicker move_picker{position, remaining_moves, ply, policy, state};
+    // Count distinct children, including a cached move. Never prune the root or the full
+    // verification pass. These nodes, like ones with late move reductions, store reduced scores.
+    const bool prune = state.timed_play() && state.reduces_late_moves() && ply > 0;
+    const int limit = prune && depth <= 2 ? 4 * depth : kCellCount;
+    while (remaining_moves != 0 && alpha < beta && searched_moves < limit) {
+      if (!search_move(move_picker.next(limit))) {
         return finish_node(std::nullopt);
       }
     }
@@ -1102,7 +1200,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     return true;
   };
 
-  ScoreGainMovePicker move_picker{position, remaining_moves, 0, policy, state};
+  MovePicker move_picker{position, remaining_moves, 0, policy, state};
   while (remaining_moves != 0) {
     if (!search_move(move_picker.next())) {
       return std::nullopt;
@@ -1607,7 +1705,8 @@ template <typename Search>
                                                                         position, depth, nodes);
     result.nodes = nodes;
     progress(single_analysis_result(result, groups));
-    return true;
+    // The callback can request a stop, and a whole depth can fit between clock checks.
+    return !budget.stop.requested();
   });
 
   result.nodes = finish_search(search, helpers, resources.table).nodes;
@@ -1662,6 +1761,7 @@ template <typename Search>
     result.nodes = state.nodes() + helpers.published_nodes();
     if (progress) {
       progress(result);
+      return !budget.stop.requested();
     }
     return true;
   });
