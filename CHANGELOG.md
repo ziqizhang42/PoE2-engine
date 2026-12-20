@@ -3,8 +3,23 @@
 ## 0.24.0 - 2026-12-20 · net run2/g000 · mcts net mcts12/g000
 
 Native and browser MCTS now use `mcts12/g000` (`7885f4e8b277`, `mcts-v5`) by default.
-The previous net, `mcts9/g000`, remains available in the browser package’s `mctsNets`.
-Minimax remains the default search in the browser.
+The previous net, `mcts9/g000`, is still available in the browser package's `mctsNets`.
+Minimax remains the browser's default search.
+
+Against 0.23.0, **native MCTS scored 52.45% (+66.2 normalized Elo)** in the
+[2,000-game release comparison](eval/results.csv), with 779 wins, 681 losses and
+540 draws. In Chromium 151 the candidate scored **52.87%** against 0.23.0 in
+348 games. With the same new search on both sides, it scored **51.18%** against
+`mcts9/g000` in 2,000 games. All three matches used one thread, 100 ms per move
+and both colors on shuffled `holdout-v3` at 7 points. The first Chromium test
+stopped early. See the [research log](docs/research-log.md) for confidence
+intervals and testing conditions.
+
+The new default trades some simulations for playing strength. In one-second
+searches on one thread after `d4 c3` and after ten stones, it ran 11% and
+40% fewer simulations natively, and 4% and 40% fewer in Chromium 151. Both
+strength comparisons against 0.23.0 include the cost of searching with the
+new net.
 
 ### MCTS search
 
@@ -25,7 +40,7 @@ Minimax remains the default search in the browser.
 ### MCTS nets and training
 
 - Added training and native and browser inference for [`mcts-v5`](docs/mcts.md#mcts-v5).
-  Eight additional policy units combine a move’s local features with those of other legal
+  Eight additional policy units combine a move's local features with those of other legal
   moves on the same row, column or diagonals. This adds 528 parameters. The value
   architecture is unchanged.
 - [`mcts12/g000`](training/minimax/recipes/mcts12.toml) gives each distinct training

@@ -34,7 +34,7 @@ Docker is only the reproducible WebAssembly build environment. This process does
 
 ## Speed
 
-A release that changes the search, the build options, or the browser package's engine file is timed against the previous release on a quiet machine, natively and in Chromium. Node runs the same JavaScript engine as Chromium and is not timed apart from it. Firefox, in a Mozilla build, and WebKit are timed at every fifth release, patch releases included, and after any change to the shared table operations of the search threads, whose atomic accesses cost those two browsers more than Chromium. 0.19.0 was timed in all of them, so the next such release is the fifth after it.
+A release that changes the search, the build options, or the browser package's engine file is timed against the previous release on a quiet machine, natively and in Chromium. Node runs the same JavaScript engine as Chromium and is not timed apart from it. Firefox, in a Mozilla build, and WebKit are timed at every fifth release, patch releases included, and after any change to the shared table operations of the search threads, whose atomic accesses cost those two browsers more than Chromium. 0.24.0 was timed in all of them, so the next such release is the fifth after it.
 
 ## Publish later
 

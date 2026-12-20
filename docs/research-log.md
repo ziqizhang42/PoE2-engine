@@ -4,6 +4,57 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — how much did 0.24.0 gain over 0.23.0?
+
+**Native MCTS gained +66.2 normalized Elo.** Its [fixed comparison](../eval/results.csv)
+scored 52.45% (779 wins, 681 losses, 540 draws, paired 95% confidence sequence
+51.64–53.42%). This includes graph reuse, the penalized root choice, the new
+PUCT settings and `mcts12/g000`. The earlier +31.8 estimate used a starting
+engine that already had the reuse changes and penalized root choice, and
+played on a different book.
+
+Compare `000456-7c933bc62a34` with `000430-947f37aac11a` (0.23.0), using
+each build's own defaults, one thread, 256 MiB and reuse, 100 ms per move.
+Play 1,000 openings from shuffled `holdout-v3` at 7 points in both colors,
+seed 302023771020913211, six workers. All games finished normally. The
+candidate won 106 pairs, split 879 and lost 15.
+
+**Speed.** Measure one-second searches from fresh engines on the same
+machine at 7 points. The two positions are `d4 c3` and
+`a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`. Each cell gives 0.24.0's simulations per
+second divided by 0.23.0's for those positions, in order. Use the median
+of five alternating rounds natively (256 MiB for MCTS) and nine rounds
+per browser (64 MiB, isolated page, separate sessions for the two packages
+in Mozilla Firefox).
+
+| Default MCTS | One thread | Four threads |
+|---|---:|---:|
+| Native | 0.893 / 0.598 | 0.942 / 0.789 |
+| Chromium 151 | 0.956 / 0.598 | 0.965 / 0.729 |
+| Firefox 153 | 0.905 / 0.615 | — |
+| WebKit 26.5 | 0.821 / 0.585 | 0.934 / 0.708 |
+
+The ten-stone position requires more net evaluations per visit with
+`mcts12/g000` ([leaf counts](#2026-12-20--how-much-stronger-is-the-complete-v5-candidate)).
+The native one-thread ratios with `mcts5/g002` on both sides were
+1.081 / 1.012. Across all four environments and both positions, minimax
+ran at 0.990 to 1.013 of its former speed and random playouts at 0.994
+to 1.001 on one thread. Timings are local to `build/release-0.24.0/`.
+
+**Package.** The built-in net in the 0.24.0 tarball matched all 194
+native fixed-visit searches in each of those three browser engines,
+including 96 continuations. The minimax comparison against 0.23.0
+matched all 66 requests and 188 progress reports under each of four
+configurations, both fresh and after reset.
+
+The browser harness must allow timed progress reports even for a fixed
+visit count. In Playwright's Firefox, `d4 a1 c4` at 20,000 visits and
+5.5 points took long enough for an extra report between visits 2 and
+20,000. The extra reports in the plain and isolated checks arrived after
+500 and 502 ms, respectively. Each matched a fresh search stopped at
+that report's visit count. The final result and continuation matched
+the native engine in both cases.
+
 ## 2026-12-20 — does mcts12 win on the browser clock?
 
 **Yes in Chromium 151.** At 100 ms per move the candidate beat both the
