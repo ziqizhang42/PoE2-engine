@@ -4,6 +4,87 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — do counts of open segments help minimax at equal time?
+
+**Take the segment layer to a direct gate against the installed net
+before starting another generation.** It beat v2 on identical labels
+with both sides charged for search time. The separate gate for the new
+v2 generation against the incumbent was inconclusive.
+
+**Screen on the old split.** Keep the v2 additive tables and its
+16-unit layer. Add 54 inputs to the layer's 19 gain summaries and
+12 ranking features. For each player, cut each of the 36 scoring lines
+at enemy stones. Count maximal spans by length (2 through 7) and
+friendly stones (1 through the length). This gives 27 counts per side,
+in side-to-move order. The five layer knots and integer scales stay
+the same. Trainable parameters rise from 7,805 to 12,125.
+
+Use the same 409,176 training positions, seed 20261121 and lookup
+settings as `run2/g000`. On 74,375 validation positions, mean absolute
+error after quantization fell from 1.455 to 1.379 **points** (5.23%).
+Every phase improved, most at plies 19–24 (7.66%). Both fits selected
+step 3,950. Leave the old test split out of the screen.
+
+**Fresh labels.** The [g001 recipe](../training/minimax/recipes/run2.toml)
+used `run2/g000` on `ad0261cd232c` for mixed trajectories and labels.
+Sample eight positions apiece from 16,000 games. Use 100k nodes for
+the search policy and up to one million per label with 16 MiB.
+Labeling took 21 minutes on two shards at a time with six workers each.
+All 128,000 positions got labels and 50,471 reached terminal depth.
+Deduplication left 89,546 training positions, 16,939 for validation
+and 16,387 for the sealed test.
+
+**Matched training.** Give each fresh training position weight 1
+and each of 407,840 retained `g000` training positions weight 0.2.
+Drop 960 older training duplicates and 376 older records that collide
+with fresh validation or test positions. Both models use the same
+dataset digests, counts, weights, lookup method, seed 20261220,
+optimizer settings and 4,000-step limit.
+
+The v2 and v3 fits selected steps 3,900 and 3,800. V3 lowered
+quantized mean absolute error in all eight ply buckets on both
+splits. In points, validation fell from 1.406 to 1.341 (4.65%) and
+sealed test from 1.415 to 1.359 (3.99%). On test positions with
+terminal labels, error fell from 1.651 to 1.592. For the others,
+it fell from 1.259 to 1.204.
+
+**Cost.** On one pinned core with 64 MiB, alternate the two nets
+for seven rounds at 250k nodes per position. On 16 openings the
+median rate fell from 7.12 to 6.58 million nodes/s (7.5%) and on
+16 middlegames from 7.64 to 7.16 (6.4%). The rates include startup
+once per group. Different nets can search different trees.
+
+**Game tests.** Play each opening in both colors with a 7-point
+handicap, 100 ms per move, one search thread and 64 MiB per engine.
+Use six match workers.
+
+On 1,000 shuffled `holdout-v3` openings (seed 1689845861642361467),
+v2 `run2/g001` scored **51.25%** against `run2/g000` with 805 wins,
+755 losses and 440 draws. The [gate](../eval/results.csv) reached
+its 2,000-game cap at +15.3 normalized Elo and LLR 1.731, below
+the acceptance boundary of 2.944. Its decision was `continue`.
+All games ended normally.
+
+In a fixed-length comparison on 1,000 shuffled `development-v3`
+openings (seed 2026122031), the v3 trial `179325c227b0` scored
+**53.675%** against the matched v2 `dc45bbcae000`. It won 843,
+lost 696 and drew 461, all normal. The paired 95% confidence
+sequence was 51.7–55.7% and the estimate was +46.2 normalized Elo.
+Both sides used the same experimental binary. This development
+comparison carries no installation decision. The opponents and
+opening books differ between the two matches, so the estimates
+cannot be added.
+
+**Reproduction.** The isolated trial in `build/mm-next/experiment/`
+on the training host uses the release search and a single native
+binary for v2 and v3. Each line pattern indexes a row of 54 byte
+counts. Sum the rows and apply the interpolated weights in pairs with
+AVX-512. The binary reproduced all 644 control searches with the
+existing evaluators. For each v3 net, C++ and Python agreed on
+65,536 positions and 28,672 transformed copies. The trial omits
+portable and WebAssembly implementations. The installed net remains
+`run2/g000`.
+
 ## 2026-12-20 — how much of the fixed-node slowdown can we recover?
 
 **Probe before playing the move.** The child's key and legal squares
