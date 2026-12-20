@@ -790,7 +790,7 @@ using BoardPotentials = std::array<std::uint16_t, 64>;
   const auto down = direction_values<14, 25>(patterns);
   const auto up = direction_values<25, 36>(patterns);
   BoardPotentials result;
-  const auto sum = [&]<int Half>() {
+  const auto sum = [&]<std::size_t Half>() {
     const auto widen = [](__m512i x) {
       return _mm512_cvtepu8_epi16(_mm512_extracti64x4_epi64(x, Half));
     };
