@@ -4,6 +4,76 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — does blocking belong in minimax move ordering?
+
+The first four moves get a full-depth search. The old order tries a
+cached move first, then scores the remaining moves by the mover's gain
+times 4,096 plus cutoff history, breaking ties by square index. A square
+can also be valuable because playing there denies the opponent a large
+gain. The net already ranks squares by this [swing](nets.md). Combining
+attack and defense in move ordering also has a precedent in
+[Gomoku](https://pp.bme.hu/eecs/article/download/11952/8157/45216).
+
+**Predicting a move.** Use only the 409,176 training records of
+`run2/g000`, labeled by `run1/g002` at 5M nodes. Rank legal moves by a
+weighted sum of both gains with square index as the tie-break, without
+a cached move or history. Count how often the teacher's selected move
+appears in the first four. Its search itself used the old order, and
+several moves can be equally good.
+
+| Mover to opponent weight | First | First four | Mean rank |
+|---|---:|---:|---:|
+| 1 to 0 | 24.72% | 51.47% | 7.94 |
+| 2 to 1 | 35.63% | 66.35% | 5.54 |
+| 4 to 3 | 38.83% | 68.41% | 5.37 |
+| 1 to 1 | 39.19% | 68.05% | 5.39 |
+| 0 to 1 | 25.57% | 49.86% | 8.14 |
+
+**Development matches.** Keep the cached move and history. Play each
+variant against the speed-only build `000459-23689ed655cd` on the same
+400 shuffled `development-v3` openings in both colors, seed 2026122020.
+Both engines use `run2/g000`, 7 points, one thread, 64 MiB, 20 ms per
+move, six workers. All games finished normally. Intervals are paired
+95% confidence sequences. The two variants change the balance with
+history as well as the ratio of the gains.
+
+| Weights (own, denied) | W–L–D | Score | Interval |
+|---|---:|---:|---:|
+| 4,096 and 3,072 | 315–318–167 | 49.81% | 46.2–53.4% |
+| 2,048 and 2,048 | 341–286–173 | 53.44% | 49.9–57.1% |
+
+The second variant averages the gains so history retains its scale.
+Keep the previous order under a node or depth limit, including when
+a clock can also stop the search. Only timed play changes.
+
+**What work changed?** Compare the second prototype with the speed-only
+build in cold 100 ms searches on six workers. On 72 development openings
+it completed 9.96 plies against 10.04. On 72 noisy-search positions at
+plies 16–29 from the same minimax training split it completed 12.03 against
+12.15. The respective node counts fell by 32,459 and 26,983 per search.
+Table cutoffs fell by 28,481 and 28,171. Fresh leaf evaluations fell by
+only 3,112 and 628. So a lower node rate here largely reflects fewer
+cheap table answers. Local scripts and results are in `build/mm24/`
+(`orders.py`, `probe.py` with seed 24122026, and `series.sh`).
+
+**Holdout gate.** Averaging the gains reached **51.35%** (807 wins,
+753 losses, 440 draws, paired 95% confidence sequence 49.26–53.44%).
+The estimate was +16.57 normalized Elo. The log-likelihood ratio of 2.162
+at 2,000 games fell short of 2.944, so the decision was `continue`.
+[The gate](../eval/results.csv) compared `000460-b2b68fb0c71c` with
+`000459-23689ed655cd` at 100 ms on `holdout-v3`, seed 16936366381091104716,
+with the other settings as above. All games finished normally.
+Revert this change on its own. The result is encouraging but inconclusive.
+
+With both speedups and this order, the two opening positions
+[below](#2026-12-20--can-minimax-skip-work-without-changing-the-search)
+ran at 1.055 and 1.115 times the native node rate of v0.24.0 and 1.067 and
+1.117 times its rate in Chromium 151. The twenty-stone position ran at
+0.985 natively. A repeat over nine alternating one-second searches reached
+depth 16 with both builds. The median counts went from 9.210M to 9.162M
+nodes, 4.768M to 4.001M table cutoffs and 2.710M to 3.052M fresh leaf
+evaluations. The lower node rate came with more work outside the table.
+
 ## 2026-12-20 — can minimax skip work without changing the search?
 
 **Yes.** First, skip ordering after a cached move cuts off the node.
