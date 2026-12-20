@@ -19,6 +19,10 @@
 #include <type_traits>
 #include <utility>
 
+#if defined(__AVX512VBMI__) && defined(__AVX512BW__)
+#include <immintrin.h>
+#endif
+
 #include "evaluation_inputs.hpp"
 #include "poe2/minimax/evaluation.hpp"
 #include "poe2/move.hpp"
@@ -528,6 +532,7 @@ class IdentityPolicy final {
   }
 
   static void start_node(int) noexcept {}
+  [[nodiscard]] static bool has_equivalent_moves(int) noexcept { return false; }
   [[nodiscard]] static Bitboard move_orbit(int, int move_index) noexcept {
     return Bitboard{1} << move_index;
   }
@@ -571,6 +576,10 @@ class D4Policy final {
     }
     child_keys_[index].clear();
     stabilizer_masks_[index] = tracker_.stabilizer_mask();
+  }
+
+  [[nodiscard]] bool has_equivalent_moves(int ply) const noexcept {
+    return stabilizer_masks_[static_cast<std::size_t>(ply)] > 1;
   }
 
   [[nodiscard]] Bitboard move_orbit(int ply, int move_index) const noexcept {
@@ -725,6 +734,77 @@ const auto kLinePotentials = []() noexcept {
   return total;
 }
 
+#if defined(__AVX512VBMI__) && defined(__AVX512BW__)
+// In each direction seven lines have room for length-four segments. Store all seven
+// results and a row of constants in one register, then shuffle into square order.
+struct DirectionLayout {
+  std::array<std::uint8_t, kBoardSize> lines{};
+  std::array<std::uint8_t, 64> offsets{};
+};
+
+consteval DirectionLayout direction_layout(std::size_t first, std::size_t end) {
+  DirectionLayout layout;
+  constexpr std::uint8_t constants = kBoardSize * sizeof(LinePotential);
+  layout.offsets.fill(constants);
+  std::size_t count = 0;
+  for (std::size_t i = first; i < end; ++i) {
+    const auto& line = pattern_gain::kScoringLines[i];
+    if (line.length < 4) {
+      // At an empty square a pair contributes eight regardless of its neighbour.
+      for (int j = 0; j < line.length; ++j) {
+        const int neighbours = (j > 0) + (j + 1 < line.length);
+        layout.offsets[line.cells[j]] = constants + neighbours;
+      }
+      continue;
+    }
+    layout.lines[count] = static_cast<std::uint8_t>(i);
+    for (int j = 0; j < line.length; ++j) {
+      layout.offsets[line.cells[j]] = static_cast<std::uint8_t>(count * sizeof(LinePotential) + j);
+    }
+    ++count;
+  }
+  assert(count == kBoardSize);
+  return layout;
+}
+
+// NOLINTBEGIN(portability-simd-intrinsics): move_potential is the portable implementation.
+template <std::size_t First, std::size_t End>
+[[nodiscard, gnu::always_inline]] inline __m512i direction_values(
+    const LinePatterns::Patterns& patterns) noexcept {
+  constexpr auto layout = direction_layout(First, End);
+  const auto load = [&](std::size_t i) {
+    return std::bit_cast<std::int64_t>(kLinePotentials[patterns[layout.lines[i]]]);
+  };
+  constexpr LinePotential constants{0, 8, 16};
+  const auto values = _mm512_set_epi64(std::bit_cast<std::int64_t>(constants), load(6), load(5),
+                                       load(4), load(3), load(2), load(1), load(0));
+  return _mm512_permutexvar_epi8(_mm512_loadu_si512(layout.offsets.data()), values);
+}
+
+using BoardPotentials = std::array<std::uint16_t, 64>;
+
+[[nodiscard, gnu::always_inline]] inline BoardPotentials board_potentials(
+    const LinePatterns::Patterns& patterns) noexcept {
+  const auto horizontal = direction_values<0, 7>(patterns);
+  const auto vertical = direction_values<7, 14>(patterns);
+  const auto down = direction_values<14, 25>(patterns);
+  const auto up = direction_values<25, 36>(patterns);
+  BoardPotentials result;
+  const auto sum = [&]<int Half>() {
+    const auto widen = [](__m512i x) {
+      return _mm512_cvtepu8_epi16(_mm512_extracti64x4_epi64(x, Half));
+    };
+    const auto straight = _mm512_add_epi16(widen(horizontal), widen(vertical));
+    const auto diagonal = _mm512_add_epi16(widen(down), widen(up));
+    _mm512_storeu_si512(result.data() + Half * 32, _mm512_add_epi16(straight, diagonal));
+  };
+  sum.template operator()<0>();
+  sum.template operator()<1>();
+  return result;
+}
+// NOLINTEND(portability-simd-intrinsics)
+#endif
+
 class MovePicker final {
  public:
   // Inlined, as are PositionSymmetryTracker::preview_move and Position::unmake_move, which the
@@ -736,17 +816,33 @@ class MovePicker final {
     const Player player = position.side_to_move();
     const MoveGains& gains = state.gains(ply);
     const auto& patterns = state.patterns(ply);
-    while (moves != 0) {
-      const int move_index = std::countr_zero(moves);
-      moves &= ~policy.move_orbit(ply, move_index);
+    const auto append = [&](int move_index, int potential) {
       const int swing = gains.gain(Player::kOne, move_index) + gains.gain(Player::kTwo, move_index);
-      const int potential = move_potential(patterns, move_index);
       // Three parts line potential to one part immediate swing, both in quarter points.
       const int order =
           (3 * potential + 4 * swing) * kOrderScale + state.history_score(player, move_index);
       const int key = order * kIndexRange - move_index;
       keys_[size_++] = key;
       best_ = std::max(best_, key);
+    };
+#if defined(__AVX512VBMI__) && defined(__AVX512BW__)
+    // With few moves the four lookups per square cost less than scoring the whole board.
+    if (!policy.has_equivalent_moves(ply) && std::popcount(moves) >= 20) {
+      const auto potentials = board_potentials(patterns);
+      while (moves != 0) {
+        const int index = std::countr_zero(moves);
+        moves &= moves - 1;
+        assert(potentials[index] == move_potential(patterns, index));
+        append(index, potentials[index]);
+      }
+    } else
+#endif
+    {
+      while (moves != 0) {
+        const int move_index = std::countr_zero(moves);
+        moves &= ~policy.move_orbit(ply, move_index);
+        append(move_index, move_potential(patterns, move_index));
+      }
     }
     state.record_score_gain_evaluations(2 * size_);
   }
@@ -886,12 +982,39 @@ struct DeferredMoves {
 // A search on one thread puts off no moves.
 struct NoDeferredMoves {};
 
+// A table cutoff needs only the child's key and legal moves. Play the move only
+// after the probe, then restore the parent on every exit, including a timeout.
+class ScopedMove final {
+ public:
+  ScopedMove(Position& position, int move_index) noexcept
+      : position_(position), played_(move_index >= 0) {
+    if (played_) {
+      position_.make_move_unchecked(move_index, undo_);
+    }
+  }
+  ScopedMove(const ScopedMove&) = delete;
+  ScopedMove& operator=(const ScopedMove&) = delete;
+  ~ScopedMove() {
+    if (played_) {
+      position_.unmake_move(undo_);
+    }
+  }
+  [[nodiscard]] Bitboard changed_gains() const noexcept {
+    return played_ ? MoveGains::changed_by(undo_) : 0;
+  }
+
+ private:
+  Position& position_;
+  bool played_;
+  MoveUndo undo_;
+};
+
 template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime, bool CheckNodes,
           typename State>
 [[nodiscard]] std::optional<NodeResult> negamax(Position& position, int depth, int ply, Score alpha,
                                                 Score beta, State& state, Policy& policy,
                                                 SearchPositionView<Policy, UseTable> view,
-                                                int pending_policy_move, Bitboard changed_gains) {
+                                                int pending_move, Bitboard legal_moves) {
   if constexpr (!UseTable) {
     state.clear_principal_variation(ply);
   }
@@ -901,7 +1024,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 
   const Score original_alpha = alpha;
   const Score original_beta = beta;
-  const Bitboard legal_moves = position.legal_moves();
+
   std::optional<Move> cached_move;
   if constexpr (UseTable) {
     const std::optional<TranspositionEntry> cached = state.probe(view.key, view.hash);
@@ -931,6 +1054,9 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     }
   }
 
+  ScopedMove applied{position, pending_move};
+  assert(legal_moves == position.legal_moves());
+  const Bitboard changed_gains = applied.changed_gains();
   if (depth == 0 || legal_moves == 0) {
     state.record_static_evaluation();
     Score value = 0;
@@ -944,7 +1070,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
       value = empty_count > 2
                   ? evaluate_pattern_gain_fixed(
                         position, legal_moves, empty_count,
-                        state.advance_inputs(ply, position, pending_policy_move, changed_gains),
+                        state.advance_inputs(ply, position, pending_move, changed_gains),
                         state.tables())
                   : evaluate_pattern_gain_fixed(position, legal_moves, empty_count, state.tables());
     } else if constexpr (UseTwoPlyClosure) {
@@ -961,22 +1087,21 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     return NodeResult{.value = value};
   }
 
-  if (pending_policy_move >= 0) {
-    state.advance_inputs(ply, position, pending_policy_move, changed_gains);
+  if (pending_move >= 0) {
+    state.advance_inputs(ply, position, pending_move, changed_gains);
   }
 
   // The canonical child view is enough for deadline, TT, and leaf handling, so the symmetry
   // tracker intentionally remains at the parent until this node is known to expand.
   if constexpr (Policy::kUsesSymmetry) {
-    if (pending_policy_move >= 0) {
-      policy.make_move(pending_policy_move);
+    if (pending_move >= 0) {
+      policy.make_move(pending_move);
     }
   }
-  const auto finish_node = [&policy,
-                            pending_policy_move](std::optional<NodeResult> result) noexcept {
+  const auto finish_node = [&policy, pending_move](std::optional<NodeResult> result) noexcept {
     if constexpr (Policy::kUsesSymmetry) {
-      if (pending_policy_move >= 0) {
-        policy.unmake_move(pending_policy_move);
+      if (pending_move >= 0) {
+        policy.unmake_move(pending_move);
       }
     }
     return result;
@@ -1029,14 +1154,10 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
       state.prefetch(child_view.hash);
     }
 
-    MoveUndo undo;
-    position.make_move_unchecked(move_index, undo);
-
-    const Bitboard changed_gains = MoveGains::changed_by(undo);
     const auto search_child = [&](int child_depth, Score child_alpha) {
       return negamax<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
           position, child_depth, ply + 1, child_alpha, -alpha, state, policy, child_view,
-          move_index, changed_gains);
+          move_index, legal_moves ^ move_bit);
     };
     if constexpr (State::kShared) {
       if (shares_moves) {
@@ -1062,7 +1183,6 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
       }
     }
 
-    position.unmake_move(undo);
     if (!child.has_value()) {
       return false;
     }
@@ -1156,13 +1276,10 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
       child_view = policy.preview_move(0, root_view, move_index);
     }
 
-    MoveUndo undo;
-    position.make_move_unchecked(move_index, undo);
     std::optional<NodeResult> child =
         negamax<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
             position, depth - 1, 1, -kSearchInfinity, -alpha, state, policy, child_view, move_index,
-            MoveGains::changed_by(undo));
-    position.unmake_move(undo);
+            position.legal_moves() ^ move_bit);
     if (!child.has_value()) {
       return false;
     }
@@ -1219,7 +1336,8 @@ class RootSearch final {
 
   [[nodiscard]] std::optional<NodeResult> search(int depth) {
     return negamax<Policy, UseTable, UseTwoPlyClosure, CheckTime, CheckNodes>(
-        position_, depth, 0, -kSearchInfinity, kSearchInfinity, state_, policy_, root_view_, -1, 0);
+        position_, depth, 0, -kSearchInfinity, kSearchInfinity, state_, policy_, root_view_, -1,
+        position_.legal_moves());
   }
 
   // Searches only the given root moves, and stores nothing for the root.

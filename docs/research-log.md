@@ -4,6 +4,41 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — how much of the fixed-node slowdown can we recover?
+
+**Probe before playing the move.** The child's key and legal squares
+suffice for a table cutoff. Defer the board update until the probe fails
+to settle the node. Also score open lines a direction at a time on
+AVX-512 VBMI and BW when at least 20 squares need scoring and none are
+equivalent by symmetry. Keep scalar lookups for smaller lists. Updating
+a second set of scores incrementally cost too much on the many nodes
+that try only a few moves.
+
+**Same search.** Compare with `86eaa783e8be`, one thread and `run2/g000`
+unless stated otherwise. All 644 searches matched byte for byte,
+including diagnostics. Use `development-v3` openings at 150k nodes and
+random games (seed 1220, every fourth ply) at 30k nodes or depth three.
+Include runs with no table, no symmetry, `run1/g002`, `static` or
+`two-ply-closure`. The 1,500-game stress runs on one and four threads
+checked 37,862 exact results with no failures.
+
+**Speed.** Seven interleaved native pairs on one pinned core, including
+startup. With 16 MiB, median throughput rose 7.3% on six openings,
+4.9% on seven middlegames (230k nodes each) and 4.0% on eight
+29-stone positions (170k each). With 64 MiB and two million nodes
+on `d4 c3` and the ten-stone opening it rose 3.1% and 3.5%.
+
+In Chromium 151 with 64 MiB, nine interleaved rounds on those two
+openings gave 4.5% and 2.7% more nodes in a fresh worker's first
+second. After reset the same two million nodes took 392 and 378 ms,
+down from 413 and 398 ms. All fixed-node results matched.
+
+A separate nine-round comparison with v0.24.0 puts that in context.
+The two million nodes took 390 vs 369 ms on `d4 c3` and 380 vs 388 ms
+on the ten-stone opening, reaching depth 13 instead of 11 on both.
+One second reached 14 instead of 12. The [extra internal nodes](#2026-12-20--does-fixed-node-minimax-follow-the-winning-search)
+still cost time on the first opening.
+
 ## 2026-12-20 — does fixed-node minimax follow the winning search?
 
 **Use the [timed winner](#2026-12-20--how-many-replies-does-timed-minimax-need-near-a-leaf)

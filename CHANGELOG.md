@@ -13,13 +13,13 @@ The engine reports `node-search 3`. Fixed-node results can change with
 the same net. Existing opening books remain playable. Generating new
 balanced books with this search requires a new correction.
 
-Minimax also skips redundant work in move ordering and symmetry checks.
-On their own these [optimizations](docs/research-log.md#2026-12-20--can-minimax-skip-work-without-changing-the-search)
-raised opening throughput by 8–9% natively and 9% in Chromium. With the
-[new search](docs/research-log.md#2026-12-20--does-fixed-node-minimax-follow-the-winning-search),
-Chromium reached depth 14 in one second on both test openings, up from
-12. Two million nodes took 3–10% longer and reached depth 13, up from
-11. All figures compare with 0.24.0 on one thread with a 64 MiB table.
+Minimax skips redundant move ordering and symmetry checks and avoids
+updating the board when a cached result settles a node. On CPUs with
+AVX-512 VBMI and BW it can score open lines for many moves at once.
+In [Chromium](docs/research-log.md#2026-12-20--how-much-of-the-fixed-node-slowdown-can-we-recover)
+with one thread and 64 MiB, both test openings reached depth 14 in
+one second, up from 12 in 0.24.0. Two million nodes reached depth 13,
+up from 11, taking 6% longer on one opening and 2% less on the other.
 
 ## 0.24.0 - 2026-12-20 · net run2/g000 · mcts net mcts12/g000
 
