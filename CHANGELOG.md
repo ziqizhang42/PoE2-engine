@@ -5,8 +5,15 @@
 Native and browser minimax now use `run3/g000` (`459a091a65d0`,
 `pattern-gain-v3`) by default. The previous net, `run2/g000`, remains
 available in the browser package. With the same search on both sides,
-the new net scored **54.11%** against it in 426 games on `holdout-v3`
-at 7 points and 100 ms per move.
+the new net scored **54.11%** against it in a [426-game gate](eval/results.csv)
+on `holdout-v3` at 7 points and 100 ms per move.
+
+Against 0.24.0, **native minimax scored 60.825% (+126.3 normalized Elo)**
+in the [2,000-game release comparison](eval/results.csv), with 1,016 wins,
+401 draws and 583 losses. In Chromium 151 the new package scored **61.28%**
+in 164 games before the sequential test stopped. Both matches used one
+thread, 64 MiB, 100 ms per move and both colors on shuffled `holdout-v3`
+at 7 points.
 
 The evaluator counts open segments for each player and adds their
 contributions to the same 16 units as in v2. Native and browser engines
@@ -27,6 +34,10 @@ balanced books with this search requires a new correction.
 Minimax skips redundant move ordering and symmetry checks and avoids
 updating the board when a cached result settles a node. On CPUs with
 AVX-512 VBMI and BW it can score open lines for many moves at once.
+
+On the two [Chromium test positions](docs/research-log.md#2026-12-20--how-much-did-0250-gain-over-0240),
+one thread with 64 MiB reached depth 14 in one second, up from 12.
+Two million nodes took 13% and 4% longer and reached depth 13, up from 11.
 
 ## 0.24.0 - 2026-12-20 · net run2/g000 · mcts net mcts12/g000
 

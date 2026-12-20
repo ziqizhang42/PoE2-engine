@@ -4,6 +4,68 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — how much did 0.25.0 gain over 0.24.0?
+
+**Minimax scored 60.825% in the [2,000-game release comparison](../eval/results.csv).**
+Build `000480-57416bcb68c5` won 1,016, drew 401 and lost 583 against
+`000458-ef475ce09f8e` (+126.3 normalized Elo, paired 95% confidence
+sequence 58.69–63.10%). Of 1,000 opening pairs it won 379, split 553
+and lost 68. The match went the full distance, with seed 11407220938742114167.
+This measures the new move ordering, pruning, speed work and net together.
+The [net gate](#2026-12-20--does-the-production-segment-layer-beat-the-installed-net)
+holds the search fixed.
+
+**Chromium 151.** The 0.25.0 package won 85, drew 31 and lost 48 against
+the 0.24.0 package, scoring 61.28% (paired 95% sequence 55.28–68.25%).
+On seed 2026122051 the sequential test of 0 against +20 normalized Elo
+accepted the alternative after 82 pairs (LLR 2.947, boundary 2.944).
+Give the longer native match more weight when estimating the size of the gain.
+
+Both matches used the built-in nets, one thread and 64 MiB per engine,
+100 ms per move, both colors on shuffled `holdout-v3` at 7 points and six
+workers. The browser match used the native runner with a separate Chromium
+instance for each engine. Each engine loaded the packaged WebAssembly, warmed
+up and reset between games. The runner allowed 30 seconds for startup and
+the driver checked every analysis against a one-second limit. All counted games in both matches
+finished normally. Replaying the browser moves reproduced every score.
+
+**Speed.** Run seven interleaved rounds on one pinned native core with
+64 MiB, 250k nodes per position and 16 positions per group. Count process
+startup once per group. The production build with v3 searched 6.70M nodes/s
+in openings and 7.34M in middlegames. The development trial with those
+weights reached 6.58M and 7.16M. The production build with v2 reached
+7.08M and 7.74M. The previous release with v2 reached 6.94M and 7.16M.
+The two v3 implementations gave identical fixed-node results. Changing
+nets or search versions can change the tree. On a separate 17-round check
+with the v1 net `run1/g002`, the builds before and after adding v3 agreed
+at fixed nodes and the median rates were within 0.4% on both groups.
+
+In Chromium 151, alternate the two packages and a control loading the old net
+on the new search. Use one thread and 64 MiB. Warm up first, take medians
+over nine rounds on fresh engines and reset before the two-million-node
+search. The second position is `a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`.
+
+| Position | Package | Nodes in 1 s | Depth | Time to depth 12 | Time for 2M nodes | Depth at 2M |
+|---|---|---:|---:|---:|---:|---:|
+| `d4 c3` | 0.24.0 | 5.15M | 12 | 482 ms | 362 ms | 11 |
+| `d4 c3` | 0.25.0 with `run2/g000` | 4.89M | 14 | 130 ms | 392 ms | 13 |
+| `d4 c3` | 0.25.0 | 4.67M | 14 | 125 ms | 410 ms | 13 |
+| 10 stones | 0.24.0 | 5.10M | 12 | 530 ms | 382 ms | 11 |
+| 10 stones | 0.25.0 with `run2/g000` | 5.13M | 14 | 118 ms | 378 ms | 13 |
+| 10 stones | 0.25.0 | 4.85M | 14 | 129 ms | 398 ms | 13 |
+
+With fresh browser workers the first one-second search went from 5.03M
+to 4.61M nodes after `d4 c3`, and from 5.02M to 4.78M after ten stones.
+The extra segment lookups cost throughput. The new search reached greater
+depth at either budget and both matches include the inference cost.
+
+The package passed the isolated and non-isolated thread checks in Chromium
+151, Firefox 153 and WebKit 26.5. At 16 MiB of hash, the memory stress runs
+succeeded with the WebAssembly heap capped at 22 MiB on one thread, 53 MiB
+on 16 threads and 88 MiB with all board sizes on one thread. The respective
+allowances are 32, 62 and 96 MiB. Local measurements and browser transcripts
+are in `build/v3rel/`.
+
 ## 2026-12-20 — does the production segment layer beat the installed net?
 
 **Install `run3/g000`.** Its [gate](../eval/results.csv) against `run2/g000`
