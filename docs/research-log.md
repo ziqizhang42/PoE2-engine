@@ -4,6 +4,241 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — how many replies does timed minimax need near a leaf?
+
+**Keep the open-line order and limit replies near the leaves in
+timed play.** With the same `run2/g000` net, minimax `000468-5a211faa318e`
+scored **57.14%** against the speed-only build `000465-75962e7e7096`
+in the [holdout gate](../eval/results.csv). On 126 shuffled
+`holdout-v3` openings in both colors it won 115 games, lost 79 and
+drew 58. Both engines played at 7 points with 100 ms per move, one
+thread and 64 MiB. The runner used six workers and seed 13126336958453205210.
+All 252 counted games ended normally. The runner discarded ten games
+already in flight at the stop.
+
+For 0 against +20 normalized Elo the log-likelihood ratio reached
+3.005, above the 2.944 threshold for `accept_alt`. The estimate was
++81.39 normalized Elo, with a paired 95% confidence sequence of
+51.53–63.45% on the game score. The early stop leaves the size of
+the gain uncertain.
+
+The [previous trials](#2026-12-20--do-deeper-reductions-or-principal-variation-search-help-minimax)
+left the last two plies alone. They can be expensive. With 30 empty squares
+a node one ply from the horizon may need 30 evaluations to show that
+none of the moves improves the bound. Try just the first four moves
+there and eight with two plies left. Always keep the cached move first,
+count it toward the limit, and count only distinct children searched.
+Leave the root, fixed-depth and fixed-node searches and the final
+verification of perfect play free of these limits.
+
+**What to put first.** A square matters both for the points a player can
+take there and for those the opponent could take. Their sum is the swing.
+For a longer view, count unblocked segments through the square, too.
+A run of length two or longer scores exactly two per adjacent pair
+plus two for every contained segment of length four, four for length
+five, eight for six and sixteen for seven. For example, a five scores
+eight from pairs, four from its two fours and four from the five.
+
+For ordering, give each other empty cell an independent half chance
+of contributing to each side's run. Sum the expected contributions for
+the two possible owners of the move. Count lengths two, four, five and
+six. Omit sevens and singleton adjustments in this estimate. Blend three
+parts of that estimate with one part immediate swing, which does account
+for sevens and singletons. This uses the line patterns the search already
+maintains. It needs no fitted weights.
+
+Compare with the move picked at 5M nodes by `run1/g002`, the teacher
+of `run2/g000`. Explore the segment lengths, discount and blend on every
+twelfth training record (34,098 positions), then check the other
+375,078. No table or history, ties by square index. These are agreement
+rates with one move chosen by an earlier search. Other moves can be as good.
+
+| Order | First | First four | First eight | Mean rank | First four at plies 4–11 |
+|---|---:|---:|---:|---:|---:|
+| Mover's gain | 24.72% | 51.51% | 67.75% | 7.94 | 17.45% |
+| Swing | 39.22% | 68.09% | 81.59% | 5.38 | 24.32% |
+| Open lines and swing | 64.87% | 93.86% | 99.48% | 1.79 | 86.81% |
+
+**Development matches.** Each trial played the current speed-only
+minimax (`000465-75962e7e7096`, identical to `000459-23689ed655cd`)
+on the same 400 shuffled `development-v3` openings in both colors,
+seed 2026122021. Use 20 ms per move, `run2/g000`, 7 points, one thread,
+64 MiB and six workers. Intervals are paired 95% confidence sequences
+for each match. The trials share openings, so use them to choose a
+candidate and reserve `holdout-v3` for its gate. Depths are means from
+separate cold 100 ms searches of the same 72 openings and 72 middlegames
+as the [swing trial](#2026-12-20--does-blocking-belong-in-minimax-move-ordering).
+
+| Order and history | Limits from the leaf | Opening / middle depth | W–L–D | Score | Interval |
+|---|---|---:|---:|---:|---:|
+| Current | None | 10.0 / 12.2 | — | — | — |
+| Mover's gain | 4, 8 | 10.99 / 12.58 | 209–436–155 | 35.81% | 31.6–39.9% |
+| Swing | 4, 8 | 11.04 / 12.86 | 343–299–158 | 52.75% | 48.7–56.8% |
+| Swing, penalize all misses | None | 10.06 / 12.08 | 327–304–169 | 51.44% | 47.9–55.0% |
+| Swing, penalize all misses | 4, 8 | 11.15 / 12.94 | 357–278–165 | 54.94% | 51.3–58.7% |
+| Open lines | None | 10.14 / 12.19 | 333–282–185 | 53.19% | 49.5–57.0% |
+| Open lines | 4, 8 | 11.19 / 12.97 | 365–252–183 | 57.06% | 53.4–60.8% |
+| Open lines, 4× weight | 4, 8 | 11.17 / 12.90 | 365–273–162 | 55.75% | 51.9–59.7% |
+| Open lines, 4× weight | 2, 4, 8, 16 | 11.63 / 13.50 | 378–237–185 | 58.81% | 55.4–62.4% |
+
+The swing trials take the mean of both gains, at 4,096 per point plus
+history. The open-line trials average the two players in the
+same way. The 4× trials quadruple the contribution of this blend
+relative to history. The two penalty trials reward a cutoff by
+`min(4096, 16 × depth³)` and penalize each move tried before it by the
+same amount, damping each update as the score approaches its limit. Other trials
+keep the old reward and the small penalty on just the last miss.
+
+Limiting replies without improving the order lost badly even though
+the search went deeper. With open lines alone the fraction of opening
+alpha-beta cutoffs on the first move rose from 93.1% to 99.4%. The mean
+depth rose only about an eighth of a ply. Where there was no cutoff the
+engine still tried every move. Limiting replies to four and eight there
+added another ply. All 6,400 games finished normally.
+
+**Endgames.** Sample 80 positions with each of 16, 17 and 18 empty
+squares from the noisy-search training records of `run2/g000` (seed
+2026122022). Give each search 100 ms from a fresh game. Separately
+solve the position with a full-depth search by the original
+`two-ply-closure` engine. When a timed move differs, solve its child
+too to allow for ties. Count the moves that cost points under perfect
+play, including searches that ran out of time before verification.
+
+| Order and history | Limits | 16 empty | 17 empty | 18 empty | Total misses |
+|---|---|---:|---:|---:|---:|
+| Current | None | 1 | 1 | 3 | 5 |
+| Swing, penalize all misses | 4, 8 | 0 | 0 | 1 | 1 |
+| Open lines | None | 0 | 2 | 3 | 5 |
+| Open lines | 4, 8 | 0 | 0 | 3 | 3 |
+| Open lines, 4× weight | 4, 8 | 0 | 0 | 1 | 1 |
+| Open lines, 4× weight | 2, 4, 8, 16 | 0 | 2 | 2 | 4 |
+
+Each miss cost one point. On one board with 17 empty squares, playing
+`d7` instead of `f1` gave up a win for a draw. Open lines without limits
+and the most aggressive pruning both did this. The sample is too small
+to separate the other differences reliably.
+
+**Selecting a short list.** When the limit is at most eight, take the
+largest key smaller than the preceding key on each request after the
+first. The square index makes the keys unique. Compare with sorting
+the whole list on the second request. On the [three speed
+positions](#2026-12-20--can-minimax-skip-work-without-changing-the-search),
+median native node rates changed by +4.1%, +3.9% and −0.7% with limits
+4 and 8, and +15.6%, +9.8% and +2.7% with limits 2, 4, 8 and 16
+(five one-second searches per position, alternating the order of
+the four builds). The development matches used the original sort.
+
+**Choice for the gate.** Match the two leading variants at 100 ms per
+move on 200 shuffled `development-v3` openings, seed 2026122023, both
+colors. The more aggressive one scored 51.88%
+(160–145–95, paired 95% confidence sequence 47.5–56.3%). The direct match
+did not settle the difference. Choose open lines with the original
+history scale and limits 4 and 8 for the gate. It leaves the deeper
+reductions intact, prunes only below the depth where threads put off
+one another's moves, and avoided the lost win above. The more aggressive
+trial remains worth revisiting separately.
+
+**Stopping.** With fewer replies, another iteration or two could fit
+between the search's 256-node checks of the stop signal. A stop requested
+in the progress callback after depth 2 let a search complete depth 4.
+The search now checks again when that callback returns, for one line
+or several. A four-empty-square regression case still gives −41 and
+`a1 b1 c1 d1` under both move orders. The timed search now takes 99 nodes
+instead of 126 and a fixed-depth search still takes 85.
+
+**Native cost.** Repeat the 144 cold searches at 100 ms with the
+optimized selection. Against the speed-only build, mean depth rose
+from 10.03 to 11.28 in the openings and from 12.17 to 13.00 in the
+middlegames. The candidate finished two plies deeper 28 times, one
+deeper 95 times, at the same depth 20 times and one shallower once.
+It chose a different move 33 times.
+
+| Mean count per opening | Speed only | Candidate |
+|---|---:|---:|
+| Positions visited | 684,537 | 598,236 |
+| Answered by the table | 250,551 | 191,068 |
+| Leaf evaluations | 302,306 | 218,402 |
+| Internal nodes expanded | 131,680 | 188,767 |
+
+On the openings the search expands 43% more internal nodes, with more work
+to order the moves at each one. It visits fewer leaves and gets fewer cheap
+answers from the table. On the same three speed positions, medians
+over five alternating one-second rounds on one thread with 64 MiB
+gave the following rates and depths.
+
+| Position | v0.24.0 M/s, depth | Speed only | Candidate |
+|---|---:|---:|---:|
+| `d4 c3` | 7.11, 13 | 7.90, 13 | 6.59, 14 |
+| Ten stones | 7.52, 13 | 8.10, 13 | 7.00, 14 |
+| Twenty stones | 9.16, 16 | 9.85, 17 | 8.49, 16 |
+
+**Browser speed.** In Chromium 151 compare the candidate with the
+released v0.24.0 package. Use one thread, 64 MiB and
+nine interleaved rounds on an isolated page. Take the median of fresh
+one-second searches on the [standard positions](#2026-12-20--can-minimax-skip-work-without-changing-the-search).
+Measure the node rate in a fresh worker each time. In a second test,
+warm up the modules, record the time to each depth and, after a reset,
+time the same two-million-node request. All fixed results matched.
+
+| Position | Million nodes/s | Depth | Nodes to depth 12 | ms to depth 12 | ms to 2M fixed |
+|---|---:|---:|---:|---:|---:|
+| `d4 c3` | 4.994 → 4.484 | 12 → 14 | 2,456,768 → 668,901 | 490 → 142 | 370 → 345 |
+| Ten stones | 5.026 → 4.683 | 12 → 14 | 2,641,139 → 621,408 | 538 → 129 | 385 → 363 |
+
+The timed search visits 7–10% fewer positions per second. It needs
+73–76% fewer positions to finish depth 12. That depth now omits some replies.
+The equal-work test still takes 6–7% less time than v0.24.0.
+
+**Correctness.** To compare the optimized selection with the trial,
+force the timed policy under a fixed node count in two test binaries.
+All 552 searches matched, including the diagnostics. The regular engine
+matched the speed-only build in 644 searches with node or depth limits.
+These included both net designs, both other evaluators, searches without
+a table or without symmetry and continuations within a game. The
+WebAssembly smoke and instruction tests passed. Against v0.24.0 the
+package matched 66 fixed-depth and error requests and 188 progress
+reports, then 192 node-limited searches and 1,360 reports.
+
+All 452 tests passed in both debug and release. Formatting and
+clang-tidy passed in debug. The gate binary matched the timed binary
+byte for byte. ThreadSanitizer passed. From 16 empty squares, the
+exactness stress test played 1,500 games on one thread and 1,500 on
+four. It checked 18,362 and 19,170 exact results respectively, played
+out 79,464 lines and found no errors.
+
+**Memory.** The ordering table adds 26,208 bytes, shared by all
+threads. Force the memory of a WebAssembly engine with a 64 MiB
+table down to the nearest working MiB in the heavy request test
+(`build/threads/wasm/memheavy.mjs`, short timing setting). With one
+thread both packages passed at 68 MiB and failed at 67. With sixteen
+threads both passed at 84 MiB and failed at 83. The package allocates
+80 and 110 MiB respectively.
+
+**How far behind MCTS?** Play both versions of minimax against the
+same MCTS (`mcts12/g000`, 256 MiB, defaults of `000465-75962e7e7096`).
+Use 100 shuffled `development-v3` openings in both colors for each
+match, seed 2026121967, 7 points, 100 ms per move, one thread, six
+workers and 64 MiB for minimax. All 400 games ended normally. The table
+shows minimax's scores with paired 95% confidence sequences.
+
+| Minimax | W–L–D | Score | Interval |
+|---|---:|---:|---:|
+| Speed only | 39–119–42 | 30.00% | 23.7–35.7% |
+| Open lines and limits | 50–113–37 | 34.25% | 27.9–39.7% |
+
+Minimax scored better on 27 opening pairs, the same on 60 and worse
+on 13. The gain was 4.25 percentage points. Taking the difference
+within each opening gives a standard error of 1.81 points and an
+approximate 95% paired t interval of +0.65 to +7.85 points. This
+short development match suggests a smaller gap. MCTS still leads
+comfortably at this time limit.
+
+Local scripts, trial sources, games and timing logs are in
+`build/mm-search/`. See `rank.log`, `first.log`, `shape.log`, `endgame.log`,
+`finalists.log`, `sorting.log`, `validation.log`, `metrics.log`,
+`capacity.log`, `gate.log` and `cross.log`. From the repository root,
+`python3 build/mm-search/gap.py` compares the two matches by opening.
+
 ## 2026-12-20 — how far does the faster minimax get at 100 ms?
 
 Compare the [two speedups](#2026-12-20--can-minimax-skip-work-without-changing-the-search)
