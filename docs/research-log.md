@@ -4,6 +4,96 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — how far does the faster minimax get at 100 ms?
+
+Compare the [two speedups](#2026-12-20--can-minimax-skip-work-without-changing-the-search)
+together (`000459-23689ed655cd`) with v0.24.0 (`000458-ef475ce09f8e`).
+Both use `run2/g000`, the same search, one thread, 64 MiB, 7 points, and
+six workers. In the same cold searches as the ordering study, mean completed
+depth rose from 9.81 to 10.01 on 72 `development-v3` openings and from
+11.99 to 12.17 on 72 middlegames. Of the 144 positions, 29 finished one
+ply deeper, 114 at the same depth and one a ply shallower. Four selected
+moves changed.
+
+The faster build scored **52.30%** (420 wins, 374 losses, 206 draws)
+in a fixed [comparison](../eval/results.csv) at 100 ms a move. Each side
+played both colors on 500 shuffled `development-v3` openings, seed
+16318779262471309160.
+All games ended normally. The estimate was +32.9 normalized Elo, with a
+paired 95% confidence sequence of 49.86–54.78% on the game score. The
+runner reported `accept_alt` (log-likelihood ratio 3.707), but this match
+had no early stopping and used the development book. Its row is a
+comparison and leaves the champion unchanged. The interval includes even
+play. Keep the speedups for the measured throughput gain and identical
+play at fixed depths and node limits.
+
+**Verification.** On the retained code, `make full-check` passed all
+451 tests in each of debug and release, formatting and clang-tidy.
+The release binary matched the timed and compared builds byte for byte.
+Starting with 16 empty squares, `make exact-stress` played 1,500 games
+each on one and four threads. It saw 17,642 and 18,185 exact results
+respectively, played out 78,560 lines and found no failures.
+`make tsan-check` passed. The WebAssembly rebuild matched the timed
+module byte for byte and passed both the smoke and instruction tests.
+Against the released package, the Node harness matched another 192
+node-limited searches and 1,360 progress reports exactly. These included
+resets, continuations, one to three lines, and a node limit with and
+without a clock.
+
+**Other browsers.** Compare the same WebAssembly module with the
+v0.24.0 package on the two standard openings, one thread and 64 MiB.
+Take medians of nine fresh one-second searches on an isolated page.
+WebKit and Playwright Firefox alternate builds. Mozilla Firefox runs each
+module in a separate session. Playwright's Firefox uses the baseline
+compiler only, so keep the figures separate. Rates are millions of
+positions per second, release first.
+
+| Browser | `d4 c3` | Ten stones |
+|---|---:|---:|
+| WebKit 26.5 | 5.114 → 5.519 (+7.9%) | 5.061 → 5.548 (+9.6%) |
+| Firefox 153, Mozilla | 5.032 → 5.397 (+7.2%) | 5.038 → 5.401 (+7.2%) |
+| Firefox 153, Playwright | 0.823 → 0.867 (+5.4%) | 0.754 → 0.808 (+7.2%) |
+
+Local results in `build/mm24/` are in `depth-speed-dev100.txt`,
+`compare-speed.log` and `final-checks.log`.
+
+## 2026-12-20 — do deeper reductions or principal variation search help minimax?
+
+Test each on its own against the speed-only build `000459-23689ed655cd`,
+with the original move order. Only timed play changes. Both trials keep
+the cached move first, the same cutoff history, and the full search
+that must finish before a result is called exact.
+
+- **Deeper reductions.** The [November study](#2026-11-18-which-search-changes-add-strength-at-a-fixed-time)
+  left a third ply to try. Starting with move five, reduce by three
+  plies where possible (depth four or greater), still by two at depth
+  three. Search any move that beats the bound again at full depth.
+- **Principal variation search.** After the first move, test each
+  alternative against the current best score with a one-unit window
+  before searching the whole window. Reopen the window only for a
+  result strictly between the bounds. Keep the usual two-ply reduction
+  and apply this test to full-depth searches, including retries, when
+  the child has at least one ply left. Skip it during exact verification.
+
+Use the same 72 openings and 72 middlegames as the [ordering
+study](#2026-12-20--does-blocking-belong-in-minimax-move-ordering)
+for cold searches of 100 ms. Depths below are means, baseline first.
+Play each trial at 20 ms per move on the same 400 shuffled
+`development-v3` openings in both colors (seed 2026122020, 7 points,
+`run2/g000`, one thread and 64 MiB each, six workers). All games finished
+normally. Intervals are paired 95% confidence sequences.
+
+| Trial | Opening depth | Middlegame depth | W–L–D | Score | Interval |
+|---|---:|---:|---:|---:|---:|
+| Deeper reductions | 10.06 → 11.03 | 12.15 → 13.32 | 312–319–169 | 49.56% | 46.1–53.1% |
+| Principal variation search | 10.03 → 10.04 | 12.18 → 12.15 | 304–324–172 | 48.75% | 45.3–52.1% |
+
+Deeper reductions bought a ply but gave no sign of a better game score.
+Principal variation search barely changed depth. Neither justified a
+holdout gate or a combination with the ordering change. These are short
+development matches. They do not establish a loss at 100 ms. Local sources
+and logs are in `build/mm24/` under `third` and `pvs`.
+
 ## 2026-12-20 — does blocking belong in minimax move ordering?
 
 The first four moves get a full-depth search. The old order tries a
