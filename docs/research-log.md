@@ -4,6 +4,48 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — does fixed-node minimax follow the winning search?
+
+**Use the [timed winner](#2026-12-20--how-many-replies-does-timed-minimax-need-near-a-leaf)
+for node budgets too.** The decision rests on the 100 ms `holdout-v3` gate
+at 7 points for `000468-5a211faa318e`. There was no separate fixed-node
+strength test. Node search 3 uses the same open-line order and limits of
+four and eight replies below the root. One difference matters for labels.
+With a node limit the last depth goes straight to full verification, even
+with a clock. An explicit depth uses the new order and searches every
+move at full depth until cutoff.
+
+**Replay.** In a copy of the gated engine, force its timed search under
+a node budget. Before the last depth all 212 searches at 20k, 100k or
+200k nodes matched node search 3 with and without a clock, including
+diagnostics and principal variations. Use 60 `development-v3` openings
+and 40 random middlegames (seed 2026122030) with `run2/g000`, then
+subsets with `run1/g002`, both other evaluators, no table or no symmetry.
+The 100 default searches matched WebAssembly after reset. Adding 20 late
+positions to each configuration gave 332 full depth-four scores, all
+unchanged. Tied moves and node counts can change.
+
+**Labels.** On those 120 positions, use 100k nodes, 16 MiB and both
+`pattern-gain` and `two-ply-closure`. All 240 teacher records matched
+direct searches at both the deepest and the selected training depth.
+Forty reached terminal depth. One and four workers wrote identical
+label files. The exactness stress test checked 37,748 exact results over
+1,500 games each on one and four threads with no failures.
+
+**Browser cost.** Repeat the timed study in Chromium 151 with one thread,
+64 MiB and nine interleaved rounds. On `d4 c3` and the ten-stone opening
+the node counts at every common timed depth matched the gated build.
+Median times to depth 12 fell from 145 and 129 ms to 137 and 122 ms.
+Both builds reached depth 14 in one second. Against v0.24.0 the new
+search visited 7% and 4% fewer nodes per second in a fresh worker.
+
+After reset, two million nodes reached depth 13 on both openings,
+up from 11 in v0.24.0. Median times rose from 369 to 406 ms and
+383 to 393 ms. The same node count buys a different mix of work.
+Subtract table cutoffs and leaf evaluations from the native node counts.
+The search expanded 558,379 internal nodes instead of 326,392 on
+`d4 c3` and 620,748 instead of 386,933 on the ten-stone opening.
+
 ## 2026-12-20 — how many replies does timed minimax need near a leaf?
 
 **Keep the open-line order and limit replies near the leaves in

@@ -37,9 +37,8 @@ constexpr Score kSearchInfinity = std::numeric_limits<Score>::max();
 using HistoryScore = std::int16_t;
 using HistoryScores = std::array<std::array<HistoryScore, kCellCount>, 2>;
 constexpr int kHistoryScoreLimit = 16'384;
-// One point of immediate score gain remains valuable, but sufficiently established history may
-// override a small gain difference instead of being limited to exact-gain ties.
-constexpr int kScoreGainHistoryScale = 4'096;
+// History can outweigh a small difference in the square's value.
+constexpr int kHistoryUnitsPerPoint = 4'096;
 // On a 7x7 board, one placement can join two length-three runs in each of four directions:
 // 4 * (64 - 4 - 4) = 224 points.
 constexpr Score kMaximumMoveScoreGain = 224;
@@ -60,10 +59,9 @@ static_assert(kMaximumMoveScoreGain <= std::numeric_limits<std::uint8_t>::max())
 
 struct SearchBudget {
   Clock::time_point deadline = Clock::time_point::max();
-  std::uint64_t node_limit = std::numeric_limits<std::uint64_t>::max();
+  std::uint64_t node_limit = 0;
   engine::StopSignal stop;
   bool reduce_late_moves = false;
-  bool timed_play = false;
 };
 
 [[nodiscard]] SearchBudget make_search_budget(const engine::EngineLimits& limits) noexcept {
@@ -75,16 +73,10 @@ struct SearchBudget {
     budget.deadline =
         engine::deadline_after(Clock::now(), *limits.move_time).value_or(Clock::time_point::max());
   }
-  if (limits.nodes.has_value() && *limits.nodes > 0) {
-    budget.node_limit = *limits.nodes;
-  }
+  budget.node_limit = limits.nodes.value_or(0);
   budget.stop = limits.stop;
-  const bool has_node_budget = budget.node_limit != std::numeric_limits<std::uint64_t>::max();
   // A requested depth means that depth for every move.
-  budget.reduce_late_moves = (has_deadline || has_node_budget) && !limits.depth.has_value();
-  // A clock alongside a fixed budget can only stop the search. In particular, node-limited
-  // labels may reach the last depth only in a full search.
-  budget.timed_play = budget.reduce_late_moves && limits.nodes.value_or(0) == 0;
+  budget.reduce_late_moves = (has_deadline || budget.node_limit != 0) && !limits.depth.has_value();
   return budget;
 }
 
@@ -230,7 +222,6 @@ class SearchState final {
         node_limit_(budget.node_limit),
         stop_(budget.stop),
         reduce_late_moves_(budget.reduce_late_moves),
-        timed_play_(budget.timed_play),
         terminal_depth_(terminal_depth_with(evaluator.kind, root)),
         table_(table),
         history_scores_(history_scores),
@@ -290,7 +281,7 @@ class SearchState final {
   void prefetch(PositionHash hash) const noexcept { table_.prefetch(hash); }
 
   [[nodiscard]] bool reduces_late_moves() const noexcept { return reduce_late_moves_; }
-  [[nodiscard]] bool timed_play() const noexcept { return timed_play_; }
+  [[nodiscard]] bool has_node_limit() const noexcept { return node_limit_ != 0; }
   void stop_reducing_late_moves() noexcept { reduce_late_moves_ = false; }
 
   // A finished depth gives the result of perfect play when it reaches the end of the game and
@@ -465,7 +456,6 @@ class SearchState final {
   std::uint64_t node_limit_;
   engine::StopSignal stop_;
   bool reduce_late_moves_;
-  bool timed_play_;
   int terminal_depth_;
   TranspositionTable& table_;
   HistoryScores& history_scores_;
@@ -745,24 +735,20 @@ class MovePicker final {
                                     const Policy& policy, State& state) {
     const Player player = position.side_to_move();
     const MoveGains& gains = state.gains(ply);
-    const bool timed = state.timed_play();
+    const auto& patterns = state.patterns(ply);
     while (moves != 0) {
       const int move_index = std::countr_zero(moves);
       moves &= ~policy.move_orbit(ply, move_index);
-      const int gain = gains.gain(player, move_index);
-      int order = gain * kScoreGainHistoryScale;
-      if (timed) {
-        const int swing = gain + gains.gain(opponent(player), move_index);
-        const int potential = move_potential(state.patterns(ply), move_index);
-        // Three parts line potential to one part immediate swing, both in quarter points.
-        order = (3 * potential + 4 * swing) * kTimedOrderScale;
-      }
-      order += state.history_score(player, move_index);
+      const int swing = gains.gain(Player::kOne, move_index) + gains.gain(Player::kTwo, move_index);
+      const int potential = move_potential(patterns, move_index);
+      // Three parts line potential to one part immediate swing, both in quarter points.
+      const int order =
+          (3 * potential + 4 * swing) * kOrderScale + state.history_score(player, move_index);
       const int key = order * kIndexRange - move_index;
       keys_[size_++] = key;
       best_ = std::max(best_, key);
     }
-    state.record_score_gain_evaluations(timed ? 2 * size_ : size_);
+    state.record_score_gain_evaluations(2 * size_);
   }
 
   [[nodiscard]] int next(int limit = kCellCount) noexcept {
@@ -802,15 +788,13 @@ class MovePicker final {
 
  private:
   // The blend sums four weights in quarter points over the two players.
-  static constexpr int kTimedOrderScale = kScoreGainHistoryScale / (4 * 4 * 2);
+  static constexpr int kOrderScale = kHistoryUnitsPerPoint / (4 * 4 * 2);
   static constexpr int kMaximumMovePotential =
       static_cast<int>(pattern_gain::kMaximumLinesPerCell) * kMaximumLinePotential;
-  static constexpr int kMaximumTimedOrder =
-      (3 * kMaximumMovePotential + 4 * 2 * kMaximumMoveScoreGain) * kTimedOrderScale;
+  static constexpr int kMaximumOrder =
+      (3 * kMaximumMovePotential + 4 * 2 * kMaximumMoveScoreGain) * kOrderScale;
   static constexpr int kIndexRange = std::bit_ceil(static_cast<unsigned>(kCellCount));
-  static_assert(kMaximumTimedOrder + kHistoryScoreLimit <=
-                std::numeric_limits<int>::max() / kIndexRange);
-  static_assert((kMaximumMoveScoreGain * kScoreGainHistoryScale + kHistoryScoreLimit) <=
+  static_assert(kMaximumOrder + kHistoryScoreLimit <=
                 std::numeric_limits<int>::max() / kIndexRange);
 
   // Smaller square indices win ties. The low bits of the negated key recover the
@@ -865,14 +849,13 @@ void store_result(State& state, const CanonicalPositionView& view, int depth, Sc
 // moves has no depth limit, so its last depth reaches the end of the game, and that depth is
 // searched with every move at full depth, which gives the exact result. A timed search searches
 // the last depth with reductions first, so that result stands when the full search is cut short.
-// A search with a node limit goes straight to the full search, so it never reports the last depth
-// from a reduced one. The table marks the scores the reduced depths stored, and the full search
-// does not use them.
+// A node limit goes straight to the full search, even with a clock: training labels treat the
+// last depth as exact. The full search ignores reduced scores and lifts both reply limits.
 template <typename State, typename SearchDepth>
 void deepen(State& state, int maximum_depth, const SearchDepth& search_depth) {
   const bool ends_with_full_search = state.reduces_late_moves() && maximum_depth > 0;
   const int last_depth_before_full_search =
-      ends_with_full_search && !state.timed_play() ? maximum_depth - 1 : maximum_depth;
+      ends_with_full_search && state.has_node_limit() ? maximum_depth - 1 : maximum_depth;
   for (int depth = 1; depth <= last_depth_before_full_search; ++depth) {
     if (!search_depth(depth)) {
       return;
@@ -1112,7 +1095,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     MovePicker move_picker{position, remaining_moves, ply, policy, state};
     // Count distinct children, including a cached move. Never prune the root or the full
     // verification pass. These nodes, like ones with late move reductions, store reduced scores.
-    const bool prune = state.timed_play() && state.reduces_late_moves() && ply > 0;
+    const bool prune = state.reduces_late_moves() && ply > 0;
     const int limit = prune && depth <= 2 ? 4 * depth : kCellCount;
     while (remaining_moves != 0 && alpha < beta && searched_moves < limit) {
       if (!search_move(move_picker.next(limit))) {

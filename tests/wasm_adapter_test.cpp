@@ -534,9 +534,9 @@ TEST_CASE("WASM adapter analyzes with the two-ply closure, which reads no net",
   // browser package.
   REQUIRE(result.best_move == "c4");
   REQUIRE(result.evaluation_half_points == -10);
-  REQUIRE(result.nodes == 8418);
+  REQUIRE(result.nodes == 7005);
   REQUIRE(result.completed_depth == 4);
-  REQUIRE(result.principal_variation == std::vector<std::string>{"c4", "e4", "e3", "c6"});
+  REQUIRE(result.principal_variation == std::vector<std::string>{"c4", "e4", "e2", "c6"});
 
   poe2::minimax::PatternGainParameters shifted = poe2::minimax::default_net()->parameters();
   for (std::int32_t& intercept : shifted.intercept) {

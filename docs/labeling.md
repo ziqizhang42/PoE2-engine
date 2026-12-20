@@ -28,7 +28,21 @@ The required mode is one of:
 - `exact`: requests the remaining terminal depth and emits a record only when that entire search finishes. Add `--require-all` when any unsolved input should fail the job.
 - `teacher`: uses the requested node budget as a hard cap and selects the deepest completed result whose depth parity matches the known terminal depth. The deepest and immediately previous completed results are retained alongside that training target. A teacher record remains identified as a teacher record even if it reaches terminal depth.
 
-A teacher search reduces late moves, as a timed search does: at each position it searches its first four moves at full depth and tries the rest two plies shallower, searching again in full any move that beats the best so far. The terminal depth is the exception. It is searched once, with every move at full depth, so a record whose completed depth equals its terminal depth holds the exact result. An exact search requests a depth, which turns reductions off. Labels made by v0.4.0 and earlier came from searches without reductions; a manifest's `build.git_commit` names the build that made it. With reductions, a search that stops before the terminal depth can give a turned or mirrored copy of a position a different value at the same depth, because moves that gain the same are tried in square order. The same board always gets the same label ([feature-data.md](feature-data.md) says how repeated positions are handled).
+Teacher searches share the [move order and selective search](api.md#minimax-command-line)
+of timed play. Below the root they try up to four replies with one ply left and eight
+with two. With at least three plies left they search the first four moves at full
+depth and try the rest two plies shallower, searching again in full any move that
+beats the best so far. The terminal depth is searched once with every move at full
+depth until cutoff, so a label that reaches it always holds the exact result.
+In `exact` mode every iteration uses this full search.
+
+The manifest's `build.git_commit` identifies the [node search](nets.md#using-a-net)
+that made the labels. Through v0.4.0 it searched every move at full depth. From
+v0.5.0 through v0.24.0 it reduced late moves and had no reply limits. A selective
+search that stops before terminal depth can give a turned or mirrored position a
+different value at the same depth because it tries tied moves in square order.
+The same board always gets the same label with the same build, net and settings. See
+[feature-data.md](feature-data.md) for how repeated positions are handled.
 
 Both modes require a positive `--nodes` budget. Every position starts with cleared transposition and history state. Search uses board-symmetry canonicalization and, by default, the two-ply-closure evaluator. No clock, random seed, scheduling decision, progress message, path to the output directory, or wall-clock timestamp enters the artifacts.
 

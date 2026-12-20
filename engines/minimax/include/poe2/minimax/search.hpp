@@ -21,8 +21,9 @@ inline constexpr std::size_t kDefaultHashBytes = std::size_t{64} * kMebibyte;
 // Names how a search with a node limit behaves. Raise it whenever such a search can return a
 // different move, score, or depth for the same position and net: opening books and corrections
 // made from node-limited searches are tied to this number. 1 searched every move at full depth
-// (every engine through 0.4.0, which report no number); 2 reduces late moves.
-inline constexpr int kNodeSearchVersion = 2;
+// (through 0.4.0, which reports no number). 2 added late move reductions. 3 orders by open
+// lines and both players' gains and limits replies near the leaves.
+inline constexpr int kNodeSearchVersion = 3;
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
 // A WebAssembly build without threads cannot start one.
 inline constexpr int kMaximumSearchThreads = 1;

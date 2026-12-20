@@ -2,20 +2,24 @@
 
 ## Unreleased
 
-In timed play minimax now gives priority to squares that can build or
-block long lines. Below the root it tries up to four moves with one
-ply left and eight with two. The final search that proves an exact
-result still considers every reply until cutoff. Fixed-node and
-fixed-depth searches keep their previous order and depth rules.
-Minimax also checks for a stop as soon as a progress callback returns.
+Minimax now gives priority to squares that can build or block long
+lines. Timed and node-limited searches, including teacher searches,
+try up to four replies with one ply left and eight with two. Explicit
+depths and exact verification still search every move at full depth
+until cutoff. Minimax checks for a stop as soon as a progress callback
+returns.
+
+The engine reports `node-search 3`. Fixed-node results can change with
+the same net. Existing opening books remain playable. Generating new
+balanced books with this search requires a new correction.
 
 Minimax also skips redundant work in move ordering and symmetry checks.
 On their own these [optimizations](docs/research-log.md#2026-12-20--can-minimax-skip-work-without-changing-the-search)
 raised opening throughput by 8–9% natively and 9% in Chromium. With the
-new search, Chromium reached depth 14 instead of 12 in one second on
-both test openings, while visiting 7–10% fewer positions. At a fixed
-two million nodes it returned the same results in 6–7% less time.
-All timings used one thread and a 64 MiB table against 0.24.0.
+[new search](docs/research-log.md#2026-12-20--does-fixed-node-minimax-follow-the-winning-search),
+Chromium reached depth 14 in one second on both test openings, up from
+12. Two million nodes took 3–10% longer and reached depth 13, up from
+11. All figures compare with 0.24.0 on one thread with a 64 MiB table.
 
 ## 0.24.0 - 2026-12-20 · net run2/g000 · mcts net mcts12/g000
 

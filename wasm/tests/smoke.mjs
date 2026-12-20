@@ -503,8 +503,8 @@ assert.deepEqual(
     bestMove: "f3",
     evaluationHalfPoints: -2,
     completedDepth: 4,
-    nodes: 4293,
-    principalVariation: ["f3", "e3", "f6", "b4"],
+    nodes: 4230,
+    principalVariation: ["f3", "b4", "f6", "e3"],
   },
 );
 layerEngine.dispose();
@@ -538,8 +538,8 @@ assert.deepEqual(
     bestMove: "c4",
     evaluationHalfPoints: -10,
     completedDepth: 4,
-    nodes: 8418,
-    principalVariation: ["c4", "e4", "e3", "c6"],
+    nodes: 7005,
+    principalVariation: ["c4", "e4", "e2", "c6"],
   },
 );
 closureEngine.dispose();

@@ -26,11 +26,13 @@ designs pattern-gain-v1
 net run1/g000 633309adb322 a52d5a8118ba116bf07469dba37c08022e7416b19544e823a26265abd7e3e94a
 ```
 
-From 0.5.0 on a fourth line follows, `node-search 2`. The number names how the engine
-searches a node budget, and it is raised whenever such a search can return a different result
-for the same position and net. 1 searched every move at full depth: that is every engine
-through 0.4.0, none of which prints the line. 2 reduces late moves. Opening books made from
-node-limited searches are tied to the number ([evaluation.md](evaluation.md#balanced-books)).
+The fourth line, currently `node-search 3`, identifies how minimax searches a node
+budget. The number changes whenever the same position and net can give a different
+result. Engines through 0.4.0 omit this line and mean version 1, which searched every
+move at full depth. Versions 0.5.0 through 0.24.0 report `node-search 2`, which added
+late move reductions. Node search 3 orders by open lines and both players' gains and
+limits replies near the leaves. [Balanced book corrections](evaluation.md#balanced-books)
+require the same node search that fitted them.
 
 From 0.9.0 on two more lines follow: `threads <n>`, the threads that search each position
 together (`--threads`), and `hash-bytes <bytes>`, the size of the table (`--hash-mb`), as in

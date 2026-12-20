@@ -298,7 +298,13 @@ build/release/runner/poe2_runner openings generate-balanced \
   --workers 8
 ```
 
-The v2 correction needs an engine whose fixed-node search matches v0.3.2 with `run1/g002`; v0.4.0 is the last release whose search does, and the command refuses later builds for it. The v3 correction needs an engine that plays `run2/g000` and searches a node budget the second way, as 0.18.0 does. The books stay in use as they are: a gate reads the file and never regenerates it. Refit the correction from finished matches on candidate openings, for example when the champion's net changes, and give the new correction and books new names so earlier results stay comparable:
+The v2 correction needs an engine whose fixed-node search matches v0.3.2 with
+`run1/g002`. The last compatible release is v0.4.0. The v3 correction needs
+`run2/g000` and `node-search 2`, as in v0.18.0 through v0.24.0. An engine reporting
+`node-search 3` can play the existing v3 books in gates, but generating a book with
+its search requires a new correction. Fit it from finished matches on candidate
+openings and use new names for the correction and books so earlier results stay
+comparable.
 
 ```bash
 build/release/runner/poe2_runner openings fit-balance \
