@@ -117,6 +117,7 @@ class PositionSymmetryTracker final {
   [[nodiscard]] CanonicalPositionView canonical_view() const noexcept;
   [[nodiscard]] CanonicalPositionView preview_move(Square square) const noexcept;
   [[nodiscard]] CanonicalPositionView preview_move(int move_index) const noexcept;
+  [[nodiscard]] bool has_symmetry(Player player) const noexcept;
   [[nodiscard]] std::uint8_t stabilizer_mask() const noexcept;
   [[nodiscard]] Bitboard transformed_move_orbit(Square square) const noexcept;
 

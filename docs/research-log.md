@@ -4,6 +4,41 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-20 — can minimax skip work without changing the search?
+
+**Yes.** First, skip ordering after a cached move cuts off the node.
+Otherwise combine the gain, history and square tie-break in one integer per
+move and keep the maximum as the keys are made. Only a request for a second
+move sorts them. Second, when no rotation or reflection except the identity
+fixes the opponent's stones, no two children can be equivalent. Skip the
+child key set there. On Player Two's turn the same condition also fixes
+the canonical orientation for every child, since keys compare Player One's
+stones first.
+
+Positions per second relative to v0.24.0 (`000458-ef475ce09f8e`). One thread,
+64 MiB, `run2/g000`, 7 points, fresh one-second searches. Native figures
+are medians over five alternating rounds of all three builds. In Chromium
+151 each change was timed against the released package over nine rounds on
+an isolated page.
+
+| Position | Native, ordering only | Native, both | Chromium, ordering only | Chromium, both |
+|---|---:|---:|---:|---:|
+| `d4 c3` | 1.052 | 1.077 | 1.048 | 1.091 |
+| Ten stones | 1.057 | 1.094 | 1.065 | 1.090 |
+| Twenty stones | 1.056 | 1.083 | — | — |
+
+Ten stones is `a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`. Twenty is
+`d4 e5 e4 d5 f4 g4 c5 c4 e3 f2 b3 b6 d2 b2 f3 e6 g5 a1 g1 b4`.
+
+Both builds matched the release in 644 native searches at fixed depths
+and node budgets, including continuations, both net designs, the two
+other evaluators, and runs without symmetry or without a table. Only
+`moveorderevals` and its sum `gainqueries` were excluded from comparison.
+The browser packages each matched all 66 fixed-depth and error requests
+and 188 progress reports, fresh and after reset, in the Node harness.
+Local scripts and results are in `build/mm24/`. These timings measure
+throughput. A change to which moves get searched first needs its own match.
+
 ## 2026-12-20 — how much did 0.24.0 gain over 0.23.0?
 
 **Native MCTS gained +66.2 normalized Elo.** Its [fixed comparison](../eval/results.csv)

@@ -516,7 +516,7 @@ class IdentityPolicy final {
     };
   }
 
-  [[nodiscard]] static CanonicalPositionView preview_move(const CanonicalPositionView& current,
+  [[nodiscard]] static CanonicalPositionView preview_move(int, const CanonicalPositionView& current,
                                                           int move_index) noexcept {
     const Player player = position_key_side_to_move(current.key);
     Bitboard player_one = position_key_bits(current.key, Player::kOne);
@@ -551,20 +551,37 @@ class D4Policy final {
     return tracker_.canonical_view();
   }
 
-  [[nodiscard]] CanonicalPositionView preview_move(const CanonicalPositionView&,
+  [[nodiscard]] CanonicalPositionView preview_move(int ply, const CanonicalPositionView& current,
                                                    int move_index) const noexcept {
+    // The canonical key compares Player One's stones first. If they have a unique
+    // minimum orientation, no placement by Player Two can change it.
+    if (stabilizer_masks_[static_cast<std::size_t>(ply)] == kAsymmetricOpponent &&
+        position_key_side_to_move(current.key) == Player::kTwo) {
+      const Bitboard move =
+          transformed_move_bits[static_cast<std::size_t>(current.transform)][move_index];
+      CanonicalPositionView child = current;
+      child.key = make_position_key(current.key.low, current.key.high | move, Player::kOne);
+      child.hash = update_position_hash(current.hash, Player::kTwo, std::countr_zero(move));
+      assert(child == tracker_.preview_move(move_index));
+      return child;
+    }
     return tracker_.preview_move(move_index);
   }
 
   void start_node(int ply) noexcept {
     const std::size_t index = static_cast<std::size_t>(ply);
+    // Any symmetry relating two children must fix the opponent's unchanged stones.
+    if (!tracker_.has_symmetry(opponent(tracker_.side_to_move()))) {
+      stabilizer_masks_[index] = kAsymmetricOpponent;
+      return;
+    }
     child_keys_[index].clear();
     stabilizer_masks_[index] = tracker_.stabilizer_mask();
   }
 
   [[nodiscard]] Bitboard move_orbit(int ply, int move_index) const noexcept {
     const std::uint8_t stabilizer_mask = stabilizer_masks_[static_cast<std::size_t>(ply)];
-    if (stabilizer_mask == 1) {
+    if (stabilizer_mask <= 1) {
       return Bitboard{1} << move_index;
     }
     Bitboard orbit = Bitboard{1} << move_index;
@@ -578,7 +595,9 @@ class D4Policy final {
   }
 
   [[nodiscard]] bool remember_child(int ply, const CanonicalPositionView& child) noexcept {
-    return child_keys_[static_cast<std::size_t>(ply)].insert(child.key, child.hash);
+    const std::size_t index = static_cast<std::size_t>(ply);
+    return stabilizer_masks_[index] == kAsymmetricOpponent ||
+           child_keys_[index].insert(child.key, child.hash);
   }
 
   void make_move(int move_index) noexcept {
@@ -590,6 +609,8 @@ class D4Policy final {
   void unmake_move(int move_index) noexcept { tracker_.unmake_move(move_index); }
 
  private:
+  // A real stabilizer always contains the identity.
+  static constexpr std::uint8_t kAsymmetricOpponent = 0;
   PositionSymmetryTracker tracker_;
   std::array<ChildKeySet, kPlyCount> child_keys_{};
   std::array<std::uint8_t, kPlyCount> stabilizer_masks_{};
@@ -657,93 +678,55 @@ class ScoreGainMovePicker final {
   template <typename Policy, typename State>
   [[gnu::always_inline]] ScoreGainMovePicker(const Position& position, Bitboard moves, int ply,
                                              const Policy& policy, State& state) {
-    Bitboard unselected_moves = moves;
-    while (unselected_moves != 0) {
-      const int move_index = std::countr_zero(unselected_moves);
-      moves_[size_++].move_index = static_cast<std::uint8_t>(move_index);
-      unselected_moves &= ~policy.move_orbit(ply, move_index);
-    }
-
-    if (size_ <= 1) {
-      return;
-    }
-
     const Player player = position.side_to_move();
     const MoveGains& gains = state.gains(ply);
-    for (std::size_t index = 0; index < size_; ++index) {
-      const Score score_gain = gains.gain(player, moves_[index].move_index);
-      assert(score_gain > 0 && score_gain <= kMaximumMoveScoreGain);
-      moves_[index].score_gain = static_cast<std::uint8_t>(score_gain);
-      moves_[index].history_score = state.history_score(player, moves_[index].move_index);
+    while (moves != 0) {
+      const int move_index = std::countr_zero(moves);
+      moves &= ~policy.move_orbit(ply, move_index);
+      const int order = gains.gain(player, move_index) * kScoreGainHistoryScale +
+                        state.history_score(player, move_index);
+      const int key = order * kIndexRange - move_index;
+      keys_[size_++] = key;
+      best_ = std::max(best_, key);
     }
     state.record_score_gain_evaluations(size_);
   }
 
-  [[nodiscard]] std::optional<int> next(Bitboard remaining_moves) noexcept {
-    if (!picked_first_) {
-      // Most cut nodes search only their first ordered move. Find that move in one pass and defer
-      // sorting the rest until a node actually asks for another candidate.
-      const ScoredMove* best = nullptr;
-      for (std::size_t index = 0; index < size_; ++index) {
-        const ScoredMove& candidate = moves_[index];
-        if ((remaining_moves & (Bitboard{1} << candidate.move_index)) == 0) {
-          continue;
-        }
-        if (best == nullptr || is_better(candidate, *best)) {
-          best = &candidate;
-        }
-      }
-      picked_first_ = true;
-      return best == nullptr ? std::nullopt : std::optional<int>{best->move_index};
+  [[nodiscard]] int next() noexcept {
+    assert(next_ < size_);
+    // Most cutoffs need only the maximum, found while scoring the moves. Sort only
+    // when asked for a second move. The first key then sorts back into slot zero.
+    if (next_ == 0) {
+      ++next_;
+      return move_of(best_);
     }
-
-    if (!sorted_) {
-      sort_moves();
-      sorted_ = true;
-    }
-    while (next_ < size_) {
-      const int move_index = moves_[next_++].move_index;
-      if ((remaining_moves & (Bitboard{1} << move_index)) != 0) {
-        return move_index;
+    if (next_ == 1) {
+      for (std::size_t index = 1; index < size_; ++index) {
+        const int key = keys_[index];
+        std::size_t insertion = index;
+        while (insertion > 0 && key > keys_[insertion - 1]) {
+          keys_[insertion] = keys_[insertion - 1];
+          --insertion;
+        }
+        keys_[insertion] = key;
       }
     }
-    return std::nullopt;
+    return move_of(keys_[next_++]);
   }
 
  private:
-  struct ScoredMove {
-    std::uint8_t move_index = 0;
-    std::uint8_t score_gain = 0;
-    HistoryScore history_score = 0;
-  };
+  // Smaller square indices win ties. The low bits of the negated key recover the
+  // index even when the history penalty made the order negative.
+  static constexpr int kIndexRange = std::bit_ceil(static_cast<unsigned>(kCellCount));
+  static_assert((kMaximumMoveScoreGain * kScoreGainHistoryScale + kHistoryScoreLimit) <=
+                std::numeric_limits<int>::max() / kIndexRange);
 
-  [[nodiscard]] static bool is_better(const ScoredMove& left, const ScoredMove& right) noexcept {
-    const int left_order = static_cast<int>(left.score_gain) * kScoreGainHistoryScale +
-                           static_cast<int>(left.history_score);
-    const int right_order = static_cast<int>(right.score_gain) * kScoreGainHistoryScale +
-                            static_cast<int>(right.history_score);
-    return left_order > right_order;
-  }
+  [[nodiscard]] static int move_of(int key) noexcept { return -key & (kIndexRange - 1); }
 
-  void sort_moves() noexcept {
-    // Moves arrive in increasing index order, which is already the final tie-break order. A
-    // stable insertion sort therefore preserves row-major order when gain and history both tie.
-    for (std::size_t index = 1; index < size_; ++index) {
-      const ScoredMove candidate = moves_[index];
-      std::size_t insertion = index;
-      while (insertion > 0 && is_better(candidate, moves_[insertion - 1])) {
-        moves_[insertion] = moves_[insertion - 1];
-        --insertion;
-      }
-      moves_[insertion] = candidate;
-    }
-  }
-
-  std::array<ScoredMove, kCellCount> moves_{};
+  std::array<int, kCellCount> keys_;
+  int best_ = std::numeric_limits<int>::min();
   std::size_t size_ = 0;
   std::size_t next_ = 0;
-  bool picked_first_ = false;
-  bool sorted_ = false;
 };
 
 struct EmptyPositionView {};
@@ -947,7 +930,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     remaining_moves &= ~equivalent_moves;
     SearchPositionView<Policy, UseTable> child_view;
     if constexpr (UseTable || Policy::kUsesSymmetry) {
-      child_view = policy.preview_move(view, move_index);
+      child_view = policy.preview_move(ply, view, move_index);
     }
 
     if constexpr (State::kShared) {
@@ -1031,12 +1014,12 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
     return finish_node(std::nullopt);
   }
 
-  ScoreGainMovePicker move_picker{position, remaining_moves, ply, policy, state};
-  while (remaining_moves != 0 && alpha < beta) {
-    const std::optional<int> move_index = move_picker.next(remaining_moves);
-    assert(move_index.has_value());
-    if (!move_index.has_value() || !search_move(*move_index)) {
-      return finish_node(std::nullopt);
+  if (alpha < beta && remaining_moves != 0) {
+    ScoreGainMovePicker move_picker{position, remaining_moves, ply, policy, state};
+    while (remaining_moves != 0 && alpha < beta) {
+      if (!search_move(move_picker.next())) {
+        return finish_node(std::nullopt);
+      }
     }
   }
   if constexpr (State::kShared) {
@@ -1089,7 +1072,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 
     SearchPositionView<Policy, UseTable> child_view;
     if constexpr (UseTable || Policy::kUsesSymmetry) {
-      child_view = policy.preview_move(root_view, move_index);
+      child_view = policy.preview_move(0, root_view, move_index);
     }
 
     MoveUndo undo;
@@ -1121,9 +1104,7 @@ template <typename Policy, bool UseTable, bool UseTwoPlyClosure, bool CheckTime,
 
   ScoreGainMovePicker move_picker{position, remaining_moves, 0, policy, state};
   while (remaining_moves != 0) {
-    const std::optional<int> move_index = move_picker.next(remaining_moves);
-    assert(move_index.has_value());
-    if (!move_index.has_value() || !search_move(*move_index)) {
+    if (!search_move(move_picker.next())) {
       return std::nullopt;
     }
   }

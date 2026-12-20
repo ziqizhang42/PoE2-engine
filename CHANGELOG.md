@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Minimax spends less time ordering moves and comparing board orientations.
+On one thread with a 64 MiB table it searched 8–9% more positions per second
+natively and 9% more in Chromium on the two standard opening positions.
+Fixed-depth and fixed-node results are unchanged. See the
+[measurements](docs/research-log.md#2026-12-20--can-minimax-skip-work-without-changing-the-search).
+
 ## 0.24.0 - 2026-12-20 · net run2/g000 · mcts net mcts12/g000
 
 Native and browser MCTS now use `mcts12/g000` (`7885f4e8b277`, `mcts-v5`) by default.

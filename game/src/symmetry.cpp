@@ -173,6 +173,16 @@ CanonicalPositionView PositionSymmetryTracker::preview_move(Square square) const
   };
 }
 
+bool PositionSymmetryTracker::has_symmetry(Player player) const noexcept {
+  const int index = player_index(player);
+  for (std::size_t symmetry = 1; symmetry < kAllSymmetries.size(); ++symmetry) {
+    if (pieces_[symmetry][index] == pieces_[0][index]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::uint8_t PositionSymmetryTracker::stabilizer_mask() const noexcept {
   std::uint8_t mask = 1;
 

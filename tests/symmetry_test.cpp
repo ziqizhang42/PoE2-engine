@@ -45,6 +45,18 @@ void require_tracker_matches(const poe2::Position& position,
                              const poe2::PositionSymmetryTracker& tracker) {
   REQUIRE(tracker.side_to_move() == position.side_to_move());
 
+  for (const poe2::Player player : {poe2::Player::kOne, poe2::Player::kTwo}) {
+    const poe2::Bitboard stones = position.board().bits(player);
+    bool symmetric = false;
+    for (const poe2::Symmetry symmetry : poe2::kAllSymmetries) {
+      if (symmetry != poe2::Symmetry::kIdentity &&
+          poe2::transform_bitboard(symmetry, stones) == stones) {
+        symmetric = true;
+      }
+    }
+    REQUIRE(tracker.has_symmetry(player) == symmetric);
+  }
+
   for (const poe2::Symmetry symmetry : poe2::kAllSymmetries) {
     const poe2::PositionKey expected = poe2::transform_position_key(symmetry, position.key());
     REQUIRE(tracker.key(symmetry) == expected);

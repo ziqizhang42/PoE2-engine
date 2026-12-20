@@ -1122,6 +1122,27 @@ TEST_CASE("symmetry pruning works without a transposition table", "[minimax][sym
   REQUIRE(raw_result.score == symmetric_result.score);
 }
 
+TEST_CASE("Player Two's replies are stored in each child's canonical orientation",
+          "[minimax][symmetry][tt]") {
+  // b3 fixes a unique orientation. With a1 and d4 the first player's stones
+  // still tie across the diagonal, even though the whole position does not.
+  for (const auto& position : {position_after("b3"), position_after("a1 b3 d4")}) {
+    const poe2::PositionSymmetryTracker tracker{position.key()};
+    REQUIRE(tracker.stabilizer_mask() == 1);
+    REQUIRE(tracker.has_symmetry(poe2::Player::kOne) == (position.ply() == 3));
+    poe2::minimax::Search search{poe2::minimax::SearchOptions{
+        .hash_bytes = poe2::minimax::kMebibyte, .evaluator = poe2::minimax::Evaluator::kStatic}};
+    const auto result = search.run(position, poe2::engine::EngineLimits{.depth = 1}, {});
+    REQUIRE(result.depth == 1);
+    poe2::Bitboard moves = position.legal_moves();
+    while (moves != 0) {
+      const poe2::Move move{.square = poe2::square_from_index(std::countr_zero(moves))};
+      moves &= moves - 1;
+      REQUIRE(search.transposition_table().probe(canonical_successor_key(position, move)));
+    }
+  }
+}
+
 TEST_CASE("all board orientations reuse canonical entries and remap cached moves",
           "[minimax][symmetry][tt]") {
   const poe2::Bitboard empty_squares =
