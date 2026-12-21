@@ -1,20 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.26.0 - 2026-12-21 · net run4/g000 · mcts net mcts12/g000
 
 Native and browser minimax now use `run4/g000` (`f26a812e337c`,
-`pattern-gain-v4`) by default. It scored **52.52%** against `run3/g000`
-in a [754-game gate](eval/results.csv) on `holdout-v3` at 7 points and
-100 ms per move. The previous net remains available in the browser package.
+`pattern-gain-v4`) by default. In the [native gate](eval/results.csv)
+against `run3/g000`, it scored **52.52%** in 754 games, with 309 wins,
+174 draws and 271 losses. Both nets played both colors on `holdout-v3`
+at 7 points, 100 ms per move, one thread and 64 MiB per engine. The
+previous net remains available in the browser package.
 
-V4 keeps the immediate gain ranking and adds a
-[second ranking](docs/nets.md#the-second-ranking-of-pattern-gain-v4)
-that accounts for lines through each square that could still score.
-The training suite derives both rankings from existing minimax feature files.
+V4 ranks empty squares twice. The first ranking measures immediate gain.
+The [second ranking](docs/nets.md#the-second-ranking-of-pattern-gain-v4)
+also accounts for lines through each square that could still score.
+With one thread and 64 MiB in 0.26.0, V4 searched about 10% fewer nodes
+per second than V3 natively and 13% fewer in Chromium 151 on the
+[test positions](docs/research-log.md#2026-12-21--do-both-rankings-beat-the-champion-at-equal-time).
+The timed gate includes the native cost.
 
-Minimax training can sample the first eight search moves from the five
-best lines and split datasets by canonical board. Both options are
-independent. Existing recipes keep their original sampling and splits.
+Minimax training derives both rankings from existing feature files.
+In noisy-search games, the generator can now sample each of the first
+eight moves from up to five ranked lines. Training can also split data
+by board position, keeping rotations and reflections together. Existing
+recipes keep their original sampling and splits.
 
 ## 0.25.0 - 2026-12-20 · net run3/g000 · mcts net mcts12/g000
 
