@@ -1,0 +1,54 @@
+schema_version = 1
+
+[run]
+name = "run4"
+output_dir = "build/training-runs/run4"
+build_preset = "release"
+
+[models]
+run3-g000 = "candidate-sha256-459a091a65d0286b9be8717b4f89dfa305fc549f57357eb612dad1418a808569"
+run1-g002 = "candidate-sha256-232a3cc37caf08d073f213fe138dfa3d354959fba071d542d30c03231d177e08"
+
+# Reproduce the data selection and seed of run3/g002. Keep its validation and
+# test splits sealed against replay and verify each teacher against the manifest.
+[datasets.fresh]
+kind = "imported"
+path = "build/training-runs/run3/datasets/g002/features"
+teacher = "run3-g000"
+
+[datasets.replay]
+kind = "imported"
+path = "build/training-runs/run2/datasets/g000/features"
+teacher = "run1-g002"
+
+[[iterations]]
+name = "g000"
+dataset = "fresh"
+
+[iterations.training]
+type = "pattern"
+device = "cuda"
+seed = 20261220
+suite = "pattern-gain-v4"
+method = "lookup"
+extra_datasets = [{ dataset = "replay", weight = 0.2 }]
+
+[iterations.sealed_evaluation]
+
+[iterations.candidate_validation]
+promotable = true
+samples = 65536
+symmetry_samples = 4096
+benchmark_iterations = 100
+opening_book = "eval/openings/development-v3.txt"
+search_positions = 32
+search_movetime_ms = 100
+
+[iterations.engine_gate]
+base_model = "run3-g000"
+opening_book = "eval/openings/holdout-v3.txt"
+games = 2000
+workers = 6
+timeout_ms = 1000
+go_movetime_ms = 100
+handicap_half_points = 14
