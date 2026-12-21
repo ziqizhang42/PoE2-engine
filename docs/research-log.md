@@ -4,6 +4,90 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-21 — do both rankings beat the champion at equal time?
+
+**Use `run4/g000`.** The [V4 evaluator](nets.md#the-second-ranking-of-pattern-gain-v4)
+won its gate against `run3/g000`. A fresh generation taught by that winner
+failed its gate. Stop this lineage at its first winner. The second result
+does not establish a capacity limit or rule out a smaller gain from another
+training recipe.
+
+[Run4](../training/minimax/recipes/run4.toml) starts from the same data as
+`run3/g002`. The 86,988 primary training boards have weight 1 and the
+407,788 replay boards have weight 0.2. Keep the same optimizer, seed
+20261220 and 4,000-step limit.
+All 13,405 trained values at the selected step 3,800 matched the earlier
+two-ranking experiment. Rescale each hidden unit before rounding when its
+weights and bias fit. The exported predictions matched Python exactly
+on 65,536 sample positions and 28,672 additional symmetry checks.
+
+On the same 18,807 test positions the exported model reduced mean absolute
+error from 1.2539 points for `run3/g002` to 1.1129 points. The earlier
+experiments already examined this split. Measure playing strength separately
+against the installed champion.
+
+Both [gates](../eval/results.csv) played paired colors on shuffled
+`holdout-v3` openings at 7 points, 100 ms per move, one thread, 64 MiB per
+engine and six workers. Each paired test compared 0 and +20 normalized Elo
+on one engine build, with 5% error rates and a cap of 2,000 games.
+All counted games ended normally. The runner discarded ten games in flight
+at each stop. The log likelihood ratio decides each gate. The paired 95%
+confidence sequence estimates the score separately.
+
+| Candidate | Opponent | W/D/L | Score | Paired 95% interval | Normalized Elo | Log likelihood ratio | Decision |
+|---|---|---|---:|---:|---:|---:|---|
+| `run4/g000` | `run3/g000` | 309/174/271 | 52.52% | 49.60–55.50% | +34.33 | +2.992 | Accept |
+| `run4/g001` | `run4/g000` | 243/163/258 | 48.87% | 45.99–51.69% | −16.84 | −2.949 | Reject |
+
+For `g001`, generate 16,000 new trajectories with `run4/g000` and seed
+20261223. Keep the diversified first eight moves at temperature 2, the
+canonical position split, 100k-node source searches, 1M-node labels and
+the same replay source and weight. All 128,000 samples received labels.
+The 124,773 distinct positions split into 87,319 training, 18,765
+validation and 18,689 test boards. Among the 34,637 distinct noisy-search
+boards, the split was 24,286 / 5,156 / 5,195. No primary holdout survived
+in the 407,798 replay boards used for training.
+
+Compare the two V4 exports on the same positions, removing any board used
+for training or validation by either model. On 18,539 fresh test boards
+the mean absolute error went from 1.1261 to 1.1235 points. On 18,637
+of the older test boards it went from 1.1215 to 1.1200 points. Neither
+small difference predicted a win at equal time.
+
+**Search speed.** The second ranking adds a lookup of open lines for
+both players and a second selection of the best squares at each leaf.
+On the V4 reference net, vectorizing this work increased native throughput
+by 1.7% on openings and 2.0% on middlegames. In Chromium 151 the
+WebAssembly implementation went from 2.76 to 4.24 million nodes/s
+after `d4 c3` and from 2.82 to 4.32 on the ten-stone position. These
+are development builds based on 0.25.0 with identical V4 weights.
+
+For the final comparison, use 0.26.0 with each champion, one thread,
+64 MiB and the median of nine rounds. Native searches used 250k nodes
+per position on one pinned core, 16 positions per set. The browser
+used 650 ms per position. Its ten-stone position was
+`a1 g7 d4 b6 f2 c3 e5 d2 d6 b4`. The table gives millions of nodes per second.
+
+| Search | `run3/g000` | `run4/g000` | V4 rate relative to V3 |
+|---|---:|---:|---:|
+| Native, openings | 6.64 | 6.04 | 91% |
+| Native, middlegames | 7.30 | 6.54 | 90% |
+| Chromium 151, `d4 c3` | 4.79 | 4.19 | 88% |
+| Chromium 151, ten stones | 4.92 | 4.26 | 87% |
+
+At a fixed two million nodes in Chromium 151, the same 0.26.0 package
+took 409 and 394 ms with V3, 479 and 463 ms with V4. Both finished
+depth 13 on both positions. The native gate includes the cost of
+evaluating V4. Browser playing strength was not tested separately.
+
+With the same V3 file, 0.26.0 trailed 0.25.0 by 0.6–1.5% natively
+and 0.4–1.2% in Chromium 151 on the first measurement. Repeat in
+reverse order. The differences were +0.16% and −0.16% natively
+(13 rounds), +0.29% and −0.64% in Chromium (11 rounds). Native
+fixed-node answers agreed. In the package, all 66 requests and 188
+progress reports matched for V3 against 0.25.0 and separately for the
+V4 default against the explicitly loaded gate winner.
+
 ## 2026-12-21 — what limits learning on run3/g002?
 
 **Prioritize how the net ranks moves.** Keep replay and the 1M

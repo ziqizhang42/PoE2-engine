@@ -2,11 +2,15 @@
 
 ## Unreleased
 
-Native and browser minimax can load `pattern-gain-v4` nets. The training
-suite of the same name keeps the immediate gain ranking and adds a
+Native and browser minimax now use `run4/g000` (`f26a812e337c`,
+`pattern-gain-v4`) by default. It scored **52.52%** against `run3/g000`
+in a [754-game gate](eval/results.csv) on `holdout-v3` at 7 points and
+100 ms per move. The previous net remains available in the browser package.
+
+V4 keeps the immediate gain ranking and adds a
 [second ranking](docs/nets.md#the-second-ranking-of-pattern-gain-v4)
-that also accounts for lines through each square that could still score.
-It can reuse existing minimax feature files.
+that accounts for lines through each square that could still score.
+The training suite derives both rankings from existing minimax feature files.
 
 Minimax training can sample the first eight search moves from the five
 best lines and split datasets by canonical board. Both options are
