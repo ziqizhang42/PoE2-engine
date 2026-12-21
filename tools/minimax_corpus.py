@@ -261,8 +261,9 @@ def load_minimax_corpus(label_directory: Path, source_directory: Path) -> Minima
             _require(actual_source == source_fields and record.side_to_move == expected_side and
                      record.source_ordinal == ordinal and record.source_line == ordinal + 2,
                      f"label shard {shard_index} record {ordinal} differs from its source")
-            family_splits[record.family_id].add(record.split)
-            trajectory_splits[record.trajectory_id].add(record.split)
+            if not source_summary.split_by_position:
+                family_splits[record.family_id].add(record.split)
+                trajectory_splits[record.trajectory_id].add(record.split)
             all_records.append((shard_index, record))
         binary_digest, manifest_digest = _label_marker_digests(directory)
         aggregate_digest.update(binary_digest)

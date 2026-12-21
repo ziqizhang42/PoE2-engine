@@ -53,6 +53,17 @@ One policy is selected for each trajectory:
 - `opponent-aware`: selects the exact immediate two-ply key: own gain minus the opponent's best remaining gain.
 - `noisy-search`: normally uses deterministic node-limited search and selects a random legal move at the configured noise percentage. The search uses the two-ply-closure evaluator unless `--evaluator pattern-gain` selects the learned evaluator, with the built-in net or the net file given by `--net`. The manifest's `generator.evaluator` records the choice, and a pattern-gain source also records its net file's SHA-256 as `generator.net_sha256`, for the built-in net too; sources made before 0.3.0 with the built-in net record its C++ header's SHA-256 as `generator.model_header_sha256`. Sources written before this field existed used two-ply closure.
 
+With a positive `--opening-temperature`, every noisy-search trajectory starts
+with eight moves sampled from up to five ranked lines. Each move uses a
+fresh search table and one `--search-nodes` budget shared by all lines.
+A line has weight `exp((score - best_score) / temperature)`, with scores
+and temperature in half-points from the side to move. The generator then
+draws uniformly among that line's symmetric moves. This gives a move with
+four equivalent squares the same total weight as an equally scored move
+with just one. A budget too small to complete a ranking fails generation.
+The usual `--noise-percent` applies from move nine, or from the first move
+when the temperature is zero (the default). The other policies are unchanged.
+
 Ties are resolved by the trajectory's deterministic random stream. Each trajectory contributes at most one position from each of eight phase buckets spanning plies 4 through 46. With fewer than eight requested samples, the buckets are selected deterministically and then emitted in ply order. This avoids treating every adjacent state in a game as an independent example while retaining early-, middle-, and late-game coverage.
 
 The generator stores both a family ID and trajectory ID, the global trajectory ordinal, policy, sample ordinal, ply, and raw bitboards. Those fields are part of the source-position ID. The IDs are not inferred later from file names or move-history text.
@@ -60,6 +71,20 @@ The generator stores both a family ID and trajectory ID, the global trajectory o
 ## Frozen splits and duplicates
 
 Train, validation, and test assignment happens before labels exist. The default deterministic ratio is 70/15/15 at the trajectory-family level. D4-equivalent duplicate positions are detected across the complete corpus; trajectories connected by a duplicate are unioned before splitting. Consequently, the same canonical board cannot leak across partitions.
+
+With `--split-by-position`, each board goes to one split across seeds and
+generations that use this setting. The generator takes the two stone sets
+in the canonical orientation, omits the side bit and uses the [MCTS
+bucket](../engines/mcts/src/selfplay.cpp). Buckets 0–14 go to test,
+15–29 to validation and 30–99 to training. These are expected shares,
+so counts can differ slightly. A repeated board has one split while the
+other positions from those games remain independent of its assignment.
+Within-game correlations can make offline scores optimistic. Use the
+paired game gate to compare strength.
+
+Either new option selects generator version 2. Chunks, shards and the
+manifest then record both settings. With both defaults, the generator
+retains version 1 and its original record and split rules.
 
 Exact duplicate records remain visible rather than being silently discarded. The manifest and auditor report their count, which leaves a later training pipeline free to deduplicate or weight them explicitly.
 

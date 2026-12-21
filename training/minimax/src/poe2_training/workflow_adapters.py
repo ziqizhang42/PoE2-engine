@@ -353,6 +353,9 @@ def _source_arguments(dataset: ManagedDatasetConfig) -> list[str]:
         "--search-nodes", str(source.search_nodes),
         "--search-hash-mb", str(source.search_hash_mb),
         "--noise-percent", str(source.noise_percent),
+        *(["--opening-temperature", str(source.opening_temperature)]
+          if source.opening_temperature else []),
+        *(["--split-by-position"] if source.split_by_position else []),
         "--random-weight", str(source.random_weight),
         "--greedy-weight", str(source.greedy_weight),
         "--opponent-weight", str(source.opponent_weight),
@@ -654,7 +657,9 @@ def authenticate_source(dataset: ManagedDatasetConfig) -> dict[str, Any]:
              generator.get("workers_requested") == expected.workers and
              generator.get("search_nodes") == expected.search_nodes and
              generator.get("search_hash_bytes") == expected.search_hash_mb * 1024 * 1024 and
-             generator.get("noise_percent") == expected.noise_percent,
+             generator.get("noise_percent") == expected.noise_percent and
+             generator.get("opening_temperature", 0) == expected.opening_temperature and
+             generator.get("split_by_position", False) is expected.split_by_position,
              "position source manifest differs from configured source settings")
     _require(generator.get("policy_weights") == {
         "random": expected.random_weight, "immediate_gain": expected.greedy_weight,

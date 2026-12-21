@@ -1584,7 +1584,7 @@ class WorkflowRunner:
                 source_audit_command(sys.executable, self.config, dataset), attempt=attempt)
             return authenticate_source(dataset)
 
-        source_input = asdict(dataset.source)
+        source_input = dataset.source.recorded_settings()
         if dataset.teacher is not None and dataset.teacher.iteration is not None:
             # The stage fingerprint names the teacher's iteration; lock the model it became.
             source_input["teacher"] = dataset.teacher.model_id

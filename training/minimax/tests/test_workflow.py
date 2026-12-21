@@ -180,6 +180,36 @@ class WorkflowConfigTest(unittest.TestCase):
         self.assertIn("dataset:main:features", stage_fingerprints(config))
         self.assertEqual(workflow_snapshot(config)["status"], "pending")
 
+    def test_opening_and_split_settings_are_independent_and_fingerprinted(self) -> None:
+        def load(settings: str):
+            text = _managed_config(self.root).replace("[datasets.main.source]",
+                                                       "[datasets.main.source]\n" + settings)
+            return load_workflow_config(_write(self.root, text))
+
+        original = load("")
+        defaults = load("opening_temperature = 0\nsplit_by_position = false")
+        self.assertEqual(stage_fingerprints(defaults), stage_fingerprints(original))
+        settings = original.dataset("main").source.recorded_settings()
+        self.assertNotIn("opening_temperature", settings)
+        self.assertNotIn("split_by_position", settings)
+        fingerprints = set()
+        for temperature in (0, 2):
+            for split in ("true", "false"):
+                config = load(f"opening_temperature = {temperature}\nsplit_by_position = {split}")
+                fingerprints.add(stage_fingerprints(config)["dataset:main:source"])
+                dataset = config.dataset("main")
+                for command in (source_chunk_command(config, dataset, 0, 2),
+                                source_assemble_command(config, dataset)):
+                    self.assertEqual("--split-by-position" in command, split == "true")
+                    self.assertEqual("--opening-temperature" in command, bool(temperature))
+                    if temperature:
+                        self.assertEqual(command[command.index("--opening-temperature") + 1], "2")
+        self.assertEqual(len(fingerprints), 4)
+        for invalid in ("opening_temperature = -1", "opening_temperature = 65536",
+                        "opening_temperature = true", "split_by_position = 1"):
+            with self.assertRaises(WorkflowConfigError):
+                load(invalid)
+
     def test_rejects_unknown_fields_forward_dependencies_and_unsafe_names(self) -> None:
         unknown = _managed_config(self.root).replace(
             'build_preset = "debug"', 'build_preset = "debug"\nunknown = true')

@@ -14,7 +14,6 @@ from typing import Any
 
 
 SCHEMA_VERSION = 1
-GENERATOR_VERSION = 1
 RNG_NAME = "splitmix64-rejection-v1"
 BOARD_SIZE = 7
 CELL_COUNT = BOARD_SIZE * BOARD_SIZE
@@ -45,6 +44,7 @@ class AuditSummary:
     train: int
     validation: int
     test: int
+    split_by_position: bool
 
 
 @dataclass(frozen=True)
@@ -112,6 +112,15 @@ def _mix64(value: int) -> int:
     value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & MASK64
     value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & MASK64
     return (value ^ (value >> 31)) & MASK64
+
+
+def _position_split(canonical: tuple[int, int]) -> int:
+    # MCTS hashes just the two canonical stone sets, with one SplitMix64 step per word.
+    increment = 0x9E3779B97F4A7C15
+    low, high = canonical
+    second = _mix64(((high & BOARD_MASK) ^ 0x6A09E667F3BCC909) + increment)
+    bucket = _mix64((low ^ second) + increment) % 100
+    return 3 if bucket < 15 else 2 if bucket < 30 else 1
 
 
 def _derived_id(seed: int, trajectory_index: int, salt: int) -> int:
@@ -326,8 +335,17 @@ def audit_source(directory: Path) -> AuditSummary:
     _require(_digest(corpus.get("digest"), "corpus.digest") ==
              hashlib.sha256(corpus_id.encode("utf-8")).digest(),
              "corpus digest does not match corpus.id")
-    _require(_integer(generator.get("version"), "generator.version") == GENERATOR_VERSION,
-             "unsupported generator version")
+    version = _integer(generator.get("version"), "generator.version")
+    _require(version in (1, 2), "unsupported generator version")
+    if version == 1:
+        _require("opening_temperature" not in generator and "split_by_position" not in generator,
+                 "original generator has unexpected sampling options")
+        by_position = False
+    else:
+        temperature = _nonnegative(generator.get("opening_temperature"), "opening_temperature")
+        by_position = generator.get("split_by_position")
+        _require(isinstance(by_position, bool) and temperature <= 65535 and
+                 (by_position or temperature > 0), "invalid generator sampling options")
     _require(generator.get("rng") == RNG_NAME, "unknown generator RNG")
     seed = _hex64(generator.get("seed"), "generator.seed")
     trajectory_count = _integer(generator.get("trajectory_count"),
@@ -396,6 +414,11 @@ def audit_source(directory: Path) -> AuditSummary:
                            "trajectory_count", "samples_per_trajectory", "shard_index",
                            "shard_count", "trajectory_begin", "trajectory_end", "search_nodes",
                            "search_hash_bytes", "noise_percent", "policy_weights"}
+        if version == 2:
+            expected_header.update(("opening_temperature", "split_by_position"))
+            _require(_integer(header.get("opening_temperature"), "header.opening_temperature")
+                     == temperature and header.get("split_by_position") is by_position,
+                     f"shard {shard_index} sampling options differ from the manifest")
         _require(set(header) == expected_header, f"shard {shard_index} header fields are wrong")
         begin, end = _trajectory_range(trajectory_count, shard_count, shard_index)
         try:
@@ -413,7 +436,7 @@ def audit_source(directory: Path) -> AuditSummary:
         )
         _require(header["type"] == "poe2-position-source" and
                  _integer(header["schema"], "header.schema") == SCHEMA_VERSION and
-                 _integer(header["generator"], "header.generator") == GENERATOR_VERSION and
+                 _integer(header["generator"], "header.generator") == version and
                  header["rng"] == RNG_NAME and _hex64(header["seed"], "header.seed") == seed and
                  _integer(header["trajectory_count"], "header.trajectory_count") ==
                  trajectory_count and
@@ -455,6 +478,9 @@ def audit_source(directory: Path) -> AuditSummary:
                      f"{label} trajectory ID is wrong")
             _require(record.parent_id == 0, f"{label} parent ID is unsupported")
             _require(record.source_id == _source_id(record), f"{label} source ID is wrong")
+            if by_position:
+                _require(record.split == _position_split(record.canonical),
+                         f"{label} position split assignment is wrong")
             _require(weights[record.policy_id - 1] > 0,
                      f"{label} uses a zero-weight policy")
             matching_phases = [phase for phase, limits in enumerate(PHASE_BUCKETS)
@@ -463,7 +489,7 @@ def audit_source(directory: Path) -> AuditSummary:
         for trajectory_offset in range(end - begin):
             group = shard_records[trajectory_offset * samples:(trajectory_offset + 1) * samples]
             _require(len({record.policy_id for record in group}) == 1 and
-                     len({record.split for record in group}) == 1 and
+                     (by_position or len({record.split for record in group}) == 1) and
                      len({record.family_id for record in group}) == 1 and
                      len({record.trajectory_id for record in group}) == 1,
                      f"shard {shard_index} trajectory metadata changes between samples")
@@ -477,31 +503,27 @@ def audit_source(directory: Path) -> AuditSummary:
     _require(actual_names == expected_names, "source shard directory has missing or extra files")
     _require(len(all_records) == trajectory_count * samples, "total source record count is wrong")
 
-    components = _DisjointSet(trajectory_count)
-    first_by_position: dict[tuple[int, int], int] = {}
-    duplicates = 0
-    for record in all_records:
-        previous = first_by_position.get(record.canonical)
-        if previous is None:
-            first_by_position[record.canonical] = record.trajectory_index
-        else:
-            duplicates += 1
-            components.unite(previous, record.trajectory_index)
+    if not by_position:
+        components = _DisjointSet(trajectory_count)
+        first_by_position: dict[tuple[int, int], int] = {}
+        for record in all_records:
+            previous = first_by_position.setdefault(record.canonical, record.trajectory_index)
+            if previous != record.trajectory_index:
+                components.unite(previous, record.trajectory_index)
 
-    by_trajectory = [all_records[index * samples:(index + 1) * samples]
-                     for index in range(trajectory_count)]
-    for trajectory, records in enumerate(by_trajectory):
-        root = components.find(trajectory)
-        root_family = by_trajectory[root][0].family_id
-        bucket = _mix64(seed ^ root_family ^ SPLIT_SALT) % 100
-        expected_split = 1 if bucket < 70 else 2 if bucket < 85 else 3
-        _require(all(record.split == expected_split for record in records),
-                 f"trajectory {trajectory} split assignment is wrong")
+        for trajectory in range(trajectory_count):
+            root = components.find(trajectory)
+            root_family = all_records[root * samples].family_id
+            bucket = _mix64(seed ^ root_family ^ SPLIT_SALT) % 100
+            expected_split = 1 if bucket < 70 else 2 if bucket < 85 else 3
+            _require(all_records[trajectory * samples].split == expected_split,
+                     f"trajectory {trajectory} split assignment is wrong")
     split_by_position: dict[tuple[int, int], int] = {}
     for record in all_records:
         previous_split = split_by_position.setdefault(record.canonical, record.split)
         _require(previous_split == record.split,
                  "a duplicate canonical position crosses dataset splits")
+    duplicates = len(all_records) - len(split_by_position)
 
     policy_counts = [sum(record.policy_id == policy for record in all_records)
                      for policy in range(1, 5)]
@@ -527,6 +549,7 @@ def audit_source(directory: Path) -> AuditSummary:
         train=split_counts[0],
         validation=split_counts[1],
         test=split_counts[2],
+        split_by_position=by_position,
     )
 
 

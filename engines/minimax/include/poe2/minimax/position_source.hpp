@@ -48,6 +48,9 @@ struct PositionSourceOptions {
   std::uint64_t search_nodes = 10'000;
   std::size_t search_hash_bytes = 8 * kMebibyte;
   std::uint8_t noise_percent = 15;
+  // Half-points for the first eight noisy-search moves. Zero keeps the original policy.
+  std::uint16_t opening_temperature = 0;
+  bool split_by_position = false;
   PolicyWeights policy_weights;
   Evaluator evaluator = Evaluator::kTwoPlyClosure;
   std::shared_ptr<const Net> net = default_net();
@@ -77,8 +80,8 @@ struct PositionSourceCorpus {
   std::vector<PositionSourceRecord> records;
 };
 
-// Generated trajectories for one contiguous range, before corpus-wide duplicate grouping assigns
-// splits and source IDs. Records are in trajectory order with unspecified splits.
+// Generated trajectories for one contiguous range, before assembly assigns splits and source IDs.
+// Records are in trajectory order with unspecified splits.
 struct PositionSourceChunk {
   PositionSourceOptions options;
   std::uint64_t trajectory_begin = 0;

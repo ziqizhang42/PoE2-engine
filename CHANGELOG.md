@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Minimax training can sample the first eight search moves from the five
+best lines and split datasets by canonical board. Both options are
+independent. Existing recipes keep their original sampling and splits.
+
 ## 0.25.0 - 2026-12-20 · net run3/g000 · mcts net mcts12/g000
 
 Native and browser minimax now use `run3/g000` (`459a091a65d0`,

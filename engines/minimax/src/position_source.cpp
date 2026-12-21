@@ -5,6 +5,7 @@
 #include <atomic>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <exception>
 #include <fstream>
 #include <iomanip>
@@ -34,7 +35,6 @@ constexpr std::uint64_t kSplitMixIncrement = UINT64_C(0x9e3779b97f4a7c15);
 constexpr std::uint64_t kFamilySalt = UINT64_C(0x4e8b2d7d34a2c1f9);
 constexpr std::uint64_t kTrajectorySalt = UINT64_C(0xd1b54a32d192ed03);
 constexpr std::uint64_t kSplitSalt = UINT64_C(0x94d049bb133111eb);
-constexpr std::uint32_t kGeneratorVersion = 1;
 constexpr std::string_view kRngName = "splitmix64-rejection-v1";
 constexpr std::array<std::pair<int, int>, 8> kPhaseBuckets{{
     {4, 8},
@@ -386,8 +386,38 @@ template <typename ScoreFunction>
   });
 }
 
+// Give each distinct line one weight, regardless of how many symmetric moves realize it.
+[[nodiscard]] int opening_move(const Position& position, StableRng& rng, Search& search,
+                               const PositionSourceOptions& options) {
+  constexpr int kLines = 5;
+  search.new_game();
+  const auto analysis =
+      search.analyze(position, engine::EngineLimits{.nodes = options.search_nodes}, kLines);
+  if (analysis.lines.empty()) {
+    throw std::runtime_error{"noisy-search opening search found no line"};
+  }
+  std::array<double, kLines> cumulative{};
+  double total = 0;
+  for (std::size_t index = 0; index < analysis.lines.size(); ++index) {
+    const double gap = analysis.lines[index].score - analysis.lines.front().score;
+    total += std::exp(gap / options.opening_temperature);
+    cumulative[index] = total;
+  }
+  const double draw = static_cast<double>(rng.next() >> 11) * 0x1.0p-53 * total;
+  std::size_t selected = 0;
+  while (selected + 1 < analysis.lines.size() && draw >= cumulative[selected]) {
+    ++selected;
+  }
+  const auto& line = analysis.lines[selected];
+  const auto& moves = line.equivalent_moves;
+  return square_index(moves.empty() ? line.move.square : moves[rng.bounded(moves.size())].square);
+}
+
 [[nodiscard]] int noisy_search_move(const Position& position, StableRng& rng, Search& search,
                                     const PositionSourceOptions& options) {
+  if (options.opening_temperature != 0 && position.ply() < 8) {
+    return opening_move(position, rng, search, options);
+  }
   if (rng.bounded(100) < options.noise_percent) {
     return random_move(position, rng);
   }
@@ -498,6 +528,25 @@ template <typename ScoreFunction>
     return labeling::DatasetSplit::kValidation;
   }
   return labeling::DatasetSplit::kTest;
+}
+
+[[nodiscard]] PositionKey canonical_key(const PositionSourceRecord& record) noexcept {
+  const Player side_to_move = record.ply % 2 == 0 ? Player::kOne : Player::kTwo;
+  return canonicalize_position_key(
+             make_position_key(record.player_one, record.player_two, side_to_move))
+      .key;
+}
+
+[[nodiscard]] labeling::DatasetSplit split_for_position(PositionKey canonical) noexcept {
+  // Same seed-independent bucket as mcts::selfplay::split_of, with minimax's 70/15/15 shares.
+  constexpr std::uint64_t kPositionSalt = UINT64_C(0x6a09e667f3bcc909);
+  const auto one = position_key_bits(canonical, Player::kOne);
+  const auto two = position_key_bits(canonical, Player::kTwo);
+  const auto bucket = StableRng{one ^ StableRng{two ^ kPositionSalt}.next()}.next() % 100;
+  if (bucket < 15) {
+    return labeling::DatasetSplit::kTest;
+  }
+  return bucket < 30 ? labeling::DatasetSplit::kValidation : labeling::DatasetSplit::kTrain;
 }
 
 [[nodiscard]] int phase_for_ply(std::uint8_t ply) noexcept {
@@ -646,6 +695,35 @@ class LineParser final {
   std::string_view remaining_;
 };
 
+// Keep the original generator's chunks, shards and manifests byte-identical by default.
+[[nodiscard]] int generator_version(const PositionSourceOptions& options) noexcept {
+  return options.opening_temperature != 0 || options.split_by_position ? 2 : 1;
+}
+
+void append_sampling_options(std::ostream& output, const PositionSourceOptions& options) {
+  if (generator_version(options) == 2) {
+    output << ",\"opening_temperature\":" << options.opening_temperature
+           << ",\"split_by_position\":" << (options.split_by_position ? "true" : "false");
+  }
+}
+
+void parse_sampling_options(LineParser& parser, std::uint32_t version,
+                            std::uint16_t& opening_temperature, bool& split_by_position) {
+  if (version == 1) {
+    return;
+  }
+  if (version != 2) {
+    throw std::runtime_error{"position source generator version is unsupported"};
+  }
+  parser.literal(",\"opening_temperature\":");
+  opening_temperature = parser.decimal<std::uint16_t>();
+  parser.literal(",\"split_by_position\":");
+  split_by_position = parser.boolean();
+  if (opening_temperature == 0 && !split_by_position) {
+    throw std::runtime_error{"position source generator version does not match settings"};
+  }
+}
+
 struct ParsedHeader {
   std::string corpus_id;
   std::uint64_t seed = 0;
@@ -658,6 +736,7 @@ struct ParsedHeader {
   std::uint64_t search_nodes = 0;
   std::size_t search_hash_bytes = 0;
   std::uint8_t noise_percent = 0;
+  bool split_by_position = false;
   PolicyWeights policy_weights;
 };
 
@@ -694,6 +773,9 @@ struct ParsedHeader {
   }
   parser.literal(",\"noise_percent\":");
   const std::uint8_t noise_percent = parser.decimal<std::uint8_t>();
+  std::uint16_t opening_temperature = 0;
+  bool split_by_position = false;
+  parse_sampling_options(parser, generator, opening_temperature, split_by_position);
   parser.literal(",\"policy_weights\":[");
   const std::uint32_t random = parser.decimal<std::uint32_t>();
   parser.literal(",");
@@ -705,8 +787,8 @@ struct ParsedHeader {
   parser.literal("]}");
   parser.finish();
 
-  if (schema != kPositionSourceSchemaVersion || generator != kGeneratorVersion) {
-    throw std::runtime_error{"position source schema or generator version is unsupported"};
+  if (schema != kPositionSourceSchemaVersion) {
+    throw std::runtime_error{"position source schema version is unsupported"};
   }
   return ParsedHeader{
       .corpus_id = corpus_id,
@@ -720,6 +802,7 @@ struct ParsedHeader {
       .search_nodes = search_nodes,
       .search_hash_bytes = static_cast<std::size_t>(search_hash_bytes),
       .noise_percent = noise_percent,
+      .split_by_position = split_by_position,
       .policy_weights =
           PolicyWeights{
               .random = random,
@@ -961,25 +1044,20 @@ struct ParsedHeader {
   std::unordered_map<PositionWords, std::size_t, PositionWordsHash> first_trajectory;
   std::size_t duplicate_positions = 0;
   for (std::size_t trajectory = 0; trajectory < trajectories.size(); ++trajectory) {
-    for (const PositionSourceRecord& record : trajectories[trajectory]) {
-      const Player side_to_move = record.ply % 2 == 0 ? Player::kOne : Player::kTwo;
-      const PositionKey canonical =
-          canonicalize_position_key(
-              make_position_key(record.player_one, record.player_two, side_to_move))
-              .key;
+    for (PositionSourceRecord& record : trajectories[trajectory]) {
+      const PositionKey canonical = canonical_key(record);
+      if (options.split_by_position) {
+        record.split = split_for_position(canonical);
+      }
       const auto [iterator, inserted] = first_trajectory.emplace(
           PositionWords{.low = canonical.low, .high = canonical.high}, trajectory);
       if (!inserted) {
         ++duplicate_positions;
-        components.unite(trajectory, iterator->second);
+        if (!options.split_by_position) {
+          components.unite(trajectory, iterator->second);
+        }
       }
     }
-  }
-
-  std::vector<labeling::DatasetSplit> splits(trajectory_count);
-  for (std::size_t trajectory = 0; trajectory < trajectory_count; ++trajectory) {
-    const std::size_t root = components.find(trajectory);
-    splits[trajectory] = split_for_component(options.seed, trajectories[root].front().family_id);
   }
 
   PositionSourceCorpus corpus{
@@ -990,7 +1068,10 @@ struct ParsedHeader {
   corpus.records.reserve(trajectory_count * options.samples_per_trajectory);
   for (std::size_t trajectory = 0; trajectory < trajectories.size(); ++trajectory) {
     for (PositionSourceRecord& record : trajectories[trajectory]) {
-      record.split = splits[trajectory];
+      if (!options.split_by_position) {
+        const std::size_t root = components.find(trajectory);
+        record.split = split_for_component(options.seed, trajectories[root].front().family_id);
+      }
       record.source_id = source_id(record);
       corpus.records.push_back(record);
     }
@@ -1009,6 +1090,8 @@ constexpr std::uint32_t kChunkSchemaVersion = 1;
          left.samples_per_trajectory == right.samples_per_trajectory &&
          left.shard_count == right.shard_count && left.search_nodes == right.search_nodes &&
          left.search_hash_bytes == right.search_hash_bytes &&
+         left.opening_temperature == right.opening_temperature &&
+         left.split_by_position == right.split_by_position &&
          left.noise_percent == right.noise_percent && left.policy_weights == right.policy_weights &&
          left.evaluator == right.evaluator && left.net->sha256() == right.net->sha256();
 }
@@ -1018,7 +1101,7 @@ constexpr std::uint32_t kChunkSchemaVersion = 1;
   std::ostringstream output;
   output.imbue(std::locale::classic());
   output << "{\"type\":\"" << kChunkType << "\",\"schema\":" << kChunkSchemaVersion
-         << ",\"generator\":" << kGeneratorVersion << ",\"rng\":\"" << kRngName
+         << ",\"generator\":" << generator_version(options) << ",\"rng\":\"" << kRngName
          << "\",\"corpus_id_hex\":\"" << hex_bytes(options.corpus_id) << "\",\"seed\":\"";
   append_hex64(output, options.seed);
   output << "\",\"trajectory_count\":" << options.trajectory_count
@@ -1028,8 +1111,9 @@ constexpr std::uint32_t kChunkSchemaVersion = 1;
          << ",\"trajectory_end\":" << chunk.trajectory_end
          << ",\"search_nodes\":" << options.search_nodes
          << ",\"search_hash_bytes\":" << options.search_hash_bytes
-         << ",\"noise_percent\":" << static_cast<unsigned>(options.noise_percent)
-         << ",\"policy_weights\":[" << options.policy_weights.random << ','
+         << ",\"noise_percent\":" << static_cast<unsigned>(options.noise_percent);
+  append_sampling_options(output, options);
+  output << ",\"policy_weights\":[" << options.policy_weights.random << ','
          << options.policy_weights.immediate_gain << ',' << options.policy_weights.opponent_aware
          << ',' << options.policy_weights.noisy_search << "],\"evaluator\":\""
          << evaluator_name(options.evaluator) << "\",\"net_sha256\":\"" << options.net->sha256()
@@ -1073,6 +1157,8 @@ constexpr std::uint32_t kChunkSchemaVersion = 1;
   chunk.options.search_hash_bytes = static_cast<std::size_t>(search_hash_bytes);
   parser.literal(",\"noise_percent\":");
   chunk.options.noise_percent = parser.decimal<std::uint8_t>();
+  parse_sampling_options(parser, generator, chunk.options.opening_temperature,
+                         chunk.options.split_by_position);
   parser.literal(",\"policy_weights\":[");
   chunk.options.policy_weights.random = parser.decimal<std::uint32_t>();
   parser.literal(",");
@@ -1092,8 +1178,8 @@ constexpr std::uint32_t kChunkSchemaVersion = 1;
   parser.literal("}");
   parser.finish();
 
-  if (schema != kChunkSchemaVersion || generator != kGeneratorVersion) {
-    throw std::runtime_error{"source chunk schema or generator version is unsupported"};
+  if (schema != kChunkSchemaVersion) {
+    throw std::runtime_error{"source chunk schema version is unsupported"};
   }
   if (evaluator == evaluator_name(Evaluator::kTwoPlyClosure)) {
     chunk.options.evaluator = Evaluator::kTwoPlyClosure;
@@ -1161,7 +1247,7 @@ std::vector<SerializedSourceShard> serialize_source_shards(const PositionSourceC
     std::ostringstream output;
     output.imbue(std::locale::classic());
     output << "{\"type\":\"poe2-position-source\",\"schema\":" << kPositionSourceSchemaVersion
-           << ",\"generator\":" << kGeneratorVersion << ",\"rng\":\"" << kRngName
+           << ",\"generator\":" << generator_version(corpus.options) << ",\"rng\":\"" << kRngName
            << "\",\"corpus_id_hex\":\"" << hex_bytes(corpus.options.corpus_id) << "\",\"seed\":\"";
     append_hex64(output, corpus.options.seed);
     output << "\",\"trajectory_count\":" << corpus.options.trajectory_count
@@ -1170,8 +1256,9 @@ std::vector<SerializedSourceShard> serialize_source_shards(const PositionSourceC
            << ",\"shard_count\":" << corpus.options.shard_count << ",\"trajectory_begin\":" << begin
            << ",\"trajectory_end\":" << end << ",\"search_nodes\":" << corpus.options.search_nodes
            << ",\"search_hash_bytes\":" << corpus.options.search_hash_bytes
-           << ",\"noise_percent\":" << static_cast<unsigned>(corpus.options.noise_percent)
-           << ",\"policy_weights\":[" << corpus.options.policy_weights.random << ','
+           << ",\"noise_percent\":" << static_cast<unsigned>(corpus.options.noise_percent);
+    append_sampling_options(output, corpus.options);
+    output << ",\"policy_weights\":[" << corpus.options.policy_weights.random << ','
            << corpus.options.policy_weights.immediate_gain << ','
            << corpus.options.policy_weights.opponent_aware << ','
            << corpus.options.policy_weights.noisy_search << "]}\n";
@@ -1226,7 +1313,7 @@ std::string serialize_source_manifest(const PositionSourceCorpus& corpus,
          << "\", \"digest\": \"" << qualified_digest(labeling::sha256(corpus.options.corpus_id))
          << "\"},\n"
          << "  \"generator\": {\n"
-         << "    \"version\": " << kGeneratorVersion << ",\n"
+         << "    \"version\": " << generator_version(corpus.options) << ",\n"
          << "    \"rng\": \"" << kRngName << "\",\n"
          << "    \"seed\": \"";
   append_hex64(output, corpus.options.seed);
@@ -1238,8 +1325,9 @@ std::string serialize_source_manifest(const PositionSourceCorpus& corpus,
          << "    \"workers_used\": " << corpus.workers_used << ",\n"
          << "    \"search_nodes\": " << corpus.options.search_nodes << ",\n"
          << "    \"search_hash_bytes\": " << corpus.options.search_hash_bytes << ",\n"
-         << "    \"noise_percent\": " << static_cast<unsigned>(corpus.options.noise_percent)
-         << ",\n"
+         << "    \"noise_percent\": " << static_cast<unsigned>(corpus.options.noise_percent);
+  append_sampling_options(output, corpus.options);
+  output << ",\n"
          << "    \"evaluator\": \"" << evaluator_name(corpus.options.evaluator) << "\",\n";
   if (corpus.options.evaluator == Evaluator::kPatternGain) {
     output << "    \"net_sha256\": \"" << json_escape(corpus.options.net->sha256()) << "\",\n";
@@ -1476,7 +1564,8 @@ ReadSourceShard read_position_source_shard(const fs::path& directory, std::uint3
       }
       if (record.trajectory_index == previous_trajectory &&
           (record.family_id != previous_family || record.trajectory_id != previous_trajectory_id ||
-           record.policy != previous_policy || record.split != previous_split)) {
+           record.policy != previous_policy ||
+           (!header.split_by_position && record.split != previous_split))) {
         throw std::runtime_error{"position source trajectory metadata changes between samples"};
       }
       if (record.trajectory_index == previous_trajectory && record.ply <= previous_ply) {
@@ -1497,6 +1586,9 @@ ReadSourceShard read_position_source_shard(const fs::path& directory, std::uint3
       throw std::runtime_error{"position source shard contains too many records"};
     }
     Position position = reconstruct_position(record);
+    if (header.split_by_position && record.split != split_for_position(canonical_key(record))) {
+      throw std::runtime_error{"position source record has an incorrect position split"};
+    }
     result.inputs.push_back(labeling::LabelInput{
         .position = position,
         .source_id = record.source_id,

@@ -74,6 +74,7 @@ void print_usage(std::ostream& output) {
          << "                            [--shards <n>] [--workers <n>]\n"
          << "                            [--search-nodes <n>] [--search-hash-mb <n>]\n"
          << "                            [--noise-percent <0..100>]\n"
+         << "                            [--opening-temperature <n>] [--split-by-position]\n"
          << "                            [--random-weight <n>] [--greedy-weight <n>]\n"
          << "                            [--opponent-weight <n>] [--search-weight <n>]\n"
          << "                            [--progress-every <n>]\n"
@@ -267,6 +268,10 @@ template <typename Integer>
   SourceCommandOptions options;
   for (int index = 2; index < argc; ++index) {
     const std::string_view argument{argv[index]};
+    if (argument == "--split-by-position") {
+      options.source.split_by_position = true;
+      continue;
+    }
     if (index + 1 >= argc) {
       throw std::invalid_argument{"missing value for " + std::string{argument}};
     }
@@ -297,6 +302,9 @@ template <typename Integer>
     } else if (argument == "--noise-percent") {
       options.source.noise_percent =
           checked_integer<std::uint8_t>(require_u64(value, argument), argument);
+    } else if (argument == "--opening-temperature") {
+      options.source.opening_temperature =
+          checked_integer<std::uint16_t>(require_u64(value, argument), argument);
     } else if (argument == "--random-weight") {
       options.source.policy_weights.random =
           checked_integer<std::uint32_t>(require_u64(value, argument), argument);

@@ -105,6 +105,15 @@ seed = 20260818
 suite = "default"
 ```
 
+Two optional [source settings](position-source.md#what-is-sampled) control
+the start of noisy-search games and the choice of split independently.
+`opening_temperature = 2` samples the first eight moves from the top five
+search lines at a temperature of one point. `split_by_position = true`
+assigns each distinct board to train, validation or test in expected
+proportions 70/15/15. Rotations and reflections count as the same board.
+Leaving both at their defaults (zero and false) preserves old stage and
+input fingerprints.
+
 See the checked-in recipes for all source, labeling, and feature tuning fields.
 
 An imported dataset points to one completed feature artifact. Its binary and manifest digests are pinned on first use. If the labels came from a net, name its archived entry in `[models]` with `teacher`. The workflow checks that identity against the feature manifest, includes it in the import fingerprint and records the primary teacher in the exported net. Imports without a teacher keep their original fingerprints. Source and partial label imports are unsupported.

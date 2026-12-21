@@ -62,6 +62,15 @@ class SourceConfig:
     opponent_weight: int = 20
     search_weight: int = 30
     progress_every: int = 100
+    opening_temperature: int = 0
+    split_by_position: bool = False
+
+    def recorded_settings(self) -> dict[str, Any]:
+        # Preserve both stage and input fingerprints for the original generator.
+        settings = asdict(self)
+        if not self.opening_temperature and not self.split_by_position:
+            del settings["opening_temperature"], settings["split_by_position"]
+        return settings
 
 
 @dataclass(frozen=True)
@@ -584,7 +593,8 @@ def _parse_source(value: Any, field: str) -> SourceConfig:
     table = _table(value, field)
     _unknown(table, {"corpus_id", "seed", "trajectories", "samples_per_trajectory",
                      "shards", "workers", "search_nodes", "search_hash_mb",
-                     "noise_percent", "random_weight", "greedy_weight",
+                     "noise_percent", "opening_temperature", "split_by_position",
+                     "random_weight", "greedy_weight",
                      "opponent_weight", "search_weight", "progress_every"}, field)
     result = SourceConfig(
         corpus_id=_string(table, "corpus_id", field),
@@ -597,6 +607,8 @@ def _parse_source(value: Any, field: str) -> SourceConfig:
         search_nodes=_integer(table, "search_nodes", field, 10_000, minimum=1),
         search_hash_mb=_integer(table, "search_hash_mb", field, 8, minimum=1),
         noise_percent=_integer(table, "noise_percent", field, 15, maximum=100),
+        opening_temperature=_integer(table, "opening_temperature", field, 0, maximum=65535),
+        split_by_position=_boolean(table, "split_by_position", field, False),
         random_weight=_integer(table, "random_weight", field, 30),
         greedy_weight=_integer(table, "greedy_weight", field, 20),
         opponent_weight=_integer(table, "opponent_weight", field, 20),
@@ -1340,7 +1352,7 @@ def _dataset_definitions(config: WorkflowConfig, dataset: DatasetConfig,
             _trained_model_definition(result, dataset.teacher.iteration))
     if dataset.positions is None:
         result[source_id] = {"adapter": "source", "preset": config.build_preset,
-                             "settings": dataset.source, **teacher}
+                             "settings": dataset.source.recorded_settings(), **teacher}
     labels_id = f"dataset:{dataset.name}:labels"
     result[labels_id] = {
         "adapter": "labels", "preset": config.build_preset,

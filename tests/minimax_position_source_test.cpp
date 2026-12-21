@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "poe2/minimax/position_source.hpp"
+#include "poe2/symmetry.hpp"
 
 namespace {
 
@@ -306,6 +307,62 @@ TEST_CASE("noisy-search sources can use the compiled pattern-gain model",
   REQUIRE_THROWS_AS(position_source::generate_position_source(options), std::invalid_argument);
 }
 
+TEST_CASE("position splitting keeps copies together without joining their trajectories",
+          "[minimax][position-source][split]") {
+  auto options = random_options(1);
+  options.trajectory_count = poe2::kAllSymmetries.size();
+  options.samples_per_trajectory = 2;
+  options.split_by_position = true;
+  // The common run3/g001 opening at plies 4, 9 and 10 hashes to MCTS buckets 1, 59 and 26.
+  using enum labeling::DatasetSplit;
+  for (int pass = 0; pass < 2; ++pass) {
+    ++options.seed;
+    auto chunk =
+        position_source::generate_position_source_chunk(options, 0, options.trajectory_count);
+    for (std::size_t index = 0; index < options.trajectory_count; ++index) {
+      const auto symmetry = poe2::kAllSymmetries[index];
+      auto& early = chunk.records[2 * index];
+      early.ply = 4;
+      early.player_one = poe2::transform_bitboard(symmetry, 0x1800000);
+      early.player_two = poe2::transform_bitboard(symmetry, 0x2020000);
+      auto& later = chunk.records[2 * index + 1];
+      later.ply = index % 2 == 0 ? 9 : 10;
+      later.player_one = poe2::transform_bitboard(symmetry, 0x81c40000);
+      later.player_two =
+          poe2::transform_bitboard(symmetry, index % 2 == 0 ? 0x42028000 : 0x42038000);
+    }
+    const auto corpus = position_source::assemble_position_source(options, std::span{&chunk, 1});
+    REQUIRE(corpus.duplicate_positions == corpus.records.size() - 3);
+    for (std::size_t index = 0; index < options.trajectory_count; ++index) {
+      REQUIRE(corpus.records[2 * index].split == kTest);
+      REQUIRE(corpus.records[2 * index + 1].split == (index % 2 == 0 ? kTrain : kValidation));
+    }
+  }
+}
+
+TEST_CASE("noisy-search openings use the ranked lines before ordinary noise starts",
+          "[minimax][position-source][openings]") {
+  auto options = random_options(1);
+  options.trajectory_count = 4;
+  options.samples_per_trajectory = 8;
+  options.search_nodes = 500;
+  options.policy_weights = {0, 0, 0, 1};
+  options.opening_temperature = 2;
+  options.noise_percent = 100;
+  const auto serial = position_source::generate_position_source(options);
+  options.workers = 3;
+  REQUIRE(position_source::generate_position_source(options).records == serial.records);
+  options.noise_percent = 0;
+  const auto quiet = position_source::generate_position_source(options);
+  REQUIRE(quiet.records != serial.records);
+  for (std::size_t index = 0; index < serial.records.size(); index += 8) {
+    REQUIRE(serial.records[index].ply <= 8);
+    REQUIRE(serial.records[index] == quiet.records[index]);
+  }
+  options.search_nodes = 1;
+  REQUIRE_THROWS_AS(position_source::generate_position_source(options), std::runtime_error);
+}
+
 TEST_CASE("chunked position sources assemble to the same bytes as one pass",
           "[minimax][position-source][chunks]") {
   namespace fs = std::filesystem;
@@ -316,6 +373,12 @@ TEST_CASE("chunked position sources assemble to the same bytes as one pass",
   options.search_nodes = 25;
   options.policy_weights = {};
   options.evaluator = poe2::minimax::Evaluator::kPatternGain;
+  SECTION("original generator") {}
+  SECTION("diversified openings and position split") {
+    options.search_nodes = 500;
+    options.opening_temperature = 2;
+    options.split_by_position = true;
+  }
   const position_source::PositionSourceCorpus one_pass =
       position_source::generate_position_source(options);
   const auto one_pass_shards = position_source::serialize_source_shards(one_pass);
@@ -356,6 +419,14 @@ TEST_CASE("chunked position sources assemble to the same bytes as one pass",
   REQUIRE_THROWS_AS(position_source::assemble_position_source(options, gap), std::invalid_argument);
   position_source::PositionSourceOptions other = options;
   other.seed += 1;
+  REQUIRE_THROWS_AS(position_source::assemble_position_source(other, chunks),
+                    std::invalid_argument);
+  other = options;
+  other.split_by_position = !options.split_by_position;
+  REQUIRE_THROWS_AS(position_source::assemble_position_source(other, chunks),
+                    std::invalid_argument);
+  other = options;
+  ++other.opening_temperature;
   REQUIRE_THROWS_AS(position_source::assemble_position_source(other, chunks),
                     std::invalid_argument);
 

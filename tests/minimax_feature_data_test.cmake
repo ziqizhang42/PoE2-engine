@@ -159,10 +159,12 @@ execute_process(
           --corpus-id "feature-teacher-test"
           --seed 20261114
           --trajectories 4
-          --samples-per-trajectory 2
+          --samples-per-trajectory 8
           --shards 2
           --workers 2
-          --search-nodes 50
+          --search-nodes 500
+          --opening-temperature 2
+          --split-by-position
           --search-hash-mb 1
           --random-weight 0
           --greedy-weight 0
@@ -240,6 +242,17 @@ foreach(case IN ITEMS teacher-000 teacher-001 mixed-000 mixed-001)
       "label case ${case} audit failed\n${label_audit_output}\n${label_audit_error}")
   endif()
 endforeach()
+
+execute_process(
+  COMMAND "${PYTHON}" -B "${CORPUS_PREFLIGHT}" "${teacher_labels}" --source "${teacher_source}" --json
+  RESULT_VARIABLE teacher_preflight_result
+  OUTPUT_VARIABLE teacher_preflight_output
+  ERROR_VARIABLE teacher_preflight_error
+)
+if(NOT teacher_preflight_result EQUAL 0)
+  message(FATAL_ERROR
+    "teacher corpus preflight failed\n${teacher_preflight_output}\n${teacher_preflight_error}")
+endif()
 
 execute_process(
   COMMAND "${MINIMAX_DATA}" features
