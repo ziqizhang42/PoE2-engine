@@ -4,6 +4,163 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-21 — what limits learning on run3/g002?
+
+**Prioritize how the net ranks moves.** Keep replay and the 1M
+label budget. Giving a subset more weight improved the fit on those
+boards and hurt generalization. Changing just 12 inputs reduced test
+error more than doubling the hidden layer. The two new designs beat the
+matched V3 control at equal nodes. Their equal-time gains remain
+uncertain. Keep `run3/g000` installed.
+
+**Give the revised labels more weight.** Reuse the boards and scores
+from [the teacher experiment](#2026-12-21--does-a-deeper-teacher-help-v3-on-the-same-boards).
+Raise the weight of all 16,384 sampled positions from 1 to 4 in both
+the 1M and 4M fits. Keep the other primary weights at 1, replay at 0.2,
+the original validation targets and training seeds 20261220–20261222.
+The selected boards now carry 30.10% of the weight, up from 9.72%.
+The 8,523 scores that actually differ carry 15.66%, up from 5.06%.
+
+Measure mean absolute error in points on the same 2,048 held-out boards
+searched at 16M, using integer evaluation before half-point rounding.
+Each row shows a matched comparison of the labels on the selected boards.
+Negative changes favor 4M. The intervals resample the 1,953 source games
+10,000 times after averaging paired changes across the three seeds.
+
+| Training mix | 1M | 4M | Change | Paired 95% interval |
+|---|---:|---:|---:|---:|
+| Original | 1.1768 | 1.1751 | −0.0017 | −0.0071 to +0.0040 |
+| Fourfold weight | 1.1993 | 1.1897 | −0.0097 | −0.0206 to +0.0014 |
+| Original weights without replay | 1.2363 | 1.2347 | −0.0017 | −0.0112 to +0.0079 |
+
+All three seeds got more benefit from the deeper labels at weight 4.
+The extra improvement was 0.0080 points, with a paired interval from
+−0.0031 to +0.0193. On average the stronger labels recovered less than
+half of the 0.0226-point cost of reweighting the original labels.
+
+The net fit the upweighted positions more closely. With 1M labels,
+their error fell from 1.0783 to 0.9572, while error on the other
+35,524 unsolved primary training boards rose from 1.0890 to 1.1251.
+On the original 18,807 test boards, mean error was 1.2680 with the
+original weights, 1.2835 with extra weight on the 1M scores and
+1.2851 with extra weight on the 4M scores.
+
+With both nets at weight 4, the 4M variant (`2fb44ed3a85c`) scored
+**49.44%** against the 1M control (`59132af9c351`), with 300 wins,
+191 draws and 309 losses. The paired 95% confidence sequence was
+46.68–52.21%. Both used training seed 20261220 and build
+`000487-55d0a8ed2689`. Six workers played both colors of 400 shuffled
+`development-v3` openings at 7 points, seed 20261225, 100 ms per move,
+one thread and 64 MiB. All games ended normally.
+
+**Remove the older data.** Drop the 407,788 training positions from
+`run2/g000` entirely. Those were labeled at 5M by `run1/g002`. Fit both
+label sets with equal weights on the remaining 86,988 primary boards.
+Dropping replay changed the benefit of the deeper scores on the 16M
+sample by less than 0.00001 points (95% interval −0.0105 to +0.0106).
+With 1M labels, training error fell from 1.1822 to 1.1690, but test
+error rose from 1.2680 to 1.3530 and error on the 7,568 solved boards
+rose from 1.4554 to 1.5610. Replay helped generalization in this setup.
+
+**Test capacity and inputs.** Restore the original weights and labels.
+Use the production lookup trainer, Huber loss, optimizer, split, replay
+exclusions and validation checkpoint rule. Measure test errors on the
+18,807 `g002` test boards. For a second population, keep the 29,456 test
+boards in `run3/g001` absent from both the entire `g002` corpus and
+`run2/g000` replay under all board symmetries. Both populations have
+been used for research. Different positions from a game can cross
+splits in `g002`.
+
+V3 ranks squares by the sum of both players' immediate gains. The
+[search move order](../engines/minimax/src/search.cpp) suggested looking
+at future scoring opportunities through each square.
+For each side separately, count unblocked windows of length 2, 4, 5 and
+6 through a legal square. Give them 2, 2, 4 and 8 points respectively,
+halving each contribution for every other empty cell in its window.
+Blend three parts of this estimate with one part of the side's immediate
+gain. Rank by the two sides' sum, breaking ties by own blended gain.
+
+- **Replace ranking.** Round each side to half points, cap at 255
+  half points and compute the same [12 ranking inputs](nets.md#the-layer-of-pattern-gain-v2).
+  Keep 85 inputs, 16 units and 12,125 learned parameters.
+- **Add square inputs.** Keep all V3 inputs. Append the new 12 rankings
+  and the two highest blended gains for each side, using quarter points.
+  This gives 101 inputs, 16 units and 13,405 learned parameters.
+
+| Three-seed mean error in points | Primary training | Test | Solved | 16M | Earlier g001 |
+|---|---:|---:|---:|---:|---:|
+| Standard V3 | 1.1822 | 1.2680 | 1.4554 | 1.1768 | 1.0521 |
+| 32 units, same inputs | 1.1402 | 1.2616 | 1.4401 | 1.1776 | 1.0460 |
+| Replace ranking | 1.0976 | 1.1781 | 1.3092 | 1.1386 | 0.9887 |
+| Add square inputs | 1.0539 | 1.1312 | 1.2282 | 1.1116 | 0.9493 |
+
+Doubling the width reduced error more on the training boards than on
+unseen ones. Replacing the ranking reduced test error in every seed
+with the same number of parameters. Adding the inputs improved it
+further. The paired 95% intervals for the test error reductions in
+points were 0.0018–0.0112, 0.0780–0.1018 and 0.1249–0.1482 respectively.
+The last two designs gained most at plies 32–46, where error fell from
+1.4529 to 1.3074 and 1.2266.
+
+Two exploratory fits used just seed 20261220. Raising the limit to
+8,000 steps reproduced every recorded checkpoint through step 4,000.
+Step 7,925 was best on validation, with test error 1.2649
+against that seed's 1.2636 control. Including 76,093 additional
+`run3/g001` training positions at weight 1 with the usual exclusions
+and replay at 0.2 gave 1.2628. These changes showed little benefit
+on this test.
+
+**Measure rounding separately.** Test errors before quantization were
+1.2656 for V3, 1.1651 with replacement and 1.1169 with added inputs.
+In a separate validation check on the first seed, double each unit's
+weights and bias and halve its output weight before rounding. This
+preserves its floating-point function. Integer validation error fell
+from 1.1907 to 1.1806 and from 1.1365 to 1.1265 respectively.
+The games below use the original scales without this adjustment.
+
+**Measure strength.** Build each prototype alongside V3 in an isolated
+native binary using the same search as `55d0a8ed2689`. Compare the
+original training seed with archived `run3/g002` (`ed08502d01b1`),
+the matched control. Python and C++ agreed on all 124,574 evaluations
+for each candidate. All eight transforms of 2,048 boards agreed.
+The control matched the production build on 18,807 test evaluations
+and 32 fixed-node searches.
+
+On one pinned core, alternate the two nets for seven rounds of 250k
+nodes per position. The replacement (`446051f2e931`) kept 96.3% of
+V3's median node rate on 16 openings and 94.4% on 16 middlegames.
+The augmented net (`65879e92874e`) kept 89.2% and 89.9%. These rates
+include one process launch per 16 positions. The prototypes use AVX-512
+on this machine. Other CPUs and WebAssembly were not measured.
+
+For each comparison use both colors of the same 600 shuffled
+`development-v3` openings, seed 20261226, at 7 points, one thread,
+64 MiB per engine and six workers. Use the fixed sample even if
+the runner's sequential statistic crosses a boundary.
+
+| Probe against g002 | Per move | W/D/L | Score | Paired 95% confidence sequence | Normalized Elo |
+|---|---|---|---:|---:|---:|
+| Replace ranking | 150k nodes | 501/275/424 | 53.21% | 50.64–55.88% | +39.8 |
+| Add square inputs | 150k nodes | 511/251/438 | 53.04% | 50.52–55.64% | +38.6 |
+| Replace ranking | 100 ms | 462/292/446 | 50.67% | 48.17–53.22% | +8.6 |
+| Add square inputs | 100 ms | 485/273/442 | 51.79% | 49.49–54.17% | +24.7 |
+
+All 4,800 games ended normally. These development comparisons used
+the same openings in the same order. The two probes played separate
+matches against `g002`. The augmented design's timed score was 1.13
+percentage points higher, with a paired bootstrap interval of −0.75
+to +3.04 points (10,000 resamples of openings, seed 20261227).
+Both the budget and how it is enforced change between 150k nodes
+and 100 ms, so the score difference cannot be attributed to throughput
+alone. None of these matches was a promotion gate.
+The scripts, fits, prototype binaries and game records are local to
+`build/mm3-learning/`, with the reused labels in `build/mm3-teacher/`.
+
+**Next trial.** The augmented model gave the lowest prediction errors
+and the best timed estimate. Reduce the cost of calculating both
+rankings and compare at equal time against the installed `run3/g000`
+before deciding on a new generation.
+
 ## 2026-12-21 — does a deeper teacher help V3 on the same boards?
 
 **Keep `run3/g000` installed and the 1M budget for now.** The deeper
