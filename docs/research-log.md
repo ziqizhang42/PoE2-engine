@@ -4,6 +4,86 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-21 — do more diverse openings and position splits improve minimax?
+
+**Keep `run3/g000`.** [`run3/g002`](../models/index.csv) scored **48.82%**
+against its teacher, with 269 wins, 165 draws and 286 losses in the
+[gate](../eval/results.csv). At 360 opening pairs the sequential test
+accepted the null (LLR −2.952, boundary −2.944, both error rates 5%).
+That rejects the targeted +20 normalized Elo gain. The estimate was
+−14.8 normalized Elo, with a paired 95% score confidence sequence of
+45.49–52.10%. Equal strength remains plausible.
+
+Both nets used build `000487-55d0a8ed2689`, one thread, 64 MiB and
+100 ms per move. Six workers played both colors on shuffled `holdout-v3`
+at 7 points, seed 4495691778570849035. All 720 counted games ended normally.
+The runner discarded ten games in flight at the stop. The archived net
+is `ed08502d01b1`, selected at step 3,875.
+
+**Change generation and splitting together.** The [recipe](../training/minimax/recipes/run3.toml)
+kept `g001`'s V3 architecture, initialization seed, 4,000 steps and
+`run2/g000` replay at weight 0.2. A fresh seed (20261222) generated 16,000
+games and 128,000 samples. `run3/g000` taught both search moves (100k
+nodes) and labels (1M nodes). Every noisy-search game used the new
+[opening rule](position-source.md#what-is-sampled) for eight moves, then
+resumed 15% random moves. Policy weights stayed 30/20/20/30.
+
+**Choose the temperature.** Replay the first 768 search game IDs of
+that seed with each setting. Count boards after eight moves, merging
+rotations, reflections and move orders. Estimate the absolute lead at
+7 points with a clean `g000` search. The initial screen used 100k nodes.
+A second check used the full label budget and terminal-depth parity.
+
+| First eight moves | Distinct boards | Most common board | Mean lead at 100k | Mean lead at 1M | Over 5 points at 1M |
+|---|---:|---:|---:|---:|---:|
+| Original 15% noise | 397 | 225 | 3.92 | 3.88 | 226 |
+| Temperature 1 | 364 | 60 | 0.83 | 0.83 | 1 |
+| **Temperature 2** | **610** | **10** | **1.50** | **1.47** | **11** |
+| Temperature 4 | 713 | 4 | 1.99 | 1.97 | 35 |
+
+Temperature 2 gained variety over 1 and kept more openings close than 4.
+The teacher also chose the moves, so these estimates measure its own
+assessment. The gate measures strength.
+
+**Check all search games.** Replay through move 12 reproduced every saved
+board in that range, 8,051 checks for `g001` and 7,874 for `g002`. Restricting
+early moves to five lines reduced the number of distinct move-four boards
+from 527 to 317. By move eight it rose from 1,786 to 2,422. The most
+common board at move eight fell from 1,413/4,843 games (29.18%) to
+64/4,729 (1.35%). Two games chosen without replacement reached the same
+board there with probability 8.59% and 0.11% respectively.
+
+**Measure the split separately.** Applying both rules to the same sampled
+boards isolates the effect of splitting on training counts. Bold marks
+the number of unique primary boards actually used for training.
+
+| Corpus | Training by connected games | Training by position | Two largest connected groups |
+|---|---:|---:|---:|
+| `g001` | **76,507** | 85,767 | 1,105 and 1,058 games |
+| `g002` | 89,957 | **86,988** | 899 and 797 games |
+
+The new corpus had 3,426 duplicate records, down from 5,421. The old split
+would still move large groups together. With [position splitting](position-source.md#frozen-splits-and-duplicates),
+the new training mix included 24,206 search boards, up from 14,373.
+Replay excluded 436 primary holdouts and 952 duplicates, leaving 494,776
+unique training boards. No training board overlapped the 18,779 validation
+or 18,807 test positions. Different boards from the same game can cross
+splits, so offline errors can be optimistic.
+
+**Compare errors on the same boards.** Evaluate both nets on each primary
+test set after excluding positions present anywhere in the other primary
+corpus or in replay. C++ and Python predictions agreed. With the training
+report's half-point rounding, mean absolute error in points fell from
+1.3609 to 1.3545 on the 16,098 older boards and from 1.2776 to 1.2549
+on the 18,479 newer ones. Pooled over both sets it fell from 1.3164
+to 1.3013. Before rounding the pooled errors were 1.3228 and 1.3092.
+
+**Next trial.** Keep the position split for stable coverage. The new openings
+were more diverse, and the candidate fit the labels better. Neither this
+trial nor `g001` established a playing gain from another generation taught
+by `g000`. Before repeating a full generation, test a stronger teacher on
+the same boards with the architecture, split, replay and seed fixed.
+
 ## 2026-12-20 — does a second v3 generation improve minimax?
 
 **Keep `run3/g000`.** In its [gate](../eval/results.csv) against that parent,
