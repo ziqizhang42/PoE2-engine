@@ -4,6 +4,78 @@ Experiments that answered a question about what to try next, newest first. Each 
 the question, what was measured, and the conclusion drawn from it. Release notes are in
 `CHANGELOG.md`; game results are in `eval/results.csv` and `models/`.
 
+## 2026-12-21 — does a deeper teacher help V3 on the same boards?
+
+**Keep `run3/g000` installed and the 1M budget for now.** The deeper
+labels agreed more closely with a 16M search. The trained net showed
+little change in prediction error or in play against archived `g002`.
+This test changed a subset of the labels and leaves the effect of
+relabeling every board open.
+
+**Change only the training scores.** Both fits used the settings from
+the [run3/g002 recipe](../training/minimax/recipes/run3.toml), including
+the same board orientations, splits, 4,000 training steps and validation
+labels. All [label searches](labeling.md) used `run3/g000` on build
+`000487-55d0a8ed2689`, one thread per board, 16 MiB and terminal-depth
+parity. Repeating 512 searches at 1M nodes reproduced the original
+scores, moves, depths and node counts.
+
+Sample without replacement among boards still unsolved at 1M. In primary
+feature order, draw 16,384 of 51,908 training boards, then 2,048 of 11,239
+test boards with NumPy `default_rng(20261223)`. Search both samples at 4M.
+Search the test sample at 16M for evaluation only.
+
+The training searches took 18m15s with 12 workers and used 3.88 times
+the original nodes on those boards. They gained 1.80 plies on average,
+solved 1,061 boards and changed 8,523 scores. The mean absolute change
+was 0.3385 points across all 16,384 boards. With 86,988 primary boards
+and 407,788 replay boards at weight 0.2, the changed scores carried
+**5.06% of training weight**.
+
+**Check the teacher.** On the test sample, 4M came closer to 16M on
+792 boards, farther on 262 and tied on 994. The searches share their
+early iterations. The 16M score is exact only on the 204 boards it
+solved. The table gives mean absolute errors for overlapping subsets.
+
+| Reference boards | Count | 1M error (points) | 4M error (points) |
+|---|---:|---:|---:|
+| All | 2,048 | 0.4697 | 0.2937 |
+| 16M selected a deeper result than 4M | 1,648 | 0.4857 | 0.3650 |
+| Solved by 16M | 204 | 0.4853 | 0.1422 |
+| Solved at 16M and still unsolved at 4M | 68 | 0.5368 | 0.4265 |
+
+**Check what V3 learned.** Fit both sets of targets with seeds 20261220,
+20261221 and 20261222. The first control reproduced every parameter of
+archived `g002` at step 3,875. Python and C++ agreed for all six nets on
+all 18,807 test boards. Errors use engine values before half-point rounding.
+On the 2,048 boards with a 16M reference, mean absolute error went from
+**1.1768 to 1.1751 points**. The three paired changes were −0.00371,
++0.00018 and −0.00146. The mean change was −0.00166 with a 95% interval
+of −0.00712 to +0.00399. For this interval, average changes across seeds
+per board and resample the 1,953 source games 10,000 times. It describes
+uncertainty over positions for these three fits.
+Different boards from a game can appear in different splits.
+
+On the 204 newly solved test boards the error went from 1.7545 to 1.7592.
+On the separate 7,568 test boards already solved at 1M it went from
+1.4554 to 1.4535. Where a 4M label differed from 1M, the prediction
+moved an average of 0.046 points in the direction of the change on
+training boards and 0.005 points on test boards.
+
+**Play a fixed development match.** Both nets used the original training
+seed (20261220). The variant (`962833aaca40`, step 3,750) scored **49.875%**
+against `run3/g002` (`ed08502d01b1`), with 308 wins, 182 draws and
+310 losses. The paired 95% confidence sequence was 47.04–52.74%, with
+an estimate of −1.72 normalized Elo. Six workers played both colors
+on 400 shuffled `development-v3` openings at 7 points, seed 20261223.
+Both engines used the same build, one thread, 64 MiB and 100 ms per
+move. All games ended normally. This comparison used a fixed sample
+outside the gate ledger.
+
+**Possible follow-up.** Reuse these labels and give the same 16,384
+boards more weight in both fits. That would test whether their small
+share of training limited the benefit of more accurate labels.
+
 ## 2026-12-21 — do more diverse openings and position splits improve minimax?
 
 **Keep `run3/g000`.** [`run3/g002`](../models/index.csv) scored **48.82%**
