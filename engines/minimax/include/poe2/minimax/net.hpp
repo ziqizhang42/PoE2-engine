@@ -29,6 +29,9 @@ inline constexpr std::string_view kPatternGainLayerDesign = "pattern-gain-v2";
 // v3 also feeds both sides' unblocked segment counts into the same layer.
 inline constexpr std::string_view kPatternGainSegmentDesign = "pattern-gain-v3";
 
+// v4 ranks both immediate gains and gains blended with open-line potential.
+inline constexpr std::string_view kPatternGainPotentialDesign = "pattern-gain-v4";
+
 inline constexpr std::size_t kPatternGainPlyCount = 50;
 inline constexpr std::size_t kPatternGainLineCount = 36;
 using LinePatternCodes = std::array<std::uint16_t, kPatternGainLineCount>;
@@ -50,6 +53,9 @@ inline constexpr std::size_t kRankingFeatureCount = 12;
 inline constexpr std::size_t kGainLayerInputCount = kPatternGainFeatureCount + kRankingFeatureCount;
 inline constexpr std::size_t kSegmentFeatureCount = 54;
 inline constexpr std::size_t kSegmentLayerInputCount = kGainLayerInputCount + kSegmentFeatureCount;
+inline constexpr std::size_t kPotentialFeatureCount = kRankingFeatureCount + 4;
+inline constexpr std::size_t kPotentialLayerInputCount =
+    kSegmentLayerInputCount + kPotentialFeatureCount;
 // No line of length at most seven can contain three disjoint spans of length two
 // separated by opposing stones. There are 36 scoring lines.
 inline constexpr int kSegmentCountBound = 2 * kPatternGainLineCount;
@@ -62,6 +68,20 @@ inline constexpr int kGainLayerOutputBits = 12;
 inline constexpr std::array<std::int32_t, kGainLayerInputCount> kGainLayerInputBounds{
     {255, 255, 255, 255, 255, 255, 255, 255, 49,  49,  49,  49,  49,  49,   49, 49,
      1,   1,   255, 510, 510, 510, 510, 510, 510, 510, 510, 765, 510, 1020, 510}};
+// At most 160 quarter points per line, shared by the two players. The blend
+// adds the immediate gain (<=255) to three quarters of this potential. Rounding
+// both sides separately can add one to a swing. Alternating sorted swings
+// sum to at most the first swing.
+inline constexpr int kMaximumLinePotential = 2 * 8 + 4 * 8 + 3 * 16 + 2 * 32;
+inline constexpr int kMaximumBlendedGain = 3 * kMaximumLinePotential + 255;
+inline constexpr int kMaximumBlendedSwing = 3 * kMaximumLinePotential + 2 * 255 + 1;
+inline constexpr auto kPotentialInputBounds = [] {
+  constexpr int gain = kMaximumBlendedGain;
+  constexpr int swing = kMaximumBlendedSwing;
+  return std::array<int, kPotentialFeatureCount>{swing,    swing, swing,    swing, swing,    swing,
+                                                 2 * gain, swing, 3 * gain, swing, 4 * gain, swing,
+                                                 gain,     gain,  gain,     gain};
+}();
 // Keeps every unit's sum inside 32 bits whatever its 16-bit weights are.
 inline constexpr std::int32_t kMaximumGainLayerBias = std::int32_t{1} << 30;
 // Bounds the layer's residual by 2^29, like the line and gain residuals together: the sum over
@@ -83,13 +103,24 @@ struct GainLayerTables {
   alignas(64) std::array<UnitValues, kPatternGainPlyCount> bias{};
   alignas(64) UnitValues output{};
 
-  // V3 only. Patterns with the same segment counts share one row of
+  // Patterns with the same segment counts share one row of
   // precomputed contributions per ply, before activation.
   struct SegmentTable {
     std::array<std::uint16_t, kPatternGainRawPatternCount> index{};
     std::array<std::vector<UnitValues>, kPatternGainPlyCount> rows;
   };
   std::unique_ptr<SegmentTable> segments;
+
+  struct alignas(16) LinePotentials {
+    // Both players at each offset, including a zero pair for a missing diagonal.
+    std::array<std::array<std::uint8_t, 2>, 8> sides{};
+  };
+  struct PotentialTable {
+    std::array<LinePotentials, kPatternGainRawPatternCount> lines{};
+    alignas(64) std::array<std::array<PairWeights, kPotentialFeatureCount / 2>,
+                           kPatternGainPlyCount> weights{};
+  };
+  std::unique_ptr<PotentialTable> potentials;
 };
 
 // The evaluator's lookup layout. A net fills it once when loaded; search reads it unchanged.
@@ -111,15 +142,21 @@ struct PatternGainTables {
 struct GainLayerParameters {
   // Knot-major: bias [knot * kGainLayerUnitCount + unit].
   std::array<std::int32_t, kPatternGainKnotCount * kGainLayerUnitCount> bias{};
-  // Each knot and unit has a row of 31 (v2) or 85 (v3) input weights.
+  // Each knot and unit has a row of 31 (v2), 85 (v3) or 101 (v4) input weights.
   static constexpr std::size_t kRows = kPatternGainKnotCount * kGainLayerUnitCount;
   std::vector<std::int16_t> weights = std::vector<std::int16_t>(kRows * kGainLayerInputCount);
   std::array<std::int16_t, kGainLayerUnitCount> output{};
 
+  [[nodiscard]] bool has_potentials() const noexcept {
+    return weights.size() == kRows * kPotentialLayerInputCount;
+  }
   [[nodiscard]] bool has_segments() const noexcept {
-    return weights.size() == kRows * kSegmentLayerInputCount;
+    return weights.size() == kRows * kSegmentLayerInputCount || has_potentials();
   }
   [[nodiscard]] std::size_t input_count() const noexcept {
+    if (has_potentials()) {
+      return kPotentialLayerInputCount;
+    }
     return has_segments() ? kSegmentLayerInputCount : kGainLayerInputCount;
   }
 
@@ -134,12 +171,15 @@ struct PatternGainParameters {
   std::array<std::int16_t, kPatternGainLineKnotCount * kPatternGainOrbitCount> line_weights{};
   // Knot-major: weight [knot * kPatternGainFeatureCount + feature].
   std::array<std::int16_t, kPatternGainKnotCount * kPatternGainFeatureCount> gain_weights{};
-  // Present in v2 and v3.
+  // Present from v2 onwards.
   std::optional<GainLayerParameters> layer;
 
   [[nodiscard]] std::string_view design() const noexcept {
     if (!layer) {
       return kPatternGainDesign;
+    }
+    if (layer->has_potentials()) {
+      return kPatternGainPotentialDesign;
     }
     return layer->has_segments() ? kPatternGainSegmentDesign : kPatternGainLayerDesign;
   }

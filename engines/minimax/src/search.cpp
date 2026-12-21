@@ -24,6 +24,7 @@
 #endif
 
 #include "evaluation_inputs.hpp"
+#include "line_potential.hpp"
 #include "poe2/minimax/evaluation.hpp"
 #include "poe2/move.hpp"
 #include "poe2/symmetry.hpp"
@@ -673,52 +674,18 @@ struct RootMoveGroup {
   return group == groups.end() ? nullptr : &*group;
 }
 
-// A run of at least two scores two per adjacent pair plus 2, 4, 8, 16 per contained
-// segment of length 4, 5, 6, 7. Estimate lengths 2 through 6 for both players, giving
-// each other empty cell a half chance of belonging to each. In quarter points a pair
-// then contributes 8, and a segment of 4 to 6 with s stones contributes 2^s (twice
-// when empty). A mixed segment contributes nothing. The spare offset stays zero.
+// Move ordering needs only the sum over both players. Keep it in one byte.
 using LinePotential = std::array<std::uint8_t, kBoardSize + 1>;
-constexpr int kMaximumLinePotential = 2 * 8 + 4 * 8 + 3 * 16 + 2 * 32;
-static_assert(kMaximumLinePotential <= std::numeric_limits<std::uint8_t>::max());
-
-[[nodiscard]] LinePotential line_potential(int code, int length) noexcept {
-  std::array<int, kBoardSize> cells{};
-  for (int& cell : cells) {
-    cell = code % 3;
-    code /= 3;
-  }
-  LinePotential potential{};
-  for (int start = 0; start < length; ++start) {
-    int players = 0;
-    int stones = 0;
-    for (int end = start; end < length; ++end) {
-      players |= cells[end];
-      if (players == 3) {
-        break;
-      }
-      stones += cells[end] != 0;
-      const int size = end - start + 1;
-      if (size != 2 && (size < 4 || size > 6)) {
-        continue;
-      }
-      const int weight = size == 2 ? 8 : 1 << std::max(1, stones);
-      for (int offset = start; offset <= end; ++offset) {
-        if (cells[offset] == 0) {
-          potential[offset] += weight;
-        }
-      }
-    }
-  }
-  return potential;
-}
-
 const auto kLinePotentials = []() noexcept {
   std::array<LinePotential, kPatternGainRawPatternCount> table{};
   int count = 9;
   for (int length = 2; length <= kBoardSize; ++length) {
     for (int code = 0; code < count; ++code) {
-      table[pattern_gain::kPatternOffsets[length] + code] = line_potential(code, length);
+      const auto potential = pattern_gain::line_potentials(code, length);
+      auto& row = table[pattern_gain::kPatternOffsets[length] + code];
+      for (std::size_t i = 0; i < row.size(); ++i) {
+        row[i] = static_cast<std::uint8_t>(potential.sides[i][0] + potential.sides[i][1]);
+      }
     }
     count *= 3;
   }

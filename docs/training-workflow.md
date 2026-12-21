@@ -256,9 +256,9 @@ A model ID names a model archived under `models/`. Loading the recipe requires t
 
 An archived `[models]` entry that shares an iteration's name must be the model that iteration produced. The workflow checks this once the iteration's candidate exists: when a run or `validate` starts, and before the entry is used as a teacher or gate base.
 
-Baseline training uses `type = "baseline"` and accepts `device`, `seed`, `close_margin`, and `ridge_lambdas`. Pattern suites are `default`, `frozen-pattern-gain`, `line-pattern-audit`, `pattern-gain-v2` and `pattern-gain-v3`.
+Baseline training uses `type = "baseline"` and accepts `device`, `seed`, `close_margin`, and `ridge_lambdas`. Pattern suites are `default`, `frozen-pattern-gain`, `line-pattern-audit`, `pattern-gain-v2`, `pattern-gain-v3` and `pattern-gain-v4`.
 
-Iteration dependencies enforce ordering and authentication only; they never copy a selected model or settings into a later iteration. The exploratory suites report their own validation winner, while `frozen-pattern-gain`, `pattern-gain-v2` and `pattern-gain-v3` each always train the one model of an engine design (`pattern-gain-v1` through `pattern-gain-v3`, [nets.md](nets.md#designs)). A recipe containing both roles is therefore a reproducibility and audit pipeline, not an automatic nested model-selection pipeline.
+Iteration dependencies enforce ordering and authentication only; they never copy a selected model or settings into a later iteration. The exploratory suites report their own validation winner, while `frozen-pattern-gain`, `pattern-gain-v2`, `pattern-gain-v3` and `pattern-gain-v4` each always train the one model of an engine design (`pattern-gain-v1` through `pattern-gain-v4`, [nets.md](nets.md#designs)). A recipe containing both roles is therefore a reproducibility and audit pipeline, not an automatic nested model-selection pipeline.
 
 ### Training data
 
@@ -400,6 +400,8 @@ The `pattern-gain-v2` suite trains the frozen model and a layer of 16 units toge
 
 The `pattern-gain-v3` suite uses the same settings and adds [54 segment counts](nets.md#the-segment-inputs-of-pattern-gain-v3) to the layer. [run3](../training/minimax/recipes/run3.toml) imports the two feature artifacts used by `run2/g001`, with the same seed, split exclusions and replay weight of 0.2. The new architecture starts at `run3/g000`. It plays `run2/g000` on a single build, from paired openings in `holdout-v3` at 7 points.
 
+The `pattern-gain-v4` suite adds a [second square ranking](nets.md#the-second-ranking-of-pattern-gain-v4) to v3. Both rankings use the stored line and gain features. The first generation of [run4](../training/minimax/recipes/run4.toml) uses the primary labels of `run3/g002` and the same `run2/g000` replay at weight 0.2. It keeps the training seed, optimizer, split exclusions and 1M-node primary teacher budget. The gate compares `run4/g000` directly with its teacher `run3/g000` at 100 ms per move on `holdout-v3` at 7 points. Only a gate winner teaches a subsequent generation.
+
 Sealed evaluation can exclude positions found in other named datasets.
 
 ```toml
@@ -407,7 +409,7 @@ Sealed evaluation can exclude positions found in other named datasets.
 exclude_datasets = ["development"]
 ```
 
-The `frozen-pattern-gain`, `pattern-gain-v2` and `pattern-gain-v3` suites can export and validate a candidate:
+The `frozen-pattern-gain`, `pattern-gain-v2`, `pattern-gain-v3` and `pattern-gain-v4` suites can export and validate a candidate:
 
 ```toml
 [iterations.candidate_validation]

@@ -189,7 +189,8 @@ void require_closure_matches_oracles(const poe2::Position& position) {
 [[nodiscard]] std::vector<std::shared_ptr<const poe2::minimax::Net>> nets_of_each_design() {
   return {poe2::minimax::default_net(), reference_net(poe2::minimax::kPatternGainDesign),
           reference_net(poe2::minimax::kPatternGainLayerDesign),
-          reference_net(poe2::minimax::kPatternGainSegmentDesign)};
+          reference_net(poe2::minimax::kPatternGainSegmentDesign),
+          reference_net(poe2::minimax::kPatternGainPotentialDesign)};
 }
 
 }  // namespace

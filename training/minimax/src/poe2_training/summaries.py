@@ -179,11 +179,15 @@ def ranking_features(own_gains: np.ndarray, opponent_gains: np.ndarray) -> np.nd
     if bool((own[legal] < 1).any()) or bool((own[legal] > 255).any()) or \
             bool((opponent[legal] < 1).any()) or bool((opponent[legal] > 255).any()):
         raise ValueError("legal marginal gains must lie within 1..255")
-    # Occupied squares get key zero, which adds nothing to any feature.
-    keys = np.where(legal, ((own + opponent) << 8) | own, 0)
+    return rank_squares(np.where(legal, own, 0), np.where(legal, opponent, 0), gain_bits=8)
+
+
+def rank_squares(own: np.ndarray, opponent: np.ndarray, *, gain_bits: int) -> np.ndarray:
+    """Rank by swing then own gain, with zero gains on occupied squares."""
+    keys = ((own + opponent) << gain_bits) | own
     largest = -np.sort(-keys, axis=1)[:, :RANKED_SQUARES]
-    swing = largest >> 8
-    own_gain = largest & 255
+    swing = largest >> gain_bits
+    own_gain = largest & ((1 << gain_bits) - 1)
     odd = np.arange(RANKED_SQUARES) % 2 == 1
     taken = np.where(odd, own_gain - swing, own_gain)
     signed_swing = np.where(odd, -swing, swing)

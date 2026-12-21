@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "line_potential.hpp"
 #include "pattern_gain_layout.hpp"
 #include "poe2/minimax/default_net_bytes.hpp"
 #include "poe2/minimax/evaluation.hpp"
@@ -24,8 +25,9 @@ namespace poe2::minimax {
 
 namespace {
 
-constexpr std::array<std::string_view, 3> kSupportedDesigns{
-    {kPatternGainDesign, kPatternGainLayerDesign, kPatternGainSegmentDesign}};
+constexpr std::array<std::string_view, 4> kSupportedDesigns{
+    {kPatternGainDesign, kPatternGainLayerDesign, kPatternGainSegmentDesign,
+     kPatternGainPotentialDesign}};
 
 // pattern-gain-v1 tables, in file order: line knots (u8), gain knots (u8), intercepts (i32),
 // line weights (i16), gain weights (i16). pattern-gain-v2 adds the layer's biases (i32),
@@ -52,6 +54,14 @@ constexpr std::array<std::uint32_t, 8> kTableSizes{{
     result[6] = kLayerBiasCount * kSegmentLayerInputCount;
     return result;
   }();
+  static constexpr auto potential_sizes = [] {
+    auto result = kTableSizes;
+    result[6] = kLayerBiasCount * kPotentialLayerInputCount;
+    return result;
+  }();
+  if (design == kPatternGainPotentialDesign) {
+    return potential_sizes;
+  }
   if (design == kPatternGainSegmentDesign) {
     return segment_sizes;
   }
@@ -66,6 +76,9 @@ static_assert([] {
     reach += std::int64_t{32768} * bound;
   }
   reach += std::int64_t{32768} * kSegmentCountBound * kSegmentFeatureCount;
+  for (const int bound : kPotentialInputBounds) {
+    reach += std::int64_t{32768} * bound;
+  }
   return reach <= std::numeric_limits<std::int32_t>::max();
 }());
 
@@ -113,9 +126,7 @@ template <std::size_t Size>
   }
   if (design != kPatternGainDesign) {
     GainLayerParameters& layer = parameters.layer.emplace();
-    if (design == kPatternGainSegmentDesign) {
-      layer.weights.resize(kLayerBiasCount * kSegmentLayerInputCount);
-    }
+    layer.weights.resize(table_sizes(design)[6]);
     for (std::int32_t& value : layer.bias) {
       value = reader.i32();
     }
@@ -198,10 +209,9 @@ void fill_segments(const GainLayerParameters& layer, GainLayerTables::SegmentTab
     std::array<GainLayerTables::UnitValues, kSegmentFeatureCount> weights{};
     for (std::size_t feature = 0; feature < weights.size(); ++feature) {
       for (std::size_t unit = 0; unit < kGainLayerUnitCount; ++unit) {
-        const std::size_t lower =
-            (knots.lower * kGainLayerUnitCount + unit) * kSegmentLayerInputCount +
-            kGainLayerInputCount + feature;
-        const std::size_t upper = lower + kGainLayerUnitCount * kSegmentLayerInputCount;
+        const std::size_t lower = (knots.lower * kGainLayerUnitCount + unit) * layer.input_count() +
+                                  kGainLayerInputCount + feature;
+        const std::size_t upper = lower + kGainLayerUnitCount * layer.input_count();
         weights[feature][unit] =
             interpolated(layer.weights[lower], layer.weights[upper], knots, ply);
       }
@@ -223,6 +233,17 @@ void fill_layer(const GainLayerParameters& parameters, GainLayerTables& tables) 
     tables.segments = std::make_unique<GainLayerTables::SegmentTable>();
     fill_segments(parameters, *tables.segments);
   }
+  if (parameters.has_potentials()) {
+    tables.potentials = std::make_unique<GainLayerTables::PotentialTable>();
+    int count = 9;
+    for (int length = 2; length <= kBoardSize; ++length) {
+      for (int code = 0; code < count; ++code) {
+        tables.potentials->lines[pattern_gain::kPatternOffsets[length] + code] =
+            pattern_gain::line_potentials(code, length);
+      }
+      count *= 3;
+    }
+  }
   const std::size_t stride = parameters.input_count();
   for (std::size_t ply = 0; ply < kPatternGainPlyCount; ++ply) {
     const int ply_number = static_cast<int>(ply);
@@ -233,15 +254,24 @@ void fill_layer(const GainLayerParameters& parameters, GainLayerTables& tables) 
       const std::size_t upper = lower + kGainLayerUnitCount;
       tables.bias[ply][unit] =
           interpolated(parameters.bias[lower], parameters.bias[upper], knots, ply_number);
+      const auto weight = [&](std::size_t input) {
+        return static_cast<std::int16_t>(interpolated(parameters.weights[lower * stride + input],
+                                                      parameters.weights[upper * stride + input],
+                                                      knots, ply_number));
+      };
+      if (tables.potentials) {
+        auto& rows = tables.potentials->weights[ply];
+        for (std::size_t i = 0; i < kPotentialFeatureCount; ++i) {
+          rows[i / 2][2 * unit + i % 2] = weight(kSegmentLayerInputCount + i);
+        }
+      }
       for (std::size_t input = 0; input < kGainLayerInputCount; ++input) {
         // The ranking features start a pair of their own after the gain summaries.
         const std::size_t place =
             input < kPatternGainFeatureCount
                 ? input
                 : 2 * GainLayerTables::kGainPairCount + (input - kPatternGainFeatureCount);
-        tables.weights[ply][place / 2][2 * unit + place % 2] = static_cast<std::int16_t>(
-            interpolated(parameters.weights[lower * stride + input],
-                         parameters.weights[upper * stride + input], knots, ply_number));
+        tables.weights[ply][place / 2][2 * unit + place % 2] = weight(input);
       }
     }
   }
@@ -283,7 +313,7 @@ void fill_tables(const PatternGainParameters& parameters, PatternGainTables& tab
   for (std::size_t unit = 0; unit < kGainLayerUnitCount; ++unit) {
     // The unit's largest sum at any ply: an interpolated value lies between its knots' values.
     std::int64_t largest_bias = 0;
-    std::array<std::int64_t, kSegmentLayerInputCount> largest_weight{};
+    std::array<std::int64_t, kPotentialLayerInputCount> largest_weight{};
     for (std::size_t knot = 0; knot < kPatternGainKnotCount; ++knot) {
       const std::size_t row = knot * kGainLayerUnitCount + unit;
       const std::int64_t bias = layer.bias[row];
@@ -298,8 +328,10 @@ void fill_tables(const PatternGainParameters& parameters, PatternGainTables& tab
     }
     std::int64_t unit_reach = largest_bias;
     for (std::size_t input = 0; input < stride; ++input) {
-      const int bound =
-          input < kGainLayerInputCount ? kGainLayerInputBounds[input] : kSegmentCountBound;
+      const int bound = input < kGainLayerInputCount ? kGainLayerInputBounds[input]
+                        : input < kSegmentLayerInputCount
+                            ? kSegmentCountBound
+                            : kPotentialInputBounds[input - kSegmentLayerInputCount];
       unit_reach += largest_weight[input] * bound;
     }
     const std::int64_t output = layer.output[unit];

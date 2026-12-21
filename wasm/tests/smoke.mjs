@@ -13,6 +13,7 @@ const [
   defaultNetPath,
   layerNetPath,
   segmentNetPath,
+  potentialNetPath,
   tablePath,
   netSearchesPath,
   mctsNetSearchesPath,
@@ -26,6 +27,7 @@ assert(wasmPath, "WASM path is required");
 assert(expectedVersion, "expected version is required");
 assert(defaultNetPath, "default net path is required");
 assert(segmentNetPath, "path of the segment reference net is required");
+assert(potentialNetPath, "path of the potential reference net is required");
 assert(layerNetPath, "path of a net with a layer is required");
 assert(tablePath, "5x5 table path is required");
 assert(netSearchesPath, "path of the packaged nets' searches is required");
@@ -405,7 +407,7 @@ const resealed = (bytes) => {
   return copy;
 };
 
-assert.deepEqual(engine.info.designs, ["pattern-gain-v1", "pattern-gain-v2", "pattern-gain-v3"]);
+assert.deepEqual(engine.info.designs, ["pattern-gain-v1", "pattern-gain-v2", "pattern-gain-v3", "pattern-gain-v4"]);
 assert.equal(engine.info.engineVersion, engineVersion);
 assert.equal(engine.info.apiVersion, 1);
 assert.equal(engine.info.net.sha256, sha256(defaultNet));
@@ -527,6 +529,23 @@ assert.equal(segmentResult.completedDepth, 4);
 assert.equal(segmentResult.nodes, 3393);
 assert.deepEqual(segmentResult.principalVariation, ["f6", "b4", "f3", "e2"]);
 segmentEngine.dispose();
+
+const potentialEngine = await createEngine({
+  wasmUrl: wasmPath,
+  net: new Uint8Array(await readFile(potentialNetPath)),
+});
+assert.equal(potentialEngine.info.net.design, "pattern-gain-v4");
+const potentialResult = potentialEngine.analyze({
+  moves: "b6 c2 a3 b5 g4 a6 d4 d3 c4 e4 f5 c5 d5 e6 e5 c3 d2 f4 b3 d6".split(" "),
+  searchTimeMs: 60000,
+  maxDepth: 4,
+});
+assert.equal(potentialResult.bestMove, "f6");
+assert.equal(potentialResult.evaluationHalfPoints, -5);
+assert.equal(potentialResult.completedDepth, 4);
+assert.equal(potentialResult.nodes, 3485);
+assert.deepEqual(potentialResult.principalVariation, ["f6", "f3", "e3", "b4"]);
+potentialEngine.dispose();
 
 // The evaluator of the engine before nets searches here exactly as in the native engine, which gave
 // these values (poe2_minimax --evaluator two-ply-closure, go depth 4; the native test "WASM adapter
@@ -752,7 +771,7 @@ for (const [options, reason] of [
   [
     { net: builtInMctsNetBytes },
     `net design "${builtInMctsNet.design}" is not supported by this engine (supported: pattern-gain-v1, ` +
-      "pattern-gain-v2, pattern-gain-v3)",
+      "pattern-gain-v2, pattern-gain-v3, pattern-gain-v4)",
   ],
 ]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, ...options }), (error) => {
@@ -778,7 +797,7 @@ for (const [net, reason] of [
   [
     resealed(unsupportedDesign),
     'net design "pattern-gain-v9" is not supported by this engine (supported: pattern-gain-v1, ' +
-      "pattern-gain-v2, pattern-gain-v3)",
+      "pattern-gain-v2, pattern-gain-v3, pattern-gain-v4)",
   ],
 ]) {
   await assert.rejects(createEngine({ wasmUrl: wasmPath, net }), (error) => {

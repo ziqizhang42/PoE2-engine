@@ -88,13 +88,14 @@ run (`designs` above) and refuses any other. All three minimax designs use the
 | `pattern-gain-v1` | Two-ply closure plus learned line-pattern and gain-summary residuals: per-ply intercepts, three phase knots over 1,716 reversal-orbit line patterns, and five phase knots over 19 gain features, in scale-32 fixed point. |
 | `pattern-gain-v2` | `pattern-gain-v1` plus the residual of one layer of 16 units, which read the 19 gain features and 12 ranking features of the squares' gains through weights with five phase knots. Engines from the version after 0.5.0. |
 | `pattern-gain-v3` | Extends the same 16 units with 54 counts of open segments, for 85 inputs per unit. |
+| `pattern-gain-v4` | Keeps those 85 inputs and adds 16 features that rank squares by immediate gain and open-line potential. |
 
 The MCTS engine has designs of its own in the same container, `mcts-*`, which minimax refuses
 ([mcts.md](mcts.md#nets)).
 
 Every engine keeps loading every design ever shipped. `tests/fixtures/nets/<design>/` holds a
 reference net and 1,000 positions with their evaluations: for `pattern-gain-v1` as the
-design's first engine computed them, for v2 and v3 as the training tools' integer arithmetic
+design's first engine computed them, for v2 through v4 as the training tools' integer arithmetic
 computes them. The test suite requires every supported design to have such a
 fixture and to reproduce every value exactly.
 
@@ -170,6 +171,39 @@ first, then computes each vector's contribution to all 16 units. This takes abou
 before applying the rectifier. Portable, 128-bit SIMD (including WebAssembly) and
 512-bit SIMD paths use the same integer rows. V1 and v2 allocate none of these rows.
 
+### The second ranking of `pattern-gain-v4`
+
+V4 keeps all 85 inputs of v3, including its ranking by immediate gain. Its
+second ranking estimates how much each empty square could score if the
+lines through it develop. Both rankings feed the same 16 units.
+
+For each player and empty square, consider every contiguous window of
+length 2, 4, 5 or 6 through that square in each scoring direction. Skip
+windows containing an opposing stone. With `s` friendly stones already in
+the window, add `4 × 2^s` for a pair and `2^s` for a longer window. This
+is the expected contribution in quarter points if the player takes this
+square and each other empty square goes to either player with equal
+probability. A window with no stones contributes to both players.
+
+Call the sum `P` and the immediate gain in points `G`. The blended gain in
+quarter points is `G + floor((3 × P + 2) / 4)`. This gives potential three
+times the weight of immediate gain, as in move ordering. For the second
+ranking, apply the [v2 ranking rule](#the-layer-of-pattern-gain-v2) to the
+two blended gains. Append those 12 features, then the two largest blended
+gains for the mover and the two largest for the opponent. Occupied squares
+and missing ranks contribute zero. Keep ties, including equal first and
+second gains. A blended gain can reach beyond 255, so the evaluator uses
+the full precision when the swing will not fit in a byte.
+
+The engine precomputes the two players' contributions for all 3,276 line
+patterns. Training computes them from the same line codes already stored
+in the feature files. The extra 16 weights per unit at each of five knots
+bring the trainable parameter count to 13,405. Before integer rounding,
+the exporter doubles each unit's folded weights and biases and halves its
+output weight when the doubled values fit. The rectifier preserves the
+floating-point prediction under this rescaling. It gives the input
+weights an extra bit of precision at no cost during search.
+
 ## File format
 
 All integers are little-endian. A net file is a fixed header, the design's tables, a metadata
@@ -201,6 +235,9 @@ and output weights (16 × i16). Its fractional bits field is still 5.
 
 `pattern-gain-v3` uses the same layout with 6,800 layer weights
 (`(knot × 16 + unit) × 85 + input`). Its eight tables hold 12,189 values besides the knots.
+
+`pattern-gain-v4` uses 8,080 layer weights
+(`(knot × 16 + unit) × 101 + input`). Its eight tables hold 13,469 values besides the knots.
 
 The metadata block is UTF-8 text of `key=value` lines, each ending in a newline, with keys
 (`[a-z][a-z0-9_]*`) in strictly ascending order, so that one set of values has exactly one

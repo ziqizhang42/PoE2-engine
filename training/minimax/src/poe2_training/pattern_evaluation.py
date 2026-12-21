@@ -205,7 +205,8 @@ def _predict_quantized_model(batch: NumpyFeatureBatch,
         line_weights=np.ascontiguousarray(line_weights, dtype=np.int16),
         gain_weights=(np.ascontiguousarray(gain_weights, dtype=np.int16)
                       if gain_weights is not None else None),
-        layer=(quantized_layer(quantization, len(gain_knots), config.get("segment_inputs", 0))
+        layer=(quantized_layer(quantization, len(gain_knots), config.get("segment_inputs", 0),
+                               config.get("potential_inputs", 0))
                if gain_knots is not None else None),
     )
     _require(quantization.get("scale") == quantized.scale,

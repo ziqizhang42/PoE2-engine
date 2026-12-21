@@ -370,3 +370,40 @@ TEST_CASE("projected segments match direct counts at every ply", "[minimax][gain
     }
   }
 }
+
+TEST_CASE("both rankings match the portable layer at every ply", "[minimax][gain-layer]") {
+  std::mt19937 generator{12049};  // NOLINT(bugprone-random-generator-seed)
+  auto parameters = random_layer(generator, 200'000, 4'000, 9'000);
+  parameters.weights.resize(GainLayerParameters::kRows * poe2::minimax::kPotentialLayerInputCount);
+  std::ranges::generate(parameters.weights, [&] {
+    return static_cast<std::int16_t>(std::uniform_int_distribution<int>{-4000, 4000}(generator));
+  });
+  const auto net = net_with(parameters);
+  const auto& layer = net->pattern_gain().layer;
+  REQUIRE(layer.segments != nullptr);
+  REQUIRE(layer.potentials != nullptr);
+  for (int ply = 0; ply < 50; ++ply) {
+    for (const int limit : {1, 40, 128, 255}) {
+      for (int repeat = 0; repeat < 16; ++repeat) {
+        LinePatternCodes patterns{};
+        std::ranges::generate(patterns, [&] {
+          return static_cast<std::uint16_t>(generator() %
+                                            poe2::minimax::kPatternGainRawPatternCount);
+        });
+        auto gains = random_gains(generator, 70, limit);
+        if (repeat == 0) {
+          // Equal peaks in the same lane of the two halves. Include the last square.
+          gains = {};
+          gains.own[16] = gains.own[48] = static_cast<std::uint8_t>(limit);
+          gains.opponent[16] = gains.opponent[48] = static_cast<std::uint8_t>(limit);
+          patterns.fill(8);
+        }
+        const auto summaries = random_summaries(generator, false);
+        const auto expected = poe2::minimax::gain_layer_residual_portable(
+            layer, ply, gains.own, gains.opponent, summaries, patterns);
+        CAPTURE(ply, limit, repeat);
+        require_residual(layer, ply, gains, summaries, expected, patterns);
+      }
+    }
+  }
+}

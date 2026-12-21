@@ -13,10 +13,14 @@ from .net_file import (
     LAYER_OUTPUT_BITS,
     LAYER_UNIT_COUNT,
     LAYER_WEIGHT_BITS,
+    MAXIMUM_LAYER_BIAS,
+    POTENTIAL_FEATURE_COUNT,
+    POTENTIAL_LAYER_INPUT_COUNT,
     SEGMENT_FEATURE_COUNT,
     SEGMENT_LAYER_INPUT_COUNT,
 )
 from .patterns import REVERSAL_ORBITS, phase_basis
+from .potentials import potential_features
 from .segments import segment_counts
 from .summaries import gain_summaries, ranking_features
 
@@ -123,7 +127,7 @@ def fold_pattern_model(experiment: dict[str, Any], model: dict[str, Any]) -> Fol
     if model.get("layer_weights") is not None:
         if gain_knots is None:
             raise ValueError("a layer needs the gain knots")
-        width = layer_width(config.get("segment_inputs", 0))
+        width = layer_width(config.get("segment_inputs", 0), config.get("potential_inputs", 0))
         shape = (len(gain_knots), LAYER_UNIT_COUNT, width)
         center = _array(features.get("layer_center"), (width,), "layer center")
         scale = _array(features.get("layer_scale"), (width,), "layer scale")
@@ -149,15 +153,19 @@ def fold_pattern_model(experiment: dict[str, Any], model: dict[str, Any]) -> Fol
     )
 
 
-def layer_width(segment_inputs: int) -> int:
+def layer_width(segment_inputs: int, potential_inputs: int = 0) -> int:
     if segment_inputs not in (0, SEGMENT_FEATURE_COUNT):
         raise ValueError("invalid number of segment inputs")
-    return LAYER_INPUT_COUNT + segment_inputs
+    if potential_inputs and (potential_inputs != POTENTIAL_FEATURE_COUNT or not segment_inputs):
+        raise ValueError("invalid number of potential inputs")
+    return LAYER_INPUT_COUNT + segment_inputs + potential_inputs
 
 
 def layer_features(batch: NumpyFeatureBatch, width: int) -> np.ndarray:
     """Return the columns that follow the gain summaries in the layer."""
     ranks = ranking_features(batch.own_gains, batch.opponent_gains)
+    if width == POTENTIAL_LAYER_INPUT_COUNT:
+        return np.concatenate((ranks, segment_counts(batch), potential_features(batch)), axis=1)
     if width == SEGMENT_LAYER_INPUT_COUNT:
         return np.concatenate((ranks, segment_counts(batch)), axis=1)
     if width != LAYER_INPUT_COUNT:
@@ -215,10 +223,21 @@ def quantize_pattern_model(model: FoldedPatternModel,
         return np.ascontiguousarray(rounded, dtype=dtype)
 
     # The layer's scales belong to the design, not to the tables' common scale.
-    layer = None if model.layer is None else QuantizedLayer(
-        bias=quantize(model.layer.bias, np.int32, "layer biases", LAYER_WEIGHT_BITS),
-        weights=quantize(model.layer.weights, np.int16, "layer weights", LAYER_WEIGHT_BITS),
-        output=quantize(model.layer.output, np.int16, "layer output weights",
+    raw = model.layer
+    if raw is not None and raw.weights.shape[2] == POTENTIAL_LAYER_INPUT_COUNT:
+        # ReLU(2x) = 2 ReLU(x). Use one more bit of precision for each unit's
+        # input weights when it fits, paying for it at the smaller output table.
+        peak = np.max(np.abs(raw.weights), axis=(0, 2))
+        bias_peak = np.max(np.abs(raw.bias), axis=0)
+        double = ((peak * (2 << LAYER_WEIGHT_BITS) <= np.iinfo(np.int16).max) &
+                  (bias_peak * (2 << LAYER_WEIGHT_BITS) <= MAXIMUM_LAYER_BIAS))
+        scale = np.where(double, 2.0, 1.0)
+        raw = FoldedLayer(raw.bias * scale, raw.weights * scale[None, :, None],
+                          raw.output / scale)
+    layer = None if raw is None else QuantizedLayer(
+        bias=quantize(raw.bias, np.int32, "layer biases", LAYER_WEIGHT_BITS),
+        weights=quantize(raw.weights, np.int16, "layer weights", LAYER_WEIGHT_BITS),
+        output=quantize(raw.output, np.int16, "layer output weights",
                         LAYER_OUTPUT_BITS),
     )
     return QuantizedPatternModel(
@@ -235,7 +254,7 @@ def quantize_pattern_model(model: FoldedPatternModel,
 
 
 def quantized_layer(quantization: dict[str, Any], knots: int,
-                    segment_inputs: int = 0) -> QuantizedLayer | None:
+                    segment_inputs: int = 0, potential_inputs: int = 0) -> QuantizedLayer | None:
     """Return the layer of a training report's quantized model, or None if it has none."""
     layer = quantization.get("layer")
     if layer is None:
@@ -246,7 +265,7 @@ def quantized_layer(quantization: dict[str, Any], knots: int,
     weights = np.asarray(layer.get("weights"), dtype=np.int64)
     output = np.asarray(layer.get("output"), dtype=np.int64)
     if (bias.shape != (knots, LAYER_UNIT_COUNT) or
-            weights.shape != (knots, LAYER_UNIT_COUNT, layer_width(segment_inputs)) or
+            weights.shape != (knots, LAYER_UNIT_COUNT, layer_width(segment_inputs, potential_inputs)) or
             output.shape != (LAYER_UNIT_COUNT,)):
         raise ValueError("quantized layer table dimensions are invalid")
     for values, dtype in ((bias, np.int32), (weights, np.int16), (output, np.int16)):

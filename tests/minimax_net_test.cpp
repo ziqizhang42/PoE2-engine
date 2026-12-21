@@ -219,6 +219,19 @@ TEST_CASE("layers the engine cannot evaluate exactly are refused",
   rejected(poe2::minimax::kPatternGainSegmentDesign, segments,
            "net layer weights allow a residual beyond 2^29");
 
+  rejected(poe2::minimax::kPatternGainPotentialDesign, segments,
+           "net table sizes do not match design pattern-gain-v4");
+  wide.weights.assign(wide.kRows * poe2::minimax::kPotentialLayerInputCount, 0);
+  wide.bias.fill(0);
+  for (std::size_t row = 0; row < wide.kRows; ++row) {
+    for (std::size_t i = poe2::minimax::kSegmentLayerInputCount;
+         i < poe2::minimax::kPotentialLayerInputCount; ++i) {
+      wide.weights[row * poe2::minimax::kPotentialLayerInputCount + i] = 32767;
+    }
+  }
+  rejected(poe2::minimax::kPatternGainPotentialDesign, segments,
+           "net layer weights allow a residual beyond 2^29");
+
   const auto with_layer = [&](const poe2::minimax::GainLayerParameters& layer) {
     poe2::minimax::PatternGainParameters parameters = valid;
     parameters.layer = layer;
@@ -280,7 +293,7 @@ TEST_CASE("damaged, foreign, and unsupported net files are refused with a reason
   require_rejected(poe2::minimax::serialize_net("pattern-gain-v9", {{"name", "future/net"}},
                                                 reference_parameters()),
                    "net design \"pattern-gain-v9\" is not supported by this engine (supported: "
-                   "pattern-gain-v1, pattern-gain-v2, pattern-gain-v3)");
+                   "pattern-gain-v1, pattern-gain-v2, pattern-gain-v3, pattern-gain-v4)");
 
   require_rejected(valid_net_bytes({{"teacher", "x"}}), "has no name");
   require_rejected(valid_net_bytes({{"name", "x"}, {"corpus", "y"}}), "ascending order");
@@ -341,7 +354,7 @@ TEST_CASE("the engine reports its version, designs, and net", "[minimax][net][id
   const std::vector<std::string> identity = poe2::minimax::engine_identity(*file, 3, 4096);
   REQUIRE(identity.size() == 6);
   REQUIRE(identity[0] == "version " + std::string{POE2_PROJECT_VERSION});
-  REQUIRE(identity[1] == "designs pattern-gain-v1 pattern-gain-v2 pattern-gain-v3");
+  REQUIRE(identity[1] == "designs pattern-gain-v1 pattern-gain-v2 pattern-gain-v3 pattern-gain-v4");
   REQUIRE(identity[2] == "net run1/g000 633309adb322 " + std::string{file->sha256()});
   REQUIRE(identity[3] == "node-search " + std::to_string(poe2::minimax::kNodeSearchVersion));
   REQUIRE(identity[4] == "threads 3");

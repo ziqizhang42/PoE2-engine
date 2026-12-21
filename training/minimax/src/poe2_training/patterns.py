@@ -3,13 +3,37 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache
 
 import numpy as np
 
 
+BOARD_SIZE = 7
+DIRECTIONS = ((0, 1), (1, 0), (1, 1), (1, -1))
 LINE_LENGTHS = tuple(range(2, 8))
 RAW_PATTERN_COUNT = sum(3 ** length for length in LINE_LENGTHS)
 LINE_COUNT = 36
+
+
+@cache
+def scoring_lines() -> tuple[tuple[int, ...], ...]:
+    """Return the squares of every line of two or more squares in the four directions."""
+    lines = []
+    for row_step, column_step in DIRECTIONS:
+        for row in range(BOARD_SIZE):
+            for column in range(BOARD_SIZE):
+                previous = (row - row_step, column - column_step)
+                if 0 <= previous[0] < BOARD_SIZE and 0 <= previous[1] < BOARD_SIZE:
+                    continue
+                line = []
+                next_row, next_column = row, column
+                while 0 <= next_row < BOARD_SIZE and 0 <= next_column < BOARD_SIZE:
+                    line.append(next_row * BOARD_SIZE + next_column)
+                    next_row += row_step
+                    next_column += column_step
+                if len(line) >= 2:
+                    lines.append(tuple(line))
+    return tuple(lines)
 
 
 def reverse_ternary(code: int, length: int) -> int:

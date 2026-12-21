@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Native and browser minimax can load `pattern-gain-v4` nets. The training
+suite of the same name keeps the immediate gain ranking and adds a
+[second ranking](docs/nets.md#the-second-ranking-of-pattern-gain-v4)
+that also accounts for lines through each square that could still score.
+It can reuse existing minimax feature files.
+
 Minimax training can sample the first eight search moves from the five
 best lines and split datasets by canonical board. Both options are
 independent. Existing recipes keep their original sampling and splits.

@@ -22,7 +22,7 @@ from .net_file import (
     decode_metadata,
     encode_metadata,
 )
-from .patterns import REVERSAL_ORBIT_COUNT, REVERSAL_ORBITS
+from .patterns import BOARD_SIZE, DIRECTIONS, REVERSAL_ORBIT_COUNT, REVERSAL_ORBITS, scoring_lines
 from .summaries import (
     GAIN_SUMMARY_NAMES,
     OCCUPIED_GAIN,
@@ -54,7 +54,6 @@ MCTS_DESIGNS = (MCTS_V0_DESIGN, MCTS_V1_DESIGN, MCTS_V2_DESIGN, *NNUE_DESIGNS)
 # Logits count 2^-10.
 FRACTIONAL_BITS = 10
 LOGIT_SCALE = 1 << FRACTIONAL_BITS
-BOARD_SIZE = 7
 CELL_COUNT = BOARD_SIZE * BOARD_SIZE
 PHASE_COUNT = 7
 PLIES_PER_PHASE = 7
@@ -183,7 +182,6 @@ _TABLE_NAMES_BY_DESIGN = {MCTS_V3_DESIGN: V3_TABLE_NAMES, MCTS_V4_DESIGN: V4_TAB
                           MCTS_V5_DESIGN: (*V4_TABLE_NAMES, "policy_mix")}
 _V3_NNUE_FIELDS = ("line_emb", "w1_line", "w1_board", "b1_ply", "w2", "b2", "w3", "b3",
                    "margin_slope")
-_DIRECTIONS = ((0, 1), (1, 0), (1, 1), (1, -1))
 
 
 @dataclass(frozen=True)
@@ -486,7 +484,7 @@ def score(cells: set[tuple[int, int]]) -> int:
     more stones in each direction, and 1 for each stone in no such line."""
     total = 0
     in_line: set[tuple[int, int]] = set()
-    for row_step, column_step in _DIRECTIONS:
+    for row_step, column_step in DIRECTIONS:
         for row, column in cells:
             if (row - row_step, column - column_step) in cells:
                 continue
@@ -539,27 +537,6 @@ def position_inputs(player_one: int, player_two: int,
                           margin=player_one_margin if first else -player_one_margin,
                           own_stones=player_one if first else player_two,
                           opponent_stones=player_two if first else player_one)
-
-
-@cache
-def scoring_lines() -> tuple[tuple[int, ...], ...]:
-    """Return the squares of every line of two or more squares in the four directions."""
-    lines = []
-    for row_step, column_step in _DIRECTIONS:
-        for row in range(BOARD_SIZE):
-            for column in range(BOARD_SIZE):
-                previous = (row - row_step, column - column_step)
-                if 0 <= previous[0] < BOARD_SIZE and 0 <= previous[1] < BOARD_SIZE:
-                    continue
-                line = []
-                next_row, next_column = row, column
-                while 0 <= next_row < BOARD_SIZE and 0 <= next_column < BOARD_SIZE:
-                    line.append(next_row * BOARD_SIZE + next_column)
-                    next_row += row_step
-                    next_column += column_step
-                if len(line) >= 2:
-                    lines.append(tuple(line))
-    return tuple(lines)
 
 
 def line_orbits(own_stones: int, opponent_stones: int) -> tuple[int, ...]:

@@ -4,6 +4,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <utility>
 
 #include "pattern_gain_layout.hpp"
 #include "poe2/minimax/evaluation.hpp"
@@ -34,6 +36,83 @@ constexpr std::int64_t kResidualDivisor =
 
 [[nodiscard]] std::int64_t residual_of(std::int64_t weighted_units) noexcept {
   return pattern_gain::rounded_divide(weighted_units, kResidualDivisor);
+}
+
+// Put the swing above the player's gain. Occupied squares and missing
+// ranks both have key zero and contribute nothing.
+template <int kGainBits, typename Gains>
+[[nodiscard]] RankingFeatures rank_squares(const Gains& own, const Gains& opponent) noexcept {
+  std::array<std::int32_t, kRankedSquares> largest{};
+  for (std::size_t square = 0; square < own.size(); ++square) {
+    std::int32_t sinking = ((own[square] + opponent[square]) << kGainBits) | own[square];
+    for (std::int32_t& key : largest) {
+      const std::int32_t larger = std::max(key, sinking);
+      sinking = std::min(key, sinking);
+      key = larger;
+    }
+  }
+  std::array<int, kRankedSquares> swing{};
+  std::array<int, kRankedSquares> taken{};
+  for (std::size_t rank = 0; rank < kRankedSquares; ++rank) {
+    const int own_gain = largest[rank] & ((1 << kGainBits) - 1);
+    swing[rank] = largest[rank] >> kGainBits;
+    // On odd ranks the opponent takes the square: minus its gain.
+    taken[rank] = rank % 2 == 0 ? own_gain : own_gain - swing[rank];
+  }
+  RankingFeatures features{};
+  std::size_t feature = 0;
+  for (std::size_t rank = 0; rank < kSwingFeatures; ++rank) {
+    features[feature++] = static_cast<std::int16_t>(swing[rank]);
+  }
+  for (const std::size_t depth : kRankingDepths) {
+    int gains = 0;
+    int swings = 0;
+    for (std::size_t rank = 0; rank < depth; ++rank) {
+      gains += taken[rank];
+      swings += rank % 2 == 0 ? swing[rank] : -swing[rank];
+    }
+    features[feature++] = static_cast<std::int16_t>(gains);
+    features[feature++] = static_cast<std::int16_t>(swings);
+  }
+  return features;
+}
+
+using PotentialFeatures = std::array<std::int16_t, kPotentialFeatureCount>;
+using BlendedGains = std::array<std::uint16_t, kCellCount>;
+using PotentialTable = GainLayerTables::PotentialTable;
+static_assert(kMaximumBlendedGain < (1 << 10));
+
+[[nodiscard]] PotentialFeatures potential_features(const PotentialTable& table,
+                                                   const LinePatternCodes& patterns,
+                                                   const SquareGains& own,
+                                                   const SquareGains& opponent) noexcept {
+  BlendedGains first{}, second{};
+  for (std::size_t square = 0; square < first.size(); ++square) {
+    int a = 0;
+    int b = 0;
+    for (const auto& entry : pattern_gain::kCellLineContributions[square].values) {
+      const auto& sides = table.lines[patterns[entry.line]].sides[entry.offset];
+      a += sides[0];
+      b += sides[1];
+    }
+    first[square] = static_cast<std::uint16_t>(own[square] + (3 * a + 2) / 4);
+    second[square] = static_cast<std::uint16_t>(opponent[square] + (3 * b + 2) / 4);
+  }
+  PotentialFeatures result{};
+  const auto ranking = rank_squares<10>(first, second);
+  std::copy(ranking.begin(), ranking.end(), result.begin());
+  const auto peaks = [&](const BlendedGains& gains, std::size_t offset) {
+    std::uint16_t best = 0, next = 0;
+    for (const auto gain : gains) {
+      next = std::max(next, std::min(gain, best));
+      best = std::max(best, gain);
+    }
+    result[offset] = static_cast<std::int16_t>(best);
+    result[offset + 1] = static_cast<std::int16_t>(next);
+  };
+  peaks(first, kRankingFeatureCount);
+  peaks(second, kRankingFeatureCount + 2);
+  return result;
 }
 
 #if defined(POE2_GAIN_LAYER_512_BIT)
@@ -376,7 +455,33 @@ inline void sort_columns(std::array<__m128i, 6>& rows) noexcept {
 
 // The ranking features as 16-bit values, two to a 32-bit lane: the six largest swings in lanes
 // 0-2 of `swings`, and the sums after 4, 6, and 8 ranks, each gain sum before its swing sum, in
-// lanes 1-3 of `sums`. Returns false if a swing does not fit in eight bits.
+// lanes 1-3 of `sums`.
+inline void rank_keys(std::array<__m128i, 6> rows, __m128i last, __m128i& swings,
+                      __m128i& sums) noexcept {
+  sort_columns(rows);
+  __m128i top = merge_halves(merge_lists(merge_columns(rows)));
+  // The last square goes in where it ranks: each rank keeps the larger of its key and the
+  // smaller of the last square's key and the key of the rank above.
+  const __m128i above =
+      _mm_or_si128(_mm_slli_si128(top, 2), _mm_setr_epi16(-1, 0, 0, 0, 0, 0, 0, 0));
+  top = larger(top, smaller(above, last));
+
+  swings = _mm_srli_epi16(top, 8);
+  const __m128i own_gains = _mm_and_si128(top, _mm_set1_epi16(255));
+  // Sums of ranks 2k and 2k + 1. Odd ranks are the opponent's: minus its gain, which is the own
+  // gain minus the swing, and minus the swing.
+  const __m128i gains =
+      _mm_add_epi32(_mm_madd_epi16(own_gains, _mm_set1_epi16(1)),
+                    _mm_madd_epi16(swings, _mm_setr_epi16(0, -1, 0, -1, 0, -1, 0, -1)));
+  const __m128i alternating = _mm_madd_epi16(swings, _mm_setr_epi16(1, -1, 1, -1, 1, -1, 1, -1));
+  // Running sums: lanes 0-3 the gain sums after 2, 4, 6, 8 ranks, lanes 4-7 the swing sums.
+  __m128i totals = _mm_packs_epi32(gains, alternating);
+  totals = _mm_add_epi16(totals, _mm_slli_epi64(totals, 16));
+  totals = _mm_add_epi16(totals, _mm_slli_epi64(totals, 32));
+  sums = _mm_unpacklo_epi16(totals, swap_halves(totals));
+}
+
+// A swing that needs more than one byte takes the wide path.
 [[nodiscard]] inline bool ranking_pairs(const SquareGains& own, const SquareGains& opponent,
                                         __m128i& swings, __m128i& sums) noexcept {
   static_assert(kCellCount == 49);
@@ -393,29 +498,153 @@ inline void sort_columns(std::array<__m128i, 6>& rows) noexcept {
   // Occupied squares have key zero, which adds nothing to any feature.
   std::array<__m128i, 6> rows{first.first,   first.second, second.first,
                               second.second, third.first,  third.second};
-  sort_columns(rows);
-  __m128i top = merge_halves(merge_lists(merge_columns(rows)));
-  // The last square goes in where it ranks: each rank keeps the larger of its key and the
-  // smaller of the last square's key and the key of the rank above.
-  const __m128i above =
-      _mm_or_si128(_mm_slli_si128(top, 2), _mm_setr_epi16(-1, 0, 0, 0, 0, 0, 0, 0));
   const auto last_key = static_cast<std::int16_t>(last_swing << 8 | own[kLastSquare]);
-  top = larger(top, smaller(above, _mm_set1_epi16(last_key)));
-
-  swings = _mm_srli_epi16(top, 8);
-  const __m128i own_gains = _mm_and_si128(top, _mm_set1_epi16(255));
-  // Sums of ranks 2k and 2k + 1. Odd ranks are the opponent's: minus its gain, which is the own
-  // gain minus the swing, and minus the swing.
-  const __m128i gains =
-      _mm_add_epi32(_mm_madd_epi16(own_gains, _mm_set1_epi16(1)),
-                    _mm_madd_epi16(swings, _mm_setr_epi16(0, -1, 0, -1, 0, -1, 0, -1)));
-  const __m128i alternating = _mm_madd_epi16(swings, _mm_setr_epi16(1, -1, 1, -1, 1, -1, 1, -1));
-  // Running sums: lanes 0-3 the gain sums after 2, 4, 6, 8 ranks, lanes 4-7 the swing sums.
-  __m128i totals = _mm_packs_epi32(gains, alternating);
-  totals = _mm_add_epi16(totals, _mm_slli_epi64(totals, 16));
-  totals = _mm_add_epi16(totals, _mm_slli_epi64(totals, 32));
-  sums = _mm_unpacklo_epi16(totals, swap_halves(totals));
+  rank_keys(rows, _mm_set1_epi16(last_key), swings, sums);
   return true;
+}
+
+using PotentialRows = std::array<__m128i, 8>;
+
+// Transpose eight rows of eight pairs of bytes. One row and column are padding.
+[[nodiscard]] inline PotentialRows transpose(const PotentialRows& columns) noexcept {
+  PotentialRows pairs{};
+  PotentialRows fours{};
+  PotentialRows rows{};
+  for (std::size_t i = 0; i < 8; i += 2) {
+    pairs[i] = _mm_unpacklo_epi16(columns[i], columns[i + 1]);
+    pairs[i + 1] = _mm_unpackhi_epi16(columns[i], columns[i + 1]);
+  }
+  for (const std::size_t i : {0, 4}) {
+    for (const std::size_t j : {0, 1}) {
+      fours[i + 2 * j] = _mm_unpacklo_epi32(pairs[i + j], pairs[i + j + 2]);
+      fours[i + 2 * j + 1] = _mm_unpackhi_epi32(pairs[i + j], pairs[i + j + 2]);
+    }
+  }
+  for (std::size_t i = 0; i < 4; ++i) {
+    rows[2 * i] = _mm_unpacklo_epi64(fours[i], fours[i + 4]);
+    rows[2 * i + 1] = _mm_unpackhi_epi64(fours[i], fours[i + 4]);
+  }
+  return rows;
+}
+
+// Before transposing, join each diagonal to the one starting where it
+// wraps around the board. A length-one diagonal contributes zero.
+template <int kColumn, bool kRising>
+[[nodiscard]] inline __m128i wrapped_diagonal(const PotentialTable& table,
+                                              const LinePatternCodes& patterns) noexcept {
+  constexpr int length = kRising ? kColumn + 1 : 7 - kColumn;
+  constexpr int top = kRising ? 24 + kColumn : 14 + kColumn;
+  constexpr int side = kRising ? 30 + length : 19 + length;
+  const auto line = [&](int i) noexcept {
+    return _mm_load_si128(reinterpret_cast<const __m128i*>(&table.lines[patterns[i]]));
+  };
+  const auto first = length < 2 ? _mm_setzero_si128() : line(top);
+  const auto rest = length > 5 ? _mm_setzero_si128() : line(side);
+  return _mm_blend_epi16(_mm_slli_si128(rest, 2 * length), first, (1 << length) - 1);
+}
+
+template <int kShift>
+[[nodiscard]] inline __m128i rotate_seven(__m128i row) noexcept {
+  return _mm_blend_epi16(_mm_slli_si128(row, 2 * (7 - kShift)), _mm_srli_si128(row, 2 * kShift),
+                         (1 << (7 - kShift)) - 1);
+}
+
+struct Peaks {
+  __m128i best = _mm_setzero_si128();
+  __m128i second = _mm_setzero_si128();
+
+  void add(__m128i gains) noexcept {
+    second = larger(second, smaller(best, gains));
+    best = larger(best, gains);
+  }
+
+  [[nodiscard]] int pair() const noexcept {
+    auto high = best;
+    auto low = second;
+    const auto reduce = [&]<int kBytes>() noexcept {
+      const auto partner = _mm_srli_si128(high, kBytes);
+      low = larger(larger(low, _mm_srli_si128(low, kBytes)), smaller(high, partner));
+      high = larger(high, partner);
+    };
+    reduce.template operator()<8>();
+    reduce.template operator()<4>();
+    reduce.template operator()<2>();
+    return _mm_cvtsi128_si32(_mm_unpacklo_epi16(high, low));
+  }
+};
+
+[[nodiscard]] inline PotentialFeatures blended_features(const PotentialTable& table,
+                                                        const LinePatternCodes& patterns,
+                                                        const SquareGains& own,
+                                                        const SquareGains& opponent) noexcept {
+  PotentialRows columns{}, down{}, up{};
+  const auto gather = [&]<int kColumn>() noexcept {
+    const auto& line = table.lines[patterns[7 + kColumn]];
+    columns[kColumn] = _mm_load_si128(reinterpret_cast<const __m128i*>(&line));
+    down[kColumn] = wrapped_diagonal<kColumn, false>(table, patterns);
+    up[kColumn] = wrapped_diagonal<kColumn, true>(table, patterns);
+  };
+  [&]<std::size_t... I>(std::index_sequence<I...>) noexcept {
+    (gather.template operator()<I>(), ...);
+  }(std::make_index_sequence<7>{});
+  const auto vertical = transpose(columns);
+  const auto descending = transpose(down);
+  const auto ascending = transpose(up);
+  Peaks first{}, second{};
+  auto maximum = _mm_setzero_si128();
+  alignas(16) std::array<std::uint16_t, kCellCount + 1> keys{};
+  const auto rank_row = [&]<std::size_t kRow>() noexcept {
+    const auto& line = table.lines[patterns[kRow]];
+    const auto horizontal = _mm_load_si128(reinterpret_cast<const __m128i*>(&line));
+    // At column c of row r, the diagonals start at c-r and c+r modulo 7.
+    const auto diagonal = rotate_seven<7 - kRow>(descending[kRow]);
+    const auto other = rotate_seven<kRow>(ascending[kRow]);
+    const auto blend = [&]<bool kOther>(const SquareGains& gains) noexcept {
+      const auto side = [](__m128i row) noexcept {
+        return kOther ? _mm_srli_epi16(row, 8) : _mm_and_si128(row, _mm_set1_epi16(255));
+      };
+      const auto sum = _mm_add_epi16(_mm_add_epi16(side(horizontal), side(vertical[kRow])),
+                                     _mm_add_epi16(side(diagonal), side(other)));
+      const auto scaled = _mm_add_epi16(_mm_mullo_epi16(sum, _mm_set1_epi16(3)), _mm_set1_epi16(2));
+      // Load the last seven bytes without reading past the gains.
+      constexpr std::size_t offset = kRow == 6 ? kCellCount - 8 : kRow * 7;
+      const auto bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(gains.data() + offset));
+      const auto now = _mm_cvtepu8_epi16(kRow == 6 ? _mm_srli_si128(bytes, 1) : bytes);
+      return _mm_blend_epi16(_mm_add_epi16(now, _mm_srli_epi16(scaled, 2)), _mm_setzero_si128(),
+                             0x80);
+    };
+    const auto a = blend.template operator()<false>(own);
+    const auto b = blend.template operator()<true>(opponent);
+    first.add(a);
+    second.add(b);
+    const auto swing = _mm_add_epi16(a, b);
+    maximum = larger(maximum, swing);
+    // The next row overwrites the padding word.
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(keys.data() + 7 * kRow),
+                     _mm_or_si128(_mm_slli_epi16(swing, 8), a));
+  };
+  [&]<std::size_t... I>(std::index_sequence<I...>) noexcept {
+    (rank_row.template operator()<I>(), ...);
+  }(std::make_index_sequence<7>{});
+  if (_mm_movemask_epi8(_mm_cmpgt_epi16(maximum, _mm_set1_epi16(255))) != 0) [[unlikely]] {
+    return potential_features(table, patterns, own, opponent);
+  }
+  std::array<__m128i, 6> rows{};
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    rows[i] = _mm_load_si128(reinterpret_cast<const __m128i*>(keys.data() + 8 * i));
+  }
+  __m128i swings = _mm_setzero_si128();
+  __m128i sums = _mm_setzero_si128();
+  rank_keys(rows, _mm_set1_epi16(static_cast<std::int16_t>(keys[48])), swings, sums);
+  PotentialFeatures features{};
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(features.data()), swings);
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(features.data() + 4),
+                   _mm_blend_epi16(sums, swap_halves(swings), 0x03));
+  const auto own_pair = first.pair();
+  const auto other_pair = second.pair();
+  std::memcpy(features.data() + 12, &own_pair, sizeof(own_pair));
+  std::memcpy(features.data() + 14, &other_pair, sizeof(other_pair));
+  return features;
 }
 
 // Adds each unit's two weights times a pair of inputs to its sum, four units to a register.
@@ -513,6 +742,16 @@ inline void multiply_add(std::array<__m128i, 4>& sums, const GainLayerTables::Pa
       }
     }
   }
+  if (layer.potentials) {
+    const auto inputs = blended_features(*layer.potentials, patterns, own, opponent);
+    const auto& weights = layer.potentials->weights[ply];
+#pragma clang loop unroll(disable)
+    for (std::size_t pair = 0; pair < weights.size(); ++pair) {
+      std::int32_t packed = 0;
+      std::memcpy(&packed, inputs.data() + 2 * pair, sizeof(packed));
+      multiply_add(unit_sums, weights[pair], _mm_set1_epi32(packed));
+    }
+  }
   return residual_of(weighted_units(unit_sums, layer.output));
 }
 
@@ -524,6 +763,12 @@ inline void multiply_add(std::array<__m128i, 4>& sums, const GainLayerTables::Pa
 #endif
 
 #if defined(POE2_GAIN_LAYER_512_BIT)
+[[nodiscard]] inline __m256i packed_ranking(__m128i swings, __m128i sums) noexcept {
+  // Lanes 0-2 of the swings and lane 1 of the sums, then lanes 2-3 of the sums.
+  const __m128i first = _mm_blend_epi16(swings, _mm_slli_si128(sums, 8), 0xC0);
+  return _mm256_inserti128_si256(_mm256_castsi128_si256(first), _mm_srli_si128(sums, 8), 1);
+}
+
 // The six pairs of ranking features, two 16-bit values to a 32-bit lane, for ranking_pair_sums.
 // They come from the 128-bit ranking, which is the faster one where this was measured.
 [[nodiscard]] inline __m256i ranking_pairs_for_sums(const SquareGains& own,
@@ -534,51 +779,175 @@ inline void multiply_add(std::array<__m128i, 4>& sums, const GainLayerTables::Pa
     const RankingFeatures ranking = ranking_features_portable(own, opponent);
     return _mm256_maskz_loadu_epi16(0x0FFF, ranking.data());
   }
-  // Lanes 0-2 of the swings and lane 1 of the sums, then lanes 2-3 of the sums.
-  const __m128i first = _mm_blend_epi16(swings, _mm_slli_si128(sums, 8), 0xC0);
-  return _mm256_inserti128_si256(_mm256_castsi128_si256(first), _mm_srli_si128(sums, 8), 1);
+  return packed_ranking(swings, sums);
 }
+
+// NOLINTBEGIN(portability-simd-intrinsics)
+// Permute the eight pairs per line into square order. Group lines reaching
+// the last 17 squares first so that only the first half can need a third
+// register. Lane seven of every line is zero, including at missing diagonals.
+struct PotentialLayout {
+  std::array<int, 12> lines{};
+  std::array<std::array<std::uint16_t, 32>, 2> lanes{};
+  std::array<__mmask32, 2> extra{};
+};
+
+[[nodiscard]] consteval PotentialLayout potential_layout(int start, int end) {
+  PotentialLayout result;
+  for (auto& half : result.lanes) {
+    half.fill(7);
+  }
+  int next = 0;
+  for (const bool last_half : {true, false}) {
+    for (int line = start; line < end; ++line) {
+      const auto& spec = pattern_gain::kScoringLines[line];
+      bool intersects = false;
+      for (int i = 0; i < spec.length; ++i) {
+        intersects |= spec.cells[i] >= 32;
+      }
+      if (intersects != last_half) {
+        continue;
+      }
+      result.lines[next] = line;
+      for (int i = 0; i < spec.length; ++i) {
+        const int square = spec.cells[i];
+        result.lanes[square / 32][square % 32] = static_cast<std::uint16_t>(8 * next + i);
+        if (next >= 8) {
+          result.extra[square / 32] |= 1U << (square % 32);
+        }
+      }
+      ++next;
+    }
+  }
+  return result;
+}
+
+struct BoardHalves {
+  __m512i first;
+  __m512i second;
+};
+
+template <int kStart, int kEnd>
+[[nodiscard, gnu::always_inline]] inline BoardHalves direction_potentials(
+    const PotentialTable& table, const LinePatternCodes& patterns) noexcept {
+  static constexpr auto layout = potential_layout(kStart, kEnd);
+  const auto row = [&](int n) noexcept {
+    if (n >= kEnd - kStart) {
+      return _mm_setzero_si128();
+    }
+    return _mm_load_si128(
+        reinterpret_cast<const __m128i*>(&table.lines[patterns[layout.lines[n]]]));
+  };
+  const auto four = [&](int offset) noexcept {
+    auto reg = _mm512_castsi128_si512(row(offset));
+    reg = _mm512_inserti32x4(reg, row(offset + 1), 1);
+    reg = _mm512_inserti32x4(reg, row(offset + 2), 2);
+    return _mm512_inserti32x4(reg, row(offset + 3), 3);
+  };
+  const auto first = four(0);
+  const auto second = four(4);
+  const auto scatter = [&]<int kHalf>() noexcept {
+    const auto lanes = _mm512_loadu_si512(layout.lanes[kHalf].data());
+    auto values = _mm512_permutex2var_epi16(first, lanes, second);
+    if constexpr (layout.extra[kHalf] != 0) {
+      values = _mm512_mask_permutexvar_epi16(values, layout.extra[kHalf], lanes, four(8));
+    }
+    return values;
+  };
+  return {scatter.template operator()<0>(), scatter.template operator()<1>()};
+}
+
+constexpr __mmask32 kLastSquares = 0x1FFFF;
+
+// A swing can exceed a byte. Keep the full gains and the same tiebreak.
+[[nodiscard, gnu::noinline]] __m256i wide_ranking(BoardHalves own, BoardHalves opponent) noexcept {
+  const auto unpack = [](BoardHalves values) noexcept {
+    BlendedGains gains{};
+    _mm512_storeu_si512(gains.data(), values.first);
+    _mm512_mask_storeu_epi16(gains.data() + 32, kLastSquares, values.second);
+    return gains;
+  };
+  const auto values = rank_squares<10>(unpack(own), unpack(opponent));
+  return _mm256_maskz_loadu_epi16(0x0FFF, values.data());
+}
+
+[[nodiscard]] inline __m256i blended_ranking(BoardHalves own, BoardHalves opponent) noexcept {
+  const auto low = _mm512_add_epi16(own.first, opponent.first);
+  const auto high = _mm512_add_epi16(own.second, opponent.second);
+  if (_mm512_cmpgt_epu16_mask(_mm512_max_epu16(low, high), _mm512_set1_epi16(255))) [[unlikely]] {
+    return wide_ranking(own, opponent);
+  }
+  // The keys already occupy one word per square, in the order the 128-bit
+  // sorting network needs. Keep them in registers through the dot products.
+  const auto first = _mm512_or_si512(_mm512_slli_epi16(low, 8), own.first);
+  const auto second = _mm512_or_si512(_mm512_slli_epi16(high, 8), own.second);
+  const std::array<__m128i, 6> rows{
+      _mm512_castsi512_si128(first),       _mm512_extracti32x4_epi32(first, 1),
+      _mm512_extracti32x4_epi32(first, 2), _mm512_extracti32x4_epi32(first, 3),
+      _mm512_castsi512_si128(second),      _mm512_extracti32x4_epi32(second, 1)};
+  const auto last = _mm_broadcastw_epi16(_mm512_extracti32x4_epi32(second, 2));
+  __m128i swings = _mm_setzero_si128();
+  __m128i sums = _mm_setzero_si128();
+  vectors128::rank_keys(rows, last, swings, sums);
+  return packed_ranking(swings, sums);
+}
+
+// Keep the runner-up from the winning lane, including a possible tie.
+[[nodiscard, gnu::always_inline]] inline int first_two(BoardHalves gains) noexcept {
+  const auto first = _mm512_max_epu16(gains.first, gains.second);
+  const auto second = _mm512_min_epu16(gains.first, gains.second);
+  const auto peak = [](__m512i v) noexcept {
+    return _mm512_reduce_max_epu32(
+        _mm512_max_epu32(_mm512_srli_epi32(v, 16), _mm512_and_si512(v, _mm512_set1_epi32(65535))));
+  };
+  const auto best = peak(first);
+  const unsigned winners =
+      _mm512_cmpeq_epi16_mask(first, _mm512_set1_epi16(static_cast<std::int16_t>(best)));
+  const auto rest = _mm512_mask_mov_epi16(first, winners & (0U - winners), second);
+  return static_cast<int>(best | (peak(rest) << 16));
+}
+
+[[nodiscard, gnu::always_inline]] inline __m512i potential_sums(
+    const PotentialTable& table, int ply, const LinePatternCodes& patterns, const SquareGains& own,
+    const SquareGains& opponent) noexcept {
+  const auto* rows = table.weights[ply].data();
+  const auto horizontal = direction_potentials<0, 7>(table, patterns);
+  const auto vertical = direction_potentials<7, 14>(table, patterns);
+  const auto down = direction_potentials<14, 25>(table, patterns);
+  const auto up = direction_potentials<25, 36>(table, patterns);
+  const auto blend = [&]<bool kOther>(const SquareGains& gains) noexcept {
+    const auto half = [&]<bool kSecond>() noexcept {
+      constexpr __mmask32 valid = kSecond ? kLastSquares : 0xFFFFFFFFU;
+      constexpr int offset = kSecond ? 32 : 0;
+      const auto side = [](BoardHalves direction) noexcept {
+        const auto values = kSecond ? direction.second : direction.first;
+        return kOther ? _mm512_srli_epi16(values, 8)
+                      : _mm512_and_si512(values, _mm512_set1_epi16(255));
+      };
+      const auto sum = _mm512_add_epi16(_mm512_add_epi16(side(horizontal), side(vertical)),
+                                        _mm512_add_epi16(side(down), side(up)));
+      const auto now = _mm512_cvtepu8_epi16(_mm256_maskz_loadu_epi8(valid, gains.data() + offset));
+      const auto value =
+          _mm512_add_epi16(_mm512_mullo_epi16(sum, _mm512_set1_epi16(3)), _mm512_set1_epi16(2));
+      return _mm512_add_epi16(now, _mm512_srli_epi16(value, 2));
+    };
+    return BoardHalves{half.template operator()<false>(), half.template operator()<true>()};
+  };
+  const auto first = blend.template operator()<false>(own);
+  const auto second = blend.template operator()<true>(opponent);
+  auto scores = ranking_pair_sums(rows, blended_ranking(first, second));
+  scores = multiply_add(scores, rows[6], _mm512_set1_epi32(first_two(first)));
+  return multiply_add(scores, rows[7], _mm512_set1_epi32(first_two(second)));
+}
+
+// NOLINTEND(portability-simd-intrinsics)
 #endif
 
 }  // namespace
 
 RankingFeatures ranking_features_portable(const SquareGains& own,
                                           const SquareGains& opponent) noexcept {
-  // A key holds a square's swing above its own gain, which fits eight bits. Occupied squares
-  // have key zero, which adds nothing to any feature.
-  std::array<std::int32_t, kRankedSquares> largest{};
-  for (std::size_t square = 0; square < own.size(); ++square) {
-    std::int32_t sinking = ((own[square] + opponent[square]) << 8) | own[square];
-    for (std::int32_t& key : largest) {
-      const std::int32_t larger = std::max(key, sinking);
-      sinking = std::min(key, sinking);
-      key = larger;
-    }
-  }
-  std::array<int, kRankedSquares> swing{};
-  std::array<int, kRankedSquares> taken{};
-  for (std::size_t rank = 0; rank < kRankedSquares; ++rank) {
-    const int own_gain = largest[rank] & 255;
-    swing[rank] = largest[rank] >> 8;
-    // On odd ranks the opponent takes the square: minus its gain.
-    taken[rank] = rank % 2 == 0 ? own_gain : own_gain - swing[rank];
-  }
-  RankingFeatures features{};
-  std::size_t feature = 0;
-  for (std::size_t rank = 0; rank < kSwingFeatures; ++rank) {
-    features[feature++] = static_cast<std::int16_t>(swing[rank]);
-  }
-  for (const std::size_t depth : kRankingDepths) {
-    int gains = 0;
-    int swings = 0;
-    for (std::size_t rank = 0; rank < depth; ++rank) {
-      gains += taken[rank];
-      swings += rank % 2 == 0 ? swing[rank] : -swing[rank];
-    }
-    features[feature++] = static_cast<std::int16_t>(gains);
-    features[feature++] = static_cast<std::int16_t>(swings);
-  }
-  return features;
+  return rank_squares<8>(own, opponent);
 }
 
 RankingFeatures ranking_features(const SquareGains& own, const SquareGains& opponent) noexcept {
@@ -617,6 +986,16 @@ std::int64_t gain_layer_residual_portable(const GainLayerTables& layer, int ply,
       }
     }
   }
+  if (layer.potentials) {
+    const auto values = potential_features(*layer.potentials, patterns, own, opponent);
+    const auto& weights = layer.potentials->weights[ply];
+    for (std::size_t pair = 0; pair < weights.size(); ++pair) {
+      for (std::size_t unit = 0; unit < sums.size(); ++unit) {
+        sums[unit] += weights[pair][2 * unit] * values[2 * pair] +
+                      weights[pair][2 * unit + 1] * values[2 * pair + 1];
+      }
+    }
+  }
   std::int64_t weighted = 0;
   for (std::size_t unit = 0; unit < sums.size(); ++unit) {
     weighted += std::int64_t{std::max(sums[unit], 0)} * layer.output[unit];
@@ -643,6 +1022,9 @@ std::int64_t gain_layer_residual(const GainLayerTables& layer, int ply, const Sq
       sums = _mm512_add_epi32(sums,
                               _mm512_loadu_si512(projected[layer.segments->index[pattern]].data()));
     }
+  }
+  if (layer.potentials) {
+    sums = _mm512_add_epi32(sums, potential_sums(*layer.potentials, ply, patterns, own, opponent));
   }
   // NOLINTEND(portability-simd-intrinsics)
   return residual_of(weighted_units(sums, layer.output));

@@ -22,7 +22,13 @@ from .model_metrics import (
 )
 from .dataset import MappedFeatureDataset, NumpyFeatureBatch, TrainingSelection
 from .memory_guard import GIB, check_memory, training_estimate
-from .net_file import SEGMENT_FEATURE_COUNT, SEGMENT_LAYER_INPUT_COUNT
+from .net_file import (
+    POTENTIAL_FEATURE_COUNT,
+    POTENTIAL_LAYER_INPUT_COUNT,
+    SEGMENT_FEATURE_COUNT,
+    SEGMENT_LAYER_INPUT_COUNT,
+)
+from .potentials import POTENTIAL_NAMES
 from .segments import SEGMENT_NAMES
 from .pattern_suites import SUITE_NAMES, pattern_suite
 from .patterns import (
@@ -72,9 +78,10 @@ FROZEN_PATTERN_GAIN_FRACTIONAL_BITS = 5
 # The model of design pattern-gain-v2: the frozen model plus a layer of 16 units.
 PATTERN_GAIN_LAYER_MODEL_ID = "pattern_gain_v2_layer_16_huber8"
 PATTERN_GAIN_SEGMENT_MODEL_ID = "pattern_gain_v3_segments_layer_16_huber8"
+PATTERN_GAIN_POTENTIAL_MODEL_ID = "pattern_gain_v4_potential_layer_16_huber8"
 # Models whose quantization is fixed by the engine design they are trained for.
 ENGINE_MODEL_IDS = (FROZEN_PATTERN_GAIN_MODEL_ID, PATTERN_GAIN_LAYER_MODEL_ID,
-                    PATTERN_GAIN_SEGMENT_MODEL_ID)
+                    PATTERN_GAIN_SEGMENT_MODEL_ID, PATTERN_GAIN_POTENTIAL_MODEL_ID)
 # How the line term is computed: from dense per-record line counts, or by summing the weights
 # of each record's 36 patterns. Both optimise the same model; only rounding differs.
 TRAINING_METHODS = ("dense", "lookup")
@@ -118,6 +125,13 @@ class SegmentModelConfig(LayerModelConfig):
     """A gain layer with counts of segments still open to either player."""
 
     segment_inputs: int = SEGMENT_FEATURE_COUNT
+
+
+@dataclass(frozen=True)
+class PotentialModelConfig(SegmentModelConfig):
+    """Keep the immediate ranking and add a second one with open-line potential."""
+
+    potential_inputs: int = POTENTIAL_FEATURE_COUNT
 
 
 def _layer_units(config: ModelConfig) -> int:
@@ -220,6 +234,13 @@ def pattern_gain_segment_suite() -> tuple[ModelConfig, ...]:
     settings = asdict(pattern_gain_layer_suite()[0])
     settings["name"] = PATTERN_GAIN_SEGMENT_MODEL_ID
     return (SegmentModelConfig(**settings),)
+
+
+def pattern_gain_potential_suite() -> tuple[ModelConfig, ...]:
+    """Keep v3's optimizer and phase knots, adding 16 square potential features."""
+    settings = asdict(pattern_gain_segment_suite()[0])
+    settings["name"] = PATTERN_GAIN_POTENTIAL_MODEL_ID
+    return (PotentialModelConfig(**settings),)
 
 
 def line_pattern_audit_suite() -> tuple[ModelConfig, ...]:
@@ -785,8 +806,10 @@ def _feature_metadata(line_center: np.ndarray, line_scale: np.ndarray,
                       layer_standardization: Standardization | None) -> dict[str, Any]:
     names = [*GAIN_SUMMARY_NAMES, *RANKING_FEATURE_NAMES]
     if (layer_standardization is not None and
-            layer_standardization.center.size == SEGMENT_LAYER_INPUT_COUNT):
+            layer_standardization.center.size >= SEGMENT_LAYER_INPUT_COUNT):
         names.extend(SEGMENT_NAMES)
+        if layer_standardization.center.size == POTENTIAL_LAYER_INPUT_COUNT:
+            names.extend(POTENTIAL_NAMES)
     layer = {} if layer_standardization is None else {
         "layer_names": names,
         "layer_center": layer_standardization.center.tolist(),
@@ -1040,7 +1063,8 @@ def _check_training_memory(method: str, piece_records: int | None, records: int,
                            width: int = 0) -> None:
     def needed_for(method: str, pieces: int | None):
         return training_estimate(method, records, validation_records, pieces,
-                                 with_layer=bool(width), with_segments=width == SEGMENT_LAYER_INPUT_COUNT)
+                                 with_layer=bool(width), with_segments=width >= SEGMENT_LAYER_INPUT_COUNT,
+                                 with_potentials=width == POTENTIAL_LAYER_INPUT_COUNT)
 
     def described(method: str, pieces: int | None = None) -> str:
         needed = needed_for(method, pieces)
@@ -1087,7 +1111,7 @@ def run_pattern_experiment(
     torch.use_deterministic_algorithms(True)
     selected_configs = tuple(configs or default_suite())
     _require(bool(selected_configs), "pattern experiment requires at least one model")
-    widths = {layer_width(getattr(config, "segment_inputs", 0))
+    widths = {layer_width(getattr(config, "segment_inputs", 0), getattr(config, "potential_inputs", 0))
               for config in selected_configs if _layer_units(config)}
     _require(len(widths) <= 1, "all models with a layer must use the same layer inputs")
     width = next(iter(widths), 0)

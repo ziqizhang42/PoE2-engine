@@ -58,7 +58,8 @@ def _quantized_model(model: dict[str, Any]) -> QuantizedPatternModel:
         intercept=np.ascontiguousarray(intercept, dtype=np.int32),
         line_weights=np.ascontiguousarray(line_weights, dtype=np.int16),
         gain_weights=np.ascontiguousarray(gain_weights, dtype=np.int16),
-        layer=quantized_layer(quantization, len(gain_knots), config.get("segment_inputs", 0)),
+        layer=quantized_layer(quantization, len(gain_knots), config.get("segment_inputs", 0),
+                               config.get("potential_inputs", 0)),
     )
 
 
