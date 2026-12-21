@@ -52,6 +52,38 @@ workers = 6
 progress_every = 100
 require_all = true
 
+# Draw the first eight moves of every noisy-search game from ranked lines.
+# Split canonical positions independently, even within one trajectory.
+[datasets.g002]
+kind = "managed"
+teacher = "g000"
+
+[datasets.g002.source]
+corpus_id = "poe2-run3-g002-v1"
+seed = 20261222
+trajectories = 16000
+samples_per_trajectory = 8
+shards = 64
+workers = 6
+search_nodes = 100000
+search_hash_mb = 16
+noise_percent = 15
+opening_temperature = 2
+split_by_position = true
+random_weight = 30
+greedy_weight = 20
+opponent_weight = 20
+search_weight = 30
+progress_every = 100
+
+[datasets.g002.labels]
+mode = "teacher"
+nodes = 1000000
+hash_mb = 16
+workers = 6
+progress_every = 100
+require_all = true
+
 [[iterations]]
 name = "g000"
 dataset = "fresh"
@@ -88,6 +120,39 @@ handicap_half_points = 14
 [[iterations]]
 name = "g001"
 dataset = "g001"
+
+[iterations.training]
+type = "pattern"
+device = "cuda"
+seed = 20261220
+suite = "pattern-gain-v3"
+method = "lookup"
+extra_datasets = [{ dataset = "replay", weight = 0.2 }]
+
+[iterations.sealed_evaluation]
+
+[iterations.candidate_validation]
+promotable = true
+samples = 65536
+symmetry_samples = 4096
+benchmark_iterations = 100
+opening_book = "eval/openings/development-v3.txt"
+search_positions = 32
+search_movetime_ms = 100
+
+[iterations.engine_gate]
+base_model = "g000"
+opening_book = "eval/openings/holdout-v3.txt"
+games = 2000
+workers = 6
+timeout_ms = 1000
+go_movetime_ms = 100
+handicap_half_points = 14
+
+# Repeat g001 with the same teacher, gate opponent, training seed and replay.
+[[iterations]]
+name = "g002"
+dataset = "g002"
 
 [iterations.training]
 type = "pattern"
